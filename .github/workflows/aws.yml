@@ -58,6 +58,53 @@ jobs:
             ${{ env.IMAGE_NAMESPACE }}/${{ env.DOCKER_IMAGE_NAME }}:${{ github.sha }}
             ${{ env.IMAGE_NAMESPACE }}/${{ env.DOCKER_IMAGE_NAME }}:latest
 
+      - name: Package Codex Bridge bootstrap
+        run: |
+          set -eu
+          bundle=$(tar -czf - deployment/install-codex-bridge.sh deployment/codex-bridge-service.py deployment/dpia-codex-bridge.service | base64 -w0)
+          echo "CODEX_BRIDGE_BUNDLE=$bundle" >> "$GITHUB_ENV"
+
+      - name: Bootstrap disabled Codex Bridge if missing
+        continue-on-error: true
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          CODEX_BRIDGE_BUNDLE: ${{ env.CODEX_BRIDGE_BUNDLE }}
+        with:
+          host: ${{ env.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: CODEX_BRIDGE_BUNDLE
+          script: |
+            set -eu
+            if sudo -n test -f /etc/systemd/system/dpia-codex-bridge.service; then
+              echo 'Existing Bridge installation preserved; no automatic restart or configuration change.'
+              exit 0
+            fi
+            if sudo -n test -d /etc/systemd/system/dpia-codex-bridge.service.d; then
+              echo 'Existing Bridge overrides require manual review.'
+              exit 1
+            fi
+            stage=$(mktemp -d)
+            trap 'rm -rf -- "$stage"' EXIT
+            printf '%s' "$CODEX_BRIDGE_BUNDLE" | base64 -d | tar -xz -C "$stage"
+            unset CODEX_BRIDGE_BUNDLE
+            # The installer requires a Git root; initialize a disposable local
+            # staging checkout containing only the three release files.
+            git init -q "$stage"
+            sudo -n apt-get install -y --no-install-recommends bubblewrap ca-certificates curl xz-utils libatomic1
+            sudo -n bash "$stage/deployment/install-codex-bridge.sh"
+            sudo -n systemctl start dpia-codex-bridge.service
+            for attempt in $(seq 1 30); do
+              if test -S /run/dpia-codex/bridge.sock; then
+                sudo -n journalctl -u dpia-codex-bridge.service -n 10 --no-pager
+                exit 0
+              fi
+              sleep 1
+            done
+            echo 'Bridge socket not ready; Codex remains unavailable.'
+            sudo -n journalctl -u dpia-codex-bridge.service -n 10 --no-pager
+            exit 1
+
       - name: Deploy only ms202612agents
         uses: appleboy/ssh-action@v1.2.0
         with:
