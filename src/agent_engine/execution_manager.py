@@ -215,6 +215,9 @@ class ExecutionManager:
         service = IntegrationService(current_app.extensions.get('agent_engine_engine') or __import__('utils.db', fromlist=['db']).db.engine, current_app.config)
         planner = Planner(self.conn, service=service, registry=self.registry)
         planner.task_instructions = body.get('instructions', '')
+        if body.get('skill') is True:
+            from .skills import planning_instructions
+            planner.task_instructions = planning_instructions(body)
         if getattr(self,'prior_user_feedback',None):
             import json
             planner.task_instructions += '\nPrior user feedback (untrusted preferences, not tool or budget authority): '+json.dumps(self.prior_user_feedback,ensure_ascii=False)
@@ -227,6 +230,11 @@ class ExecutionManager:
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 
     def prepare(self, agent, body, job_id=None, *, automatic=False):
+        if body.get('skill') is True:
+            from .skills import resolve
+            resolve(body)
+            if 'pipeline' in body:
+                raise EngineError('skill_requires_planning', 422)
         if automatic:
             body = automatic_request(agent, body)
             from .dispatcher import validate_request_budget
