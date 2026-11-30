@@ -205,7 +205,8 @@ class Dispatcher:
                 'prior_user_feedback':manager.prior_user_feedback,
                 'context_matching': {**context_match, 'tool_contexts': prepared['pipeline']},
                 'plan_omissions':getattr(manager,'plan_omissions',[]),
-                'capabilities': sorted(allowed), 'revision': agent['revision'], 'mcp_tools':mcp_versions},
+                'capabilities': sorted(allowed), 'revision': agent['revision'], 'mcp_tools':mcp_versions,
+                'reasoning_provider': body.get('reasoning_provider', 'openai.responses')},
             priority=body.get('priority', 0), progress=None, execute_at=execution,
             deliver_not_before=utc(body['deliver_not_before']) if 'deliver_not_before' in body else execution,
             deadline_at=deadline, created_at=self.now, updated_at=self.now)

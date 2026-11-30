@@ -1113,6 +1113,9 @@
       const select=field(form,'Agente habilitado','skill-agent','select','');
       const placeholder=node('option','Elegí un agente');placeholder.value='';select.append(placeholder);select.required=true;
       const objective=field(form,'Objetivo de la prueba','skill-objective','textarea','',{required:true,maxLength:4000,rows:4});
+      const reasoningProvider=field(form,'Proveedor de razonamiento','skill-reasoning-provider','select','openai.responses');
+      const opOpenAI=node('option','OpenAI API');opOpenAI.value='openai.responses';reasoningProvider.append(opOpenAI);
+      const opCodex=node('option','OpenAI Codex (Experimental)');opCodex.value='openai.codex';reasoningProvider.append(opCodex);
       const consent=node('input');consent.type='checkbox';consent.required=true;
       const label=node('label');label.append(consent,document.createTextNode(' Confirmo una ejecución real que puede consumir puntos y servicios externos.'));
       const submit=node('button','Ejecutar Skill','primary');submit.type='submit';submit.disabled=true;
@@ -1136,7 +1139,7 @@
         try {
           const a=(await api('/agents/'+encodeURIComponent(select.value))).agent;
           if(a.configuration_state!=='ENABLED')throw new Error('El agente ya no está habilitado.');
-          const body={skill:true,skill_id:skill.slug,objective:objective.value,limits:{...a.limits}};
+          const body={skill:true,skill_id:skill.slug,objective:objective.value,reasoning_provider:reasoningProvider.value,limits:{...a.limits}};
           const serialized=JSON.stringify([a.id,body]);
           if(fingerprint!==serialized){key='skill-test-'+crypto.randomUUID();fingerprint=serialized;}
           const result=await api('/agents/'+encodeURIComponent(a.id)+'/requests',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify(body)});
@@ -1636,7 +1639,7 @@
       const card = node('article', undefined, 'agent-card integration-card');
       card.dataset.provider = initial.id;
       cards.append(card);
-      const title = initial.id === 'openai' ? 'OpenAI' : 'DPIA Scraper';
+      const title = initial.id === 'openai' ? 'OpenAI' : initial.id === 'codex' ? 'OpenAI Codex' : 'DPIA Scraper';
       async function refresh() {
         const latest = (await api('/integrations/' + initial.id + '/health')).integration;
         if (latest.revision >= state.revision) state = latest;
@@ -1662,7 +1665,9 @@
         card.replaceChildren(); card.setAttribute('aria-busy', String(busy));
         const top = node('div', undefined, 'card-top');
         top.append(icon('integration', 'agent-icon'), badge(state.enabled ? 'ENABLED' : 'Desactivado'));
-        const diagnostic = !state.credential_present ? 'Sin configurar' : !state.checked_at ? 'Configurado' :
+        const diagnostic = initial.id === 'codex' 
+          ? (!state.bridge_enabled ? 'Bridge no disponible' : !state.checked_at ? 'Bridge configurado' : state.authenticated === false ? 'Autenticación inválida' : state.healthy ? 'Conectado' : 'Error de conexión')
+          : !state.credential_present ? 'Sin configurar' : !state.checked_at ? 'Configurado' :
           state.authenticated === false ? 'Credenciales inválidas' : state.last_error === 'insufficient_permissions' ?
           'Permisos insuficientes' : state.healthy && state.authenticated && state.permissions_ok ? 'Conectado' : 'Error de conexión';
         const label = node('label', undefined, 'integration-toggle'), toggle = node('input');
@@ -1685,6 +1690,7 @@
         if (state.last_error) card.append(banner(integrationErrors[state.last_error] || 'Error de conexión.'));
         card.append(buttons, node('small', initial.id === 'openai' ?
           'El diagnóstico consulta el modelo; no genera contenido ni garantiza cuota o permisos de inferencia.' :
+          initial.id === 'codex' ? 'El diagnóstico verifica disponibilidad del Bridge, autenticación del CLI y estado de aislamiento. Solo para pruebas internas administrativas.' :
           'El diagnóstico verifica API y permisos; no ejecuta scraping ni comprueba Apify.'));
         if (state.id === 'dpia-scraper') {
           const caps = node('details'); caps.append(node('summary', 'Ver capacidades'));
@@ -1717,18 +1723,25 @@
         form.autocomplete = 'off'; dialog.append(form);
         let url, model, maxTokens, saving = false;
         if (state.id === 'dpia-scraper') url = inputField(form, 'URL de la API', 'url', state.config.base_url, {required: true});
-        const credential = inputField(form, state.id === 'openai' ? 'API Key' : 'Token Bearer', 'password', '', {
+        // Codex doesn't require credentials; authentication is handled by Codex CLI on the host
+        const credential = state.id === 'codex' ? null : inputField(form, state.id === 'openai' ? 'API Key' : 'Token Bearer', 'password', '', {
           required: !state.credential_present, maxLength: 4096, autocomplete: 'new-password',
           placeholder: state.credential_present ? 'Dejar vacío para conservar la credencial' : ''});
-        const reveal = btn('Mostrar / Ocultar', () => credential.type = credential.type === 'password' ? 'text' : 'password', 'quiet');
-        form.append(reveal);
-        dialog.addEventListener('close', () => credential.value = '');
+        if (credential) {
+          const reveal = btn('Mostrar / Ocultar', () => credential.type = credential.type === 'password' ? 'text' : 'password', 'quiet');
+          form.append(reveal);
+          dialog.addEventListener('close', () => credential.value = '');
+        }
         if (state.id === 'openai') {
           const label = node('label', 'Modelo configurado'); model = node('select'); model.required = true;
           model.append(new Option('Seleccioná un modelo', ''));
           for (const id of state.available_models) model.append(new Option(id, id));
           model.value = state.config.model; label.append(model); form.append(label);
           maxTokens = inputField(form, 'Límite de tokens de salida por ejecución', 'number', state.config.max_output_tokens, {min: 16, max: 16000, required: true});
+        } else if (state.id === 'codex') {
+          form.append(node('p', 'Configuración del Bridge:'), 
+            node('p', 'Socket: ' + (state.config.socket || '/run/dpia-codex/bridge.sock')),
+            node('small', 'La autenticación se realiza mediante Codex CLI en el host AWS. No se requieren credenciales en DPIA Agents.'));
         } else form.append(node('p', 'Permisos confirmados: ' + (state.permissions.join(', ') || 'Sin verificar')),
           node('small', 'Se requieren scraper:read y scraper:write. La credencial debe proceder de DPIA Scraper.'));
         const timeout = inputField(form, 'Timeout (segundos)', 'number', state.config.timeout_seconds,
@@ -1739,15 +1752,17 @@
         form.onsubmit = async event => {
           event.preventDefault(); if (saving) return; saving = true; save.disabled = cancel.disabled = true;
           const config = state.id === 'openai' ? {model: model.value, timeout_seconds: Number(timeout.value), max_output_tokens: Number(maxTokens.value)} :
+            state.id === 'codex' ? {timeout_seconds: Number(timeout.value)} :
             {base_url: url.value, timeout_seconds: Number(timeout.value)};
           const body = {expected_revision: state.revision, config};
-          if (credential.value) body.credential = credential.value;
-          credential.value = ''; message.textContent = 'Guardando…';
+          if (credential && credential.value) body.credential = credential.value;
+          if (credential) credential.value = ''; 
+          message.textContent = 'Guardando…';
           try {
             state = (await operation(state.id, '', body, 'PUT')).integration;
             dialog.close(); draw(); notify('Configuración guardada. Activá la API cuando esté lista.');
           } catch (e) { message.textContent = e.message; }
-          finally { delete body.credential; saving = false; save.disabled = cancel.disabled = false; }
+          finally { if (body.credential) delete body.credential; saving = false; save.disabled = cancel.disabled = false; }
         };
         const assignments = node('section'); assignments.append(node('h3', 'Acceso de mis agentes'));
         dialog.append(assignments);
