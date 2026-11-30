@@ -22,7 +22,10 @@ def codex_bridge_socket_path(config):
 
 def codex_bridge_enabled(config):
     """Check if Codex Bridge is enabled via environment."""
-    return config.get('DPIA_CODEX_ENABLED', 'false').lower() == 'true'
+    value = config.get('DPIA_CODEX_ENABLED', False)
+    if isinstance(value, bool):
+        return value
+    return str(value).lower() == 'true'
 
 
 class CodexBridgeHTTP:
