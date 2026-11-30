@@ -140,6 +140,14 @@ jobs:
             fi
 
             echo 'ERROR: New version failed startup checks.'
+            echo '--- Container state (no environment values) ---'
+            docker inspect --format 'State={{.State.Status}} ExitCode={{.State.ExitCode}} RestartCount={{.RestartCount}}' "$CONTAINER" || true
+            echo '--- Last 100 startup log lines ---'
+            docker logs --tail 100 "$CONTAINER" 2>&1 | sed -E 's#(mysql[^[:space:]]*://)[^@[:space:]]+@#\\1***@#g' || true
+            echo '--- Safe Python compile check ---'
+            docker exec "$CONTAINER" python -m compileall -q /src/agent_engine /src/app.py 2>&1 || true
+            echo '--- Startup port status ---'
+            docker exec "$CONTAINER" python -c 'import socket; s=socket.socket(); print("port 8302:", s.connect_ex(("127.0.0.1",8302))); s.close()' 2>&1 || true
             if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
               docker rm -f "$CONTAINER"
             fi
