@@ -68,6 +68,7 @@ class CodexProviderTests(unittest.TestCase):
 
     def setUp(self):
         self.engine = create_engine('sqlite:///:memory:')
+        m.metadata.create_all(self.engine)
         metadata.create_all(self.engine)
         self.config = {
             'AGENTS_INTEGRATION_MASTER_KEY': Fernet.generate_key().decode(),
@@ -178,14 +179,13 @@ class CodexReasonerTests(unittest.TestCase):
             'AGENTS_INTEGRATION_MASTER_KEY': Fernet.generate_key().decode(),
             'DPIA_CODEX_ENABLED': True,
             'DPIA_CODEX_SOCKET': '/tmp/test-codex.sock',
-            'MANAGER_REASONING_PROVIDER': 'codex',
         }
         self.service = IntegrationService(self.engine, self.config)
 
     def test_codex_reasoner_selection(self):
-        """Manager should select Codex reasoner when configured."""
-        from agent_engine.manager_reasoning import reasoner
-        
+        """Manager should select Codex reasoner when explicitly requested per-request."""
+        from agent_engine.manager_reasoning import reasoner, CodexReasoner
+
         row = {
             'config': {
                 'model': 'gpt-6.2-sol',
@@ -193,15 +193,12 @@ class CodexReasonerTests(unittest.TestCase):
                 'max_output_tokens': 2000
             }
         }
-        
-        with patch.dict('agent_engine.manager_reasoning.current_app.config', self.config):
-            with patch('agent_engine.manager_reasoning.IntegrationService', return_value=self.service):
-                from agent_engine.manager_reasoning import CodexReasoner
-                r = reasoner(self.service, row, None)
-                self.assertIsInstance(r, CodexReasoner)
+
+        r = reasoner(self.service, row, None, 'openai.codex')
+        self.assertIsInstance(r, CodexReasoner)
 
     def test_codex_reasoner_disabled_raises_error(self):
-        """Manager should raise error when Codex disabled."""
+        """Manager should raise error when Codex disabled, even if explicitly requested."""
         from agent_engine.manager_reasoning import reasoner
         
         config = self.config.copy()
@@ -211,7 +208,7 @@ class CodexReasonerTests(unittest.TestCase):
         row = {'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30}}
         
         with self.assertRaises(EngineError) as ctx:
-            reasoner(service, row, None)
+            reasoner(service, row, None, 'openai.codex')
         self.assertEqual(ctx.exception.code, 'MANAGER_REASONING_PROVIDER_UNAVAILABLE')
 
 

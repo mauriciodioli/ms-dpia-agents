@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlsplit, quote
 import requests
 from .errors import EngineError
+from .codex_transport import probe_codex_bridge
 
 SCRAPER_BASE = 'https://api.dpia.site/api/scraper/v1'
 OPENAI_BASE = 'https://api.openai.com/v1'
@@ -145,7 +146,6 @@ def probe(provider, config, secret, http):
                 result['marketplaces'][name] = countries
         elif provider == 'codex':
             # Codex uses Bridge service; probe returns bridge status not authentication
-            from .codex_transport import probe_codex_bridge
             bridge_result = probe_codex_bridge(config)
             result.update(bridge_result)
             # For Codex, permissions_ok depends on bridge availability
