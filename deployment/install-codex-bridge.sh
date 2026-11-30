@@ -43,8 +43,15 @@ if [[ "$uid" -eq 0 || "$gid" -eq 0 || "$account_home" != "$SERVICE_HOME" ||
       "$(id -G "$SERVICE_USER")" != "$gid" ]]; then
   fail 'The dedicated account must have its own group, dedicated HOME, no shell and no supplemental groups.'
 fi
-if sudo -n -l -U "$SERVICE_USER" >/dev/null 2>&1; then
-  fail 'The dedicated account has sudo privileges.'
+# sudo versions may return either 0 or 1 for an explicit policy denial.
+# Accept only the complete, locale-stable denial for this account and host.
+sudo_status=0
+sudo_policy="$(LC_ALL=C sudo -n -l -U "$SERVICE_USER" 2>&1)" || sudo_status=$?
+if [[ "$sudo_status" != 0 && "$sudo_status" != 1 ]]; then
+  fail 'Unable to verify dedicated account sudo policy.'
+fi
+if [[ ! "$sudo_policy" =~ ^User\ dpia-codex\ is\ not\ allowed\ to\ run\ sudo\ on\ [a-zA-Z0-9._-]+\.$ ]]; then
+  fail 'Dedicated account sudo privileges or ambiguous sudo policy; refusing installation.'
 fi
 
 [[ ! -L "$SERVICE_HOME" && ! -L "$INSTALL_ROOT" ]] || fail 'Unexpected symlink at an installation root.'
