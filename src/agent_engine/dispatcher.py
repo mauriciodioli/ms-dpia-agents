@@ -134,6 +134,10 @@ class Dispatcher:
     def submit(self, principal, agent_id, body, key, *, schedule_id=None, slot=None):
         principal.require('jobs:create')
         validate(REQUEST_CREATE, body)
+        # Codex provider is restricted to admin users only
+        reasoning_provider = body.get('reasoning_provider', 'openai.responses')
+        if reasoning_provider == 'openai.codex' and not principal.admin:
+            raise EngineError('codex_admin_required', 403)
         key = idempotency_key(key)
         fingerprint = request_hash(body)
         agent = locked_agent(self.conn, principal, agent_id)

@@ -1115,7 +1115,8 @@
       const objective=field(form,'Objetivo de la prueba','skill-objective','textarea','',{required:true,maxLength:4000,rows:4});
       const reasoningProvider=field(form,'Proveedor de razonamiento','skill-reasoning-provider','select','openai.responses');
       const opOpenAI=node('option','OpenAI API');opOpenAI.value='openai.responses';reasoningProvider.append(opOpenAI);
-      const opCodex=node('option','OpenAI Codex (Experimental)');opCodex.value='openai.codex';reasoningProvider.append(opCodex);
+      // Only show Codex option if user is an admin
+      if(context.session.admin){const opCodex=node('option','OpenAI Codex (Experimental)');opCodex.value='openai.codex';reasoningProvider.append(opCodex);}
       const consent=node('input');consent.type='checkbox';consent.required=true;
       const label=node('label');label.append(consent,document.createTextNode(' Confirmo una ejecución real que puede consumir puntos y servicios externos.'));
       const submit=node('button','Ejecutar Skill','primary');submit.type='submit';submit.disabled=true;
