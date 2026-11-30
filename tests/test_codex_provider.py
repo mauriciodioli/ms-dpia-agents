@@ -1,6 +1,7 @@
 """Tests for OpenAI Codex provider integration."""
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch, MagicMock
 from uuid import uuid4
 from cryptography.fernet import Fernet
@@ -203,21 +204,42 @@ class EngineSelectionTests(unittest.TestCase):
             self.assertEqual(active_reasoning_provider(conn), 'openai.codex')
 
     def test_enabling_codex_disables_openai(self):
-        """Toggling Codex on in /integrations must untick OpenAI automatically."""
+        """Toggling Codex on in /integrations must untick OpenAI automatically,
+        atomically (same transaction as _switch_engine, mirroring diagnose())."""
         self._enable('openai')
         with self.engine.connect() as conn:
             self.assertTrue(self.service.row(conn, 'openai')['enabled'])
-        self.service._disable_counterpart_engine('codex', 'admin-test')
+            codex_row = self.service.row(conn, 'codex')
+        self.service._switch_engine('codex', codex_row['revision'], {'enabled': True}, 'admin-test', 'ENABLED')
         with self.engine.connect() as conn:
             self.assertFalse(self.service.row(conn, 'openai')['enabled'])
+            self.assertTrue(self.service.row(conn, 'codex')['enabled'])
 
     def test_enabling_openai_disables_codex(self):
-        """Toggling OpenAI back on must untick Codex automatically."""
+        """Toggling OpenAI back on must untick Codex automatically, atomically."""
         self._enable('codex')
         with self.engine.connect() as conn:
             self.assertTrue(self.service.row(conn, 'codex')['enabled'])
-        self.service._disable_counterpart_engine('openai', 'admin-test')
+            openai_row = self.service.row(conn, 'openai')
+        self.service._switch_engine('openai', openai_row['revision'], {'enabled': True}, 'admin-test', 'ENABLED')
         with self.engine.connect() as conn:
+            self.assertFalse(self.service.row(conn, 'codex')['enabled'])
+            self.assertTrue(self.service.row(conn, 'openai')['enabled'])
+
+    def test_engine_switch_rolls_back_atomically_on_revision_conflict(self):
+        """A failure mid-switch (stale/incorrect expected revision for the
+        provider being enabled) must leave the PRIOR state fully intact: the
+        counterpart's disable step must roll back together with the failed
+        update, never leaving both engines disabled nor a half-applied
+        switch."""
+        self._enable('openai')
+        with self.engine.connect() as conn:
+            codex_row = self.service.row(conn, 'codex')
+        with self.assertRaises(EngineError) as ctx:
+            self.service._switch_engine('codex', codex_row['revision'] + 5, {'enabled': True}, 'admin-test', 'ENABLED')
+        self.assertEqual(ctx.exception.code, 'revision_conflict')
+        with self.engine.connect() as conn:
+            self.assertTrue(self.service.row(conn, 'openai')['enabled'])
             self.assertFalse(self.service.row(conn, 'codex')['enabled'])
 
     def test_require_any_engine_enabled_blocks_when_neither_enabled(self):
@@ -353,7 +375,8 @@ class AnalysisEngineSelectionTests(unittest.TestCase):
 
     def test_codex_analysis_records_usage_under_codex_provider_id(self):
         """Consumption must be attributed to 'openai.codex', never silently
-        recorded as 'openai.responses' regardless of which engine answered."""
+        recorded as 'openai.responses' regardless of which engine answered,
+        and the estimated token counts must never be marked verified."""
         from agent_engine.provider_handlers import ProviderHandlers
         handlers = ProviderHandlers(self.service)
         context = Mock()
@@ -364,6 +387,21 @@ class AnalysisEngineSelectionTests(unittest.TestCase):
             handlers._codex_analysis(row, 'instructions', {'k': 'v'}, 500, context)
         mock_record.assert_called_once()
         self.assertEqual(mock_record.call_args[0][1], 'openai.codex')
+        self.assertFalse(mock_record.call_args.kwargs['verified'])
+        self.assertEqual(mock_record.call_args.kwargs['evidence_source'], 'CODEX_ESTIMATED')
+
+    def test_record_usage_defaults_remain_verified_for_other_providers(self):
+        """Regression guard: the new verified/evidence_source parameters must
+        default to the prior behavior (verified=True, PROVIDER_RESPONSE) for
+        every other existing caller (scraper, OpenAI analysis, etc.)."""
+        from agent_engine.provider_handlers import ProviderHandlers
+        handlers = ProviderHandlers(self.service)
+        context = MagicMock()
+        handlers.record_usage(context, 'dpia.scraper', 'ref-1')
+        inserted = context.box.engine.begin.return_value.__enter__.return_value.execute.call_args[0][0]
+        compiled = inserted.compile().params
+        self.assertTrue(compiled['verified'])
+        self.assertEqual(compiled['evidence_source'], 'PROVIDER_RESPONSE')
 
     def test_effective_analysis_provider_resolves_codex_from_job_snapshot(self):
         """The Analysis tool must resolve to Codex purely from the job's own
@@ -409,6 +447,171 @@ class CodexIntegrationTests(unittest.TestCase):
             self.assertIn('provider', spec)
             self.assertIn('tool', spec)
             self.assertIn('capability', spec)
+
+
+class CodexAdminTestRestrictionTests(unittest.TestCase):
+    """Codex *execution* must be restricted to interactive administrative
+    test requests -- a distinct, backend-enforced gate from merely being
+    able to reach the admin-only /integrations screen that selects the
+    global engine."""
+
+    def test_admin_session_non_scheduled_is_authorized(self):
+        from agent_engine.dispatcher import codex_admin_test_authorized
+        from agent_engine.auth import Principal, SCOPES
+        principal = Principal(1, 'SESSION', '1', SCOPES, True, frozenset(), True)
+        self.assertTrue(codex_admin_test_authorized(principal, None))
+
+    def test_non_admin_session_is_rejected(self):
+        from agent_engine.dispatcher import codex_admin_test_authorized
+        from agent_engine.auth import Principal, SCOPES
+        principal = Principal(1, 'SESSION', '1', SCOPES, True, frozenset(), False)
+        self.assertFalse(codex_admin_test_authorized(principal, None))
+
+    def test_admin_scheduled_run_is_rejected(self):
+        """Scheduled/automatic runs must never qualify, even if somehow
+        marked admin: schedule_id alone defensively blocks it (in addition to
+        _scheduled_author never actually setting admin=True in practice)."""
+        from agent_engine.dispatcher import codex_admin_test_authorized
+        from agent_engine.auth import Principal, SCOPES
+        principal = Principal(1, 'SESSION', '1', SCOPES, True, frozenset(), True)
+        self.assertFalse(codex_admin_test_authorized(principal, 'schedule-1'))
+
+    def test_api_client_is_rejected_even_if_marked_admin(self):
+        from agent_engine.dispatcher import codex_admin_test_authorized
+        from agent_engine.auth import Principal, SCOPES
+        principal = Principal(1, 'API_CLIENT', 'client-1', SCOPES, True, frozenset(), True)
+        self.assertFalse(codex_admin_test_authorized(principal, None))
+
+
+class PlannerEngineSelectionTests(unittest.TestCase):
+    """The Planner must use the globally selected engine (OpenAI or Codex),
+    never hard-coded to OpenAI only, and never depend on OpenAI being
+    configured when Codex is selected."""
+
+    def setUp(self):
+        self.service = Mock()
+        self.service.config = {'DPIA_CODEX_ENABLED': True}
+
+    def test_engine_key_defaults_to_openai(self):
+        from agent_engine.planner import Planner
+        planner = Planner(Mock(), service=self.service, registry=Mock())
+        self.assertEqual(planner.engine_key, 'openai')
+
+    def test_engine_key_switches_to_codex(self):
+        from agent_engine.planner import Planner
+        planner = Planner(Mock(), service=self.service, registry=Mock())
+        planner.reasoning_provider = 'openai.codex'
+        self.assertEqual(planner.engine_key, 'codex')
+
+    def test_plan_via_codex_never_touches_openai_http(self):
+        """_plan_via_codex must call the Bridge, never service.http (the
+        OpenAI transport), and must mark its usage estimate unverified."""
+        from agent_engine.planner import Planner
+        planner = Planner(Mock(), service=self.service, registry=Mock())
+        schema = {'type': 'object', 'additionalProperties': False, 'required': ['steps'],
+                  'properties': {'steps': {'type': 'array', 'minItems': 1, 'maxItems': 1,
+                  'items': {'type': 'object', 'additionalProperties': False, 'required': ['tool', 'parameters_json'],
+                  'properties': {'tool': {'type': 'string', 'enum': ['dpia.amazon.search']},
+                                 'parameters_json': {'type': 'string'}}}}}}
+        config = {'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30, 'max_output_tokens': 2000}}
+        plan_payload = {'steps': [{'tool': 'dpia.amazon.search', 'parameters_json': '{}'}]}
+        with patch('agent_engine.codex_transport.CodexBridgeHTTP.request') as mock_request:
+            mock_request.return_value = {'error': False, 'output': plan_payload}
+            parsed = planner._plan_via_codex(config, 'instructions', {'objective': 'x'}, schema)
+        self.assertEqual(parsed, plan_payload)
+        self.service.http.request.assert_not_called()
+        self.assertFalse(planner.usage_record['verified'])
+        self.assertEqual(planner.usage_record['evidence_source'], 'CODEX_ESTIMATED')
+        self.assertEqual(planner.usage_record['provider_id'], 'openai.codex')
+
+    def test_plan_via_codex_rejects_schema_mismatch(self):
+        from agent_engine.planner import Planner
+        planner = Planner(Mock(), service=self.service, registry=Mock())
+        schema = {'type': 'object', 'additionalProperties': False, 'required': ['steps'],
+                  'properties': {'steps': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}}}}
+        config = {'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30, 'max_output_tokens': 2000}}
+        with patch('agent_engine.codex_transport.CodexBridgeHTTP.request') as mock_request:
+            mock_request.return_value = {'error': False, 'output': {'wrong': 'shape'}}
+            with self.assertRaises(EngineError) as ctx:
+                planner._plan_via_codex(config, 'instructions', {'objective': 'x'}, schema)
+        self.assertEqual(ctx.exception.code, 'planner_invalid_response')
+
+    def test_plan_via_openai_records_verified_usage(self):
+        """OpenAI's real, provider-confirmed usage must remain verified=True,
+        unaffected by the new Codex estimation path."""
+        from agent_engine.planner import Planner
+        planner = Planner(Mock(), service=self.service, registry=Mock())
+        schema = {'type': 'object', 'additionalProperties': False, 'required': ['steps'],
+                  'properties': {'steps': {'type': 'array', 'minItems': 1, 'items': {'type': 'object'}}}}
+        config = {'config': {'model': 'gpt-5', 'timeout_seconds': 30, 'max_output_tokens': 2000}}
+        plan_payload = {'steps': [{'tool': 'dpia.amazon.search', 'parameters_json': '{}'}]}
+        self.service.http.request.return_value = {
+            'status': 'completed', 'id': 'resp_abc123',
+            'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(plan_payload)}]}],
+            'usage': {'input_tokens': 10, 'output_tokens': 5}}
+        parsed = planner._plan_via_openai(config, 'secret-key', 'instructions', {'objective': 'x'}, schema, 500)
+        self.assertEqual(parsed, plan_payload)
+        self.assertTrue(planner.usage_record['verified'])
+        self.assertEqual(planner.usage_record['evidence_source'], 'PLANNER_RESPONSE')
+        self.assertEqual(planner.usage_record['provider_id'], 'openai.responses')
+
+
+class ProviderAccessCodexAvailabilityTests(unittest.TestCase):
+    """provider_access.available() must not require a stored credential for
+    Codex (it authenticates via CLI on the host and never has one), or its
+    'analysis' capability would be permanently unavailable even when Codex is
+    correctly enabled and healthy."""
+
+    def setUp(self):
+        self.engine = create_engine('sqlite:///:memory:')
+        m.metadata.create_all(self.engine)
+        metadata.create_all(self.engine)
+        self.config = {'AGENTS_INTEGRATION_MASTER_KEY': Fernet.generate_key().decode()}
+        self.service = IntegrationService(self.engine, self.config)
+
+    def test_codex_available_without_credential_when_enabled(self):
+        from agent_engine.provider_access import available
+        with self.engine.connect() as conn:
+            row = self.service.row(conn, 'codex')
+        self.service.mutate('codex', row['revision'], {'enabled': True}, 'admin-test', 'ENABLED')
+        with self.engine.connect() as conn:
+            self.assertTrue(available(conn, 'codex'))
+
+    def test_codex_unavailable_when_disabled(self):
+        from agent_engine.provider_access import available
+        with self.engine.connect() as conn:
+            self.assertFalse(available(conn, 'codex'))
+
+    def test_openai_still_requires_credential(self):
+        """Regression guard: the fix must not relax the requirement for
+        OpenAI (or any other non-Codex provider) to have a stored
+        credential."""
+        from agent_engine.provider_access import available
+        with self.engine.connect() as conn:
+            row = self.service.row(conn, 'openai')
+        self.service.mutate('openai', row['revision'], {'enabled': True}, 'admin-test', 'ENABLED')
+        with self.engine.connect() as conn:
+            # Enabled but no credential_ciphertext ever set.
+            self.assertFalse(available(conn, 'openai'))
+
+
+class CodexConfigFormRegressionTests(unittest.TestCase):
+    """The Codex configuration form must submit `model` and
+    `max_output_tokens`, matching what IntegrationService.valid_config
+    requires for the 'codex' provider (set(config) == {'model',
+    'timeout_seconds', 'max_output_tokens'})."""
+
+    def test_codex_form_submits_all_three_required_fields(self):
+        js_path = Path(__file__).resolve().parent.parent / 'src' / 'static' / 'agents-workspace.js'
+        source = js_path.read_text(encoding='utf-8')
+        # The old, buggy body only ever sent timeout_seconds for codex.
+        self.assertNotIn("state.id === 'codex' ? {timeout_seconds: Number(timeout.value)}", source)
+        self.assertIn(
+            "state.id === 'codex' ? {model: model.value, timeout_seconds: Number(timeout.value), "
+            "max_output_tokens: Number(maxTokens.value)}", source)
+        # The form must actually collect a model input and a max-tokens input
+        # for Codex (not just reuse OpenAI's dropdown, which Codex has none of).
+        self.assertIn("inputField(form, 'Modelo Codex', 'text', state.config.model", source)
 
 
 if __name__ == '__main__':

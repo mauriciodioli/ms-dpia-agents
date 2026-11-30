@@ -71,6 +71,8 @@
     no_sources_available: 'Ninguna fuente está disponible',
     planner_no_available_tools: 'No hay conexiones disponibles para preparar la tarea.',
     planner_openai_not_configured: 'El servicio de planificación no está disponible. Reintentá más tarde.',
+    planner_codex_not_configured: 'El servicio de planificación con Codex no está disponible. Reintentá más tarde.',
+    codex_restricted_to_admin_tests: 'Codex está activo como motor global, pero su ejecución está restringida a pruebas administrativas interactivas. Esta solicitud no califica; deshabilitá Codex o enviala como administrador.',
     connections_skipped: 'Se omitieron conexiones no disponibles; continúa con las restantes',
     tool_call_budget_exceeded:'El plan anterior excedió el límite de ejecución. El manager prepara automáticamente los nuevos intentos.',
     agent_budget_exceeded:'Los límites de esta tarea superan los límites del agente.',
@@ -1748,7 +1750,10 @@
           model.value = state.config.model; label.append(model); form.append(label);
           maxTokens = inputField(form, 'Límite de tokens de salida por ejecución', 'number', state.config.max_output_tokens, {min: 16, max: 16000, required: true});
         } else if (state.id === 'codex') {
-          form.append(node('p', 'Configuración del Bridge:'), 
+          model = inputField(form, 'Modelo Codex', 'text', state.config.model, {required: true, maxLength: 120,
+            pattern: '[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}', placeholder: 'gpt-6.2-sol'});
+          maxTokens = inputField(form, 'Límite de tokens de salida por ejecución', 'number', state.config.max_output_tokens, {min: 16, max: 16000, required: true});
+          form.append(node('p', 'Configuración del Bridge:'),
             node('p', 'Socket: ' + (state.config.socket || '/run/dpia-codex/bridge.sock')),
             node('small', 'La autenticación se realiza mediante Codex CLI en el host AWS. No se requieren credenciales en DPIA Agents.'));
         } else form.append(node('p', 'Permisos confirmados: ' + (state.permissions.join(', ') || 'Sin verificar')),
@@ -1761,7 +1766,7 @@
         form.onsubmit = async event => {
           event.preventDefault(); if (saving) return; saving = true; save.disabled = cancel.disabled = true;
           const config = state.id === 'openai' ? {model: model.value, timeout_seconds: Number(timeout.value), max_output_tokens: Number(maxTokens.value)} :
-            state.id === 'codex' ? {timeout_seconds: Number(timeout.value)} :
+            state.id === 'codex' ? {model: model.value, timeout_seconds: Number(timeout.value), max_output_tokens: Number(maxTokens.value)} :
             {base_url: url.value, timeout_seconds: Number(timeout.value)};
           const body = {expected_revision: state.revision, config};
           if (credential && credential.value) body.credential = credential.value;

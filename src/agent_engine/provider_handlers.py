@@ -144,12 +144,13 @@ class ProviderHandlers:
                 'agent_instructions': job['configuration_snapshot'].get('instructions', ''),
                 'request_instructions': job['request_snapshot'].get('instructions', '')}, provider
 
-    def record_usage(self, context, provider, reference, *, input_tokens=None, output_tokens=None):
+    def record_usage(self, context, provider, reference, *, input_tokens=None, output_tokens=None,
+                      verified=True, evidence_source='PROVIDER_RESPONSE'):
         with context.box.engine.begin() as conn:
             context.box._owned(conn, context.lease)
             conn.execute(insert(m.usage).values(id=str(uuid4()), owner_id=context.lease.owner_id,
                 job_id=context.lease.job_id, provider_id=provider, provider_record_id=reference,
-                verified=True, evidence_source='PROVIDER_RESPONSE', calls=1,
+                verified=verified, evidence_source=evidence_source, calls=1,
                 input_tokens=input_tokens, output_tokens=output_tokens, created_at=context.box.now()))
 
     def scraper(self, context, parameters):
@@ -259,10 +260,14 @@ class ProviderHandlers:
         context.mark_submitted(reference)
         # Codex Bridge does not report token usage; record a bounded,
         # conservative byte-based estimate (never exceeding the authorized
-        # output budget) so consumption is still tracked against job limits.
+        # output budget) so internal budget tracking still bounds the job,
+        # but it is NEVER real provider-confirmed consumption: mark it
+        # unverified so it is excluded from billing/usage dashboards that
+        # filter on verified=True (see ReadRepository.metrics/admin_overview).
         input_tokens = min(budget, max(len(json.dumps(inputs, ensure_ascii=False).encode()) // 4, 1))
         output_tokens = min(budget, max(len(text.encode()) // 4, 1))
-        self.record_usage(context, 'openai.codex', reference, input_tokens=input_tokens, output_tokens=output_tokens)
+        self.record_usage(context, 'openai.codex', reference, input_tokens=input_tokens, output_tokens=output_tokens,
+            verified=False, evidence_source='CODEX_ESTIMATED')
         return text
 
 

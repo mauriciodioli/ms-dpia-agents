@@ -234,8 +234,15 @@ def resume(box, owner, job_id):
                 if not job or job['state']!='RUNNING':return
                 latest=job['configuration_snapshot'].get('manager_pending',{})
                 if latest.get('fingerprint')!=pending['fingerprint'] or latest.get('state')!='STARTED':return
+                # Codex never reports provider-verified token usage (the id and
+                # counts are self-generated estimates for internal budget
+                # tracking only, see CodexReasoner.decide); only OpenAI's real
+                # usage figures are recorded as verified consumption.
+                codex_used = reasoning_provider == 'openai.codex'
                 conn.execute(insert(m.usage).values(id=str(uuid4()),owner_id=owner,job_id=job_id,
-                    provider_id=reasoning_provider,provider_record_id=reference,verified=True,evidence_source='PROVIDER_RESPONSE',
+                    provider_id=reasoning_provider,provider_record_id=reference,
+                    verified=not codex_used,
+                    evidence_source='CODEX_ESTIMATED' if codex_used else 'PROVIDER_RESPONSE',
                     calls=1,input_tokens=usage['input_tokens'],output_tokens=usage['output_tokens'],created_at=box.now()))
                 pending={**pending,'state':'RESPONDED','response_id':reference,'response_text':safe_text,
                     'response_status':response.get('status'),'reported_output_tokens':usage['output_tokens']}

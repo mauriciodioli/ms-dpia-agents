@@ -28,7 +28,12 @@ def revoked(conn, agent, provider):
 
 def available(conn, provider):
     row=conn.execute(select(integrations.c.enabled,integrations.c.credential_ciphertext).where(integrations.c.id==provider)).first()
-    return bool(row and row.enabled and row.credential_ciphertext)
+    if not row or not row.enabled:
+        return False
+    # Codex is authenticated via CLI on the host, never via an API-key
+    # credential; requiring credential_ciphertext here would make it
+    # permanently unavailable even when correctly enabled and healthy.
+    return provider == 'codex' or bool(row.credential_ciphertext)
 
 
 def can_use(conn, agent, provider):

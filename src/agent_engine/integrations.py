@@ -193,24 +193,28 @@ class IntegrationService:
             raise EngineError('invalid_revision')
         return body['expected_revision']
 
+    def _apply(self, conn, provider, expected, changes, actor, action, reason=None):
+        """Row mutation + audit only; caller holds the open transaction/conn."""
+        row = self.row(conn, provider, lock=True)
+        if row['revision'] != expected:
+            raise EngineError('revision_conflict', 409)
+        values = {**changes, 'revision': expected + 1, 'updated_at': self.clock()}
+        if expected == 0:
+            initial = {k: row[k] for k in ('id', 'config', 'credential_ciphertext', 'enabled',
+                       'diagnostic', 'checked_at', 'last_success_at')}
+            conn.execute(insert(integrations).values(**(initial | values)))
+        else:
+            count = conn.execute(update(integrations).where(integrations.c.id == provider,
+                integrations.c.revision == expected).values(**values)).rowcount
+            if count != 1:
+                raise EngineError('revision_conflict', 409)
+        conn.execute(insert(audit).values(id=str(uuid4()), integration_id=provider, actor_id=actor,
+            action=action, revision=expected + 1, reason_code=reason, created_at=self.clock()))
+
     def mutate(self, provider, expected, changes, actor, action, reason=None):
         try:
             with self.engine.begin() as conn:
-                row = self.row(conn, provider, lock=True)
-                if row['revision'] != expected:
-                    raise EngineError('revision_conflict', 409)
-                values = {**changes, 'revision': expected + 1, 'updated_at': self.clock()}
-                if expected == 0:
-                    initial = {k: row[k] for k in ('id', 'config', 'credential_ciphertext', 'enabled',
-                               'diagnostic', 'checked_at', 'last_success_at')}
-                    conn.execute(insert(integrations).values(**(initial | values)))
-                else:
-                    count = conn.execute(update(integrations).where(integrations.c.id == provider,
-                        integrations.c.revision == expected).values(**values)).rowcount
-                    if count != 1:
-                        raise EngineError('revision_conflict', 409)
-                conn.execute(insert(audit).values(id=str(uuid4()), integration_id=provider, actor_id=actor,
-                    action=action, revision=expected + 1, reason_code=reason, created_at=self.clock()))
+                self._apply(conn, provider, expected, changes, actor, action, reason)
                 return self.public(conn, provider, self.row(conn, provider))
         except IntegrityError:
             raise EngineError('revision_conflict', 409) from None
@@ -271,24 +275,34 @@ class IntegrationService:
             error = error or ('adapter_not_implemented' if not ready['adapter_implemented'] else
                               'worker_unavailable' if not ready['worker_available'] else None)
             changes['enabled'] = bool(successful and error is None)
+        action = 'ENABLE_REJECTED' if enable and error else 'ENABLED' if enable else 'TESTED'
         if enable and changes.get('enabled') and provider in ENGINE_PROVIDERS:
-            # OpenAI Responses and Codex are mutually exclusive global reasoning
-            # engines: disable the counterpart first so at most one is ever
-            # enabled (briefly both-off, never both-on).
-            self._disable_counterpart_engine(provider, actor)
-        result = self.mutate(provider, expected, changes, actor,
-            'ENABLE_REJECTED' if enable and error else 'ENABLED' if enable else 'TESTED', error)
+            result = self._switch_engine(provider, expected, changes, actor, action, error)
+        else:
+            result = self.mutate(provider, expected, changes, actor, action, error)
         return result, error
 
-    def _disable_counterpart_engine(self, provider, actor):
+    def _switch_engine(self, provider, expected, changes, actor, action, reason=None):
+        """Atomically enable `provider` as the active reasoning engine while
+        disabling its counterpart (OpenAI Responses <-> Codex) in the SAME
+        transaction. Either both row changes commit together or neither does:
+        a crash, exception or revision conflict mid-way leaves the prior,
+        consistent state intact -- never both engines enabled, and never left
+        with no engine enabled at all because of a partial failure. Locks are
+        always acquired in a fixed order (codex, then openai) so concurrent
+        toggles can never deadlock each other.
+        """
         counterpart = 'codex' if provider == 'openai' else 'openai'
-        with self.engine.connect() as conn:
-            row = self.row(conn, counterpart)
-        if row['enabled']:
-            try:
-                self.mutate(counterpart, row['revision'], {'enabled': False}, actor, 'DISABLED_BY_ENGINE_SWITCH')
-            except EngineError:
-                pass  # Best effort; a concurrent admin change wins the race instead.
+        try:
+            with self.engine.begin() as conn:
+                rows = {key: self.row(conn, key, lock=True) for key in sorted(ENGINE_PROVIDERS)}
+                if rows[counterpart]['enabled']:
+                    self._apply(conn, counterpart, rows[counterpart]['revision'],
+                        {'enabled': False}, actor, 'DISABLED_BY_ENGINE_SWITCH')
+                self._apply(conn, provider, expected, changes, actor, action, reason)
+                return self.public(conn, provider, self.row(conn, provider))
+        except IntegrityError:
+            raise EngineError('revision_conflict', 409) from None
 
     def disable(self, provider, body, actor):
         expected = self.revision(body)
