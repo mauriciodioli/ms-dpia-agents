@@ -120,13 +120,17 @@ class IntegrationService:
             m.workers.c.reported_state.in_(['AVAILABLE', 'BUSY']))).mappings())
         configured = False
         error = None
-        if row['credential_ciphertext']:
-            try:
-                self.valid_config(provider, row['config'])
+        try:
+            self.valid_config(provider, row['config'])
+            if provider == 'codex':
+                # Codex authenticated via CLI on host, no API key needed
+                configured = True
+            elif row['credential_ciphertext']:
                 self.cipher()  # Validate key availability; status reads never decrypt the token.
                 configured = True
-            except EngineError as exc:
-                error = exc.code
+            # else: for openai/dpia-scraper, credential required but not present
+        except EngineError as exc:
+            error = exc.code
         return dict(configured=configured, adapter_implemented=implemented, worker_available=available,
                     configuration_error=error)
 
@@ -198,9 +202,10 @@ class IntegrationService:
             if secret.startswith('dpa_'):
                 raise EngineError('wrong_credential_system')
             changes['credential_ciphertext'] = self.cipher().encrypt(secret.encode('utf-8')).decode('ascii')
-        elif not row['credential_ciphertext']:
+        elif provider != 'codex' and not row['credential_ciphertext']:
+            # Codex authenticated via CLI, no credential required. Others must have a credential.
             raise EngineError('credential_required')
-        else:
+        elif row['credential_ciphertext'] and provider != 'codex':
             self.decrypt(row)  # Do not silently retain an undecryptable secret.
         return self.mutate(provider, expected, changes, actor, 'CONFIGURED')
 
@@ -218,7 +223,11 @@ class IntegrationService:
                         error=ready['configuration_error'] or 'integration_not_configured', latency_ms=None)
         else:
             try:
-                diag = probe(provider, row['config'], self.decrypt(row), self.http)
+                if provider == 'codex':
+                    # Codex Bridge probe: no credential needed (authenticated via CLI)
+                    diag = probe(provider, row['config'], None, self.http)
+                else:
+                    diag = probe(provider, row['config'], self.decrypt(row), self.http)
             except EngineError as error:
                 diag = dict(authenticated=None, healthy=False, permissions=[], permissions_ok=False,
                             error=error.code, latency_ms=None)

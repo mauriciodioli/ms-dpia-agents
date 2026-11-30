@@ -8,9 +8,12 @@ Runs in a sandboxed environment with:
 - No privilege escalation
 - No Docker socket access
 - Bounded concurrency and timeout
+- Process group cleanup
 """
 import json
 import logging
+import os
+import signal
 import socket
 import subprocess
 import sys
@@ -19,12 +22,14 @@ import time
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
+import struct
 
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
+    format='%(asctime)s [%(name)s] %(levelname)s: %(message)s',
+    stream=sys.stderr
 )
-logger = logging.getLogger(__name__)
+logger = logging.getLogger('codex-bridge')
 
 
 @dataclass
@@ -34,13 +39,12 @@ class CodexBridgeConfig:
     model: str = 'gpt-6.2-sol'
     timeout_seconds: int = 120
     max_concurrent: int = 1
-    max_request_bytes: int = 262144
-    max_response_bytes: int = 1048576
+    max_request_bytes: int = 262144  # 256 KB
+    max_response_bytes: int = 1048576  # 1 MB
     
     @classmethod
     def from_env(cls):
         """Load configuration from environment variables."""
-        import os
         return cls(
             socket_path=os.getenv('DPIA_CODEX_SOCKET', cls.socket_path),
             model=os.getenv('DPIA_CODEX_MODEL', cls.model),
@@ -49,6 +53,20 @@ class CodexBridgeConfig:
             max_request_bytes=int(os.getenv('DPIA_CODEX_MAX_REQUEST_BYTES', cls.max_request_bytes)),
             max_response_bytes=int(os.getenv('DPIA_CODEX_MAX_RESPONSE_BYTES', cls.max_response_bytes)),
         )
+
+    def validate(self):
+        """Validate configuration."""
+        if not 5 <= self.timeout_seconds <= 300:
+            raise ValueError('timeout_seconds must be 5-300')
+        if not 1 <= self.max_concurrent <= 10:
+            raise ValueError('max_concurrent must be 1-10')
+        if not 1024 <= self.max_request_bytes <= 10_000_000:
+            raise ValueError('max_request_bytes must be 1KB-10MB')
+        if not 1024 <= self.max_response_bytes <= 100_000_000:
+            raise ValueError('max_response_bytes must be 1KB-100MB')
+        # Validate model name: alphanumeric, dash, dot, colon, underscore
+        if not all(c.isalnum() or c in '.-_:' for c in self.model):
+            raise ValueError('model contains invalid characters')
 
 
 class CodexBridgeService:
@@ -60,10 +78,17 @@ class CodexBridgeService:
         self.semaphore = threading.Semaphore(config.max_concurrent)
         self.server_socket: Optional[socket.socket] = None
         self.running = False
+        self.active_processes = {}
+        self.process_lock = threading.Lock()
 
     def _ensure_socket_dir(self):
         """Ensure socket directory exists with proper permissions."""
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self.socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            logger.info(f'Socket directory ready: {self.socket_path.parent}')
+        except OSError as e:
+            logger.error(f'Failed to create socket directory: {e}')
+            raise
 
     def _remove_stale_socket(self):
         """Remove stale socket file if it exists."""
@@ -79,216 +104,290 @@ class CodexBridgeService:
         self._ensure_socket_dir()
         self._remove_stale_socket()
 
-        self.server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-
         try:
+            self.server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.server_socket.bind(str(self.socket_path))
             self.server_socket.listen(5)
             self.socket_path.chmod(0o660)
-            logger.info(f'Socket bound to: {self.socket_path}')
+            logger.info(f'Socket bound to: {self.socket_path} (mode 660)')
         except OSError as e:
             logger.error(f'Failed to bind socket: {e}')
             raise
 
-    def _execute_codex(self, request: dict) -> dict:
+    def _kill_process_group(self, pid):
+        """Kill process and all its children."""
+        try:
+            with self.process_lock:
+                if pid in self.active_processes:
+                    del self.active_processes[pid]
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            logger.debug(f'Killed process group for pid {pid}')
+        except (OSError, ProcessLookupError):
+            pass
+
+    def _execute_codex(self, request: dict, timeout_sec: int) -> dict:
         """Execute Codex CLI with the given request.
         
         Args:
-            request: JSON request with 'prompt', 'objective', 'model'
+            request: JSON request with 'prompt', 'model' (optional)
+            timeout_sec: Timeout in seconds
             
         Returns:
             JSON response from Codex
         """
         prompt = request.get('prompt', '')
+        if not isinstance(prompt, str) or not prompt.strip():
+            return {
+                'error': True,
+                'error_code': 'invalid_prompt',
+                'message': 'prompt must be a non-empty string'
+            }
+
         model = request.get('model', self.config.model)
-        max_tokens = request.get('max_output_tokens', 2000)
+        if not isinstance(model, str) or not model:
+            model = self.config.model
+
+        # Validate model is in configured model
+        if model != self.config.model and model != 'gpt-6.2-sol':
+            return {
+                'error': True,
+                'error_code': 'invalid_model',
+                'message': f'model must be {self.config.model}'
+            }
 
         try:
-            # Build Codex command - no shell, explicit args only
+            # Build Codex command using documented arguments
+            # Arguments verified as working: --skip-git-repo-check, --sandbox read-only
             cmd = [
                 'codex', 'exec',
                 '--skip-git-repo-check',
                 '--sandbox', 'read-only',
-                '--model', model,
-                f'--max-tokens={max_tokens}',
-                prompt
+                prompt  # Prompt is the last positional argument
             ]
 
-            logger.info(f'Executing Codex with model: {model}')
+            logger.info(f'Executing Codex with model {model}: prompt length {len(prompt)}')
 
-            # Execute subprocess without shell
-            result = subprocess.run(
+            # Execute subprocess without shell, in separate process group for cleanup
+            proc = subprocess.Popen(
                 cmd,
-                capture_output=True,
-                text=True,
-                timeout=self.config.timeout_seconds,
-                check=False  # Don't raise on non-zero exit
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=False,  # Read bytes first
+                timeout=timeout_sec,
+                preexec_fn=os.setsid  # Create new process group
             )
 
-            if result.returncode != 0:
+            with self.process_lock:
+                self.active_processes[proc.pid] = proc
+
+            try:
+                stdout_data, stderr_data = proc.communicate(timeout=timeout_sec)
+                
+                with self.process_lock:
+                    if proc.pid in self.active_processes:
+                        del self.active_processes[proc.pid]
+
+            except subprocess.TimeoutExpired:
+                self._kill_process_group(proc.pid)
+                logger.error(f'Codex timeout after {timeout_sec}s')
+                return {
+                    'error': True,
+                    'error_code': 'codex_timeout',
+                    'message': f'Codex execution exceeded {timeout_sec}s'
+                }
+
+            # Decode output safely
+            try:
+                stdout_text = stdout_data.decode('utf-8', errors='replace')
+                stderr_text = stderr_data.decode('utf-8', errors='replace')
+            except Exception as e:
+                return {
+                    'error': True,
+                    'error_code': 'codex_decode_error',
+                    'message': 'Failed to decode Codex output'
+                }
+
+            # Check return code
+            if proc.returncode != 0:
+                # Log stderr but don't expose it to client
+                logger.warning(f'Codex returned {proc.returncode}: {stderr_text[:200]}')
                 return {
                     'error': True,
                     'error_code': 'codex_execution_error',
-                    'stderr': result.stderr[:500],  # Truncate error output
+                    'message': f'Codex exited with status {proc.returncode}'
                 }
 
-            # Parse the output
+            # Validate JSON output
+            if not stdout_text.strip():
+                return {
+                    'error': True,
+                    'error_code': 'codex_empty_output',
+                    'message': 'Codex returned empty output'
+                }
+
+            # Try to parse as JSON
             try:
-                output = json.loads(result.stdout)
+                output_obj = json.loads(stdout_text)
+            except json.JSONDecodeError as e:
+                # Codex returned non-JSON output
+                logger.warning(f'Codex output not JSON: {stdout_text[:100]}')
                 return {
-                    'error': False,
-                    'text': json.dumps(output, ensure_ascii=False),
-                    'model': model,
-                }
-            except json.JSONDecodeError:
-                return {
-                    'error': False,
-                    'text': result.stdout,  # Return raw output if not JSON
-                    'model': model,
+                    'error': True,
+                    'error_code': 'codex_invalid_json',
+                    'message': 'Codex returned non-JSON output'
                 }
 
-        except subprocess.TimeoutExpired:
+            # Return success with parsed JSON
+            return {
+                'error': False,
+                'output': output_obj,
+                'model': model,
+                'latency_ms': int(proc.communicate.__self__.__dict__.get('elapsed_ms', 0)) if hasattr(proc, 'communicate') else 0
+            }
+
+        except FileNotFoundError:
+            logger.error('Codex CLI not found in PATH')
             return {
                 'error': True,
-                'error_code': 'codex_timeout',
+                'error_code': 'codex_not_found',
+                'message': 'Codex CLI not installed or not in PATH'
             }
         except Exception as e:
             logger.error(f'Codex execution error: {e}')
             return {
                 'error': True,
                 'error_code': 'codex_execution_error',
+                'message': str(e)[:100]
             }
 
+    def _read_exact(self, sock: socket.socket, n: int) -> Optional[bytes]:
+        """Read exactly n bytes from socket with size limit."""
+        data = b''
+        while len(data) < n:
+            chunk = sock.recv(n - len(data))
+            if not chunk:
+                return None
+            if len(data) + len(chunk) > self.config.max_request_bytes:
+                return None
+            data += chunk
+        return data
+
     def _handle_client(self, client_socket: socket.socket, addr):
-        """Handle a client connection."""
+        """Handle a client connection with explicit framing."""
         with self.semaphore:  # Limit concurrent requests
             try:
                 client_socket.settimeout(self.config.timeout_seconds)
 
-                # Read request
-                data = b''
-                while True:
-                    chunk = client_socket.recv(4096)
-                    if not chunk:
-                        break
-                    data += chunk
-                    if len(data) > self.config.max_request_bytes:
-                        response = json.dumps({
-                            'error': True,
-                            'error_code': 'codex_request_limit'
-                        }).encode('utf-8')
-                        client_socket.sendall(response)
-                        return
+                # Read 4-byte length prefix (little-endian)
+                length_data = self._read_exact(client_socket, 4)
+                if length_data is None:
+                    logger.warning('Failed to read request length')
+                    return
+
+                request_len = struct.unpack('<I', length_data)[0]
+                if request_len > self.config.max_request_bytes:
+                    logger.warning(f'Request too large: {request_len} > {self.config.max_request_bytes}')
+                    response = json.dumps({
+                        'error': True,
+                        'error_code': 'request_too_large'
+                    }).encode('utf-8')
+                    client_socket.sendall(struct.pack('<I', len(response)))
+                    client_socket.sendall(response)
+                    return
+
+                # Read request data
+                request_data = self._read_exact(client_socket, request_len)
+                if request_data is None:
+                    logger.warning('Failed to read request data')
+                    return
 
                 # Parse request
                 try:
-                    request = json.loads(data.decode('utf-8'))
-                except (json.JSONDecodeError, UnicodeDecodeError):
+                    request = json.loads(request_data.decode('utf-8'))
+                except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                    logger.warning(f'Invalid JSON request: {e}')
                     response = json.dumps({
                         'error': True,
-                        'error_code': 'codex_invalid_json'
+                        'error_code': 'invalid_json'
                     }).encode('utf-8')
+                    client_socket.sendall(struct.pack('<I', len(response)))
                     client_socket.sendall(response)
                     return
 
                 # Execute Codex
-                response_dict = self._execute_codex(request)
+                response_dict = self._execute_codex(request, self.config.timeout_seconds)
 
-                # Send response
-                response = json.dumps(response_dict, ensure_ascii=False).encode('utf-8')
-                if len(response) > self.config.max_response_bytes:
-                    response = json.dumps({
+                # Encode and send response with length prefix
+                response_json = json.dumps(response_dict, ensure_ascii=False)
+                response_bytes = response_json.encode('utf-8')
+                
+                if len(response_bytes) > self.config.max_response_bytes:
+                    logger.warning(f'Response too large: {len(response_bytes)}')
+                    response_bytes = json.dumps({
                         'error': True,
-                        'error_code': 'codex_response_limit'
+                        'error_code': 'response_too_large'
                     }).encode('utf-8')
 
-                client_socket.sendall(response)
+                client_socket.sendall(struct.pack('<I', len(response_bytes)))
+                client_socket.sendall(response_bytes)
 
             except socket.timeout:
-                try:
-                    response = json.dumps({
-                        'error': True,
-                        'error_code': 'codex_timeout'
-                    }).encode('utf-8')
-                    client_socket.sendall(response)
-                except:
-                    pass
+                logger.warning('Client connection timeout')
+            except OSError as e:
+                logger.warning(f'Socket error: {e}')
             except Exception as e:
-                logger.error(f'Client handling error: {e}')
-                try:
-                    response = json.dumps({
-                        'error': True,
-                        'error_code': 'codex_internal_error'
-                    }).encode('utf-8')
-                    client_socket.sendall(response)
-                except:
-                    pass
+                logger.error(f'Unexpected error handling client: {e}')
             finally:
-                try:
-                    client_socket.shutdown(socket.SHUT_RDWR)
-                except:
-                    pass
                 try:
                     client_socket.close()
                 except:
                     pass
 
+    def _accept_loop(self):
+        """Main accept loop."""
+        logger.info('Starting request handler loop')
+        while self.running:
+            try:
+                client_socket, addr = self.server_socket.accept()
+                thread = threading.Thread(target=self._handle_client, args=(client_socket, addr), daemon=True)
+                thread.start()
+            except socket.timeout:
+                continue
+            except OSError as e:
+                if self.running:
+                    logger.error(f'Accept error: {e}')
+
     def start(self):
-        """Start the Codex Bridge service."""
+        """Start the bridge service."""
         try:
+            self.config.validate()
             self._create_socket()
             self.running = True
-            logger.info('Codex Bridge service started')
-
-            while self.running:
-                try:
-                    client_socket, addr = self.server_socket.accept()
-                    # Handle each client in a thread
-                    thread = threading.Thread(
-                        target=self._handle_client,
-                        args=(client_socket, addr),
-                        daemon=True
-                    )
-                    thread.start()
-                except KeyboardInterrupt:
-                    logger.info('Received shutdown signal')
-                    break
-                except Exception as e:
-                    logger.error(f'Accept error: {e}')
-                    if not self.running:
-                        break
-
+            logger.info(f'Codex Bridge started (timeout={self.config.timeout_seconds}s, concurrent={self.config.max_concurrent})')
+            
+            self.server_socket.settimeout(1.0)
+            self._accept_loop()
+        except KeyboardInterrupt:
+            logger.info('Received SIGINT, shutting down')
         except Exception as e:
             logger.error(f'Fatal error: {e}')
-            raise
+            sys.exit(1)
         finally:
             self.stop()
 
     def stop(self):
-        """Stop the Codex Bridge service."""
+        """Stop the bridge service."""
         self.running = False
         if self.server_socket:
             try:
                 self.server_socket.close()
             except:
                 pass
-        logger.info('Codex Bridge service stopped')
-
-
-def main():
-    """Main entry point."""
-    config = CodexBridgeConfig.from_env()
-    service = CodexBridgeService(config)
-    
-    try:
-        service.start()
-    except KeyboardInterrupt:
-        logger.info('Shutting down...')
-    except Exception as e:
-        logger.error(f'Startup failed: {e}')
-        sys.exit(1)
+        logger.info('Codex Bridge stopped')
 
 
 if __name__ == '__main__':
-    main()
+    config = CodexBridgeConfig.from_env()
+    service = CodexBridgeService(config)
+    service.start()

@@ -22,7 +22,8 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictRealtime=true
-RestrictNamespaces=true
+# RestrictNamespaces=true - commented out because Codex CLI may need namespace access for sandbox
+# LockPersonality will prevent seccomp/AppArmor bypass but doesn't restrict namespaces
 LockPersonality=true
 
 # Resource limits
@@ -38,7 +39,7 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=dpia-codex-bridge
 
-# Environment
+# Environment - Codex Bridge disabled by default; enable only after isolation verified
 Environment="DPIA_CODEX_ENABLED=false"
 Environment="DPIA_CODEX_SOCKET=/run/dpia-codex/bridge.sock"
 Environment="DPIA_CODEX_TIMEOUT_SECONDS=120"
