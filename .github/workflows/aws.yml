@@ -30,7 +30,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate Python syntax before deployment
-        run: python3 -m compileall -q src tests
+        run: python3 -m compileall -q src tests deployment
+
+      - name: Validate Codex Bridge installer syntax
+        run: bash -n deployment/install-codex-bridge.sh
 
       - name: Validate workspace JavaScript
         run: node --check src/static/agents-workspace.js
@@ -94,6 +97,12 @@ jobs:
                 set -- "$@" --mount "type=bind,src=/home/ubuntu/$file,dst=/src/utils/$file,readonly"
               fi
             done
+
+            # Integrations probes the Bridge; the web request path can also plan.
+            if test -S /run/dpia-codex/bridge.sock; then
+              set -- "$@" --group-add "$(stat -c %g /run/dpia-codex)" \
+                --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
+            fi
 
             docker pull "$IMAGE"
 
@@ -202,6 +211,15 @@ jobs:
                 test "$(docker inspect --format '{{ index .Config.Labels "com.dpia.service" }}' "$name")" = 'ms-dpia-agents'
                 docker rm -f "$name"
               fi
+              # The dispatcher can plan/reason; the provider worker runs analysis.
+              case "$name" in
+                ms202612agents-dispatcher|ms202612agents-worker-scraper)
+                  if test -S /run/dpia-codex/bridge.sock; then
+                    set -- "$@" --group-add "$(stat -c %g /run/dpia-codex)" \
+                      --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
+                  fi
+                  ;;
+              esac
               docker run -d --name "$name" \
                 --label com.dpia.service=ms-dpia-agents \
                 --network red_app --restart unless-stopped \

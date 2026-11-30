@@ -142,7 +142,7 @@ reasoner(provider='openai.codex')
 - No ChatGPT credentials in DPIA agents
 - Codex authentication pre-configured on host
 - No credential logging
-- Request/response bodies truncated in logs
+- Request and response bodies omitted from bridge logs
 
 ### Threat: Resource Exhaustion
 
@@ -156,7 +156,7 @@ reasoner(provider='openai.codex')
 
 **Mitigation:**
 - Unix domain socket (no network)
-- Socket permissions (660, dpia-codex:docker)
+- Socket mode 0660, owned by dpia-codex:dpia-codex. The three authorized containers receive that numeric GID.
 - Read-only filesystem for service
 - No privilege escalation (unprivileged user)
 

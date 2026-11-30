@@ -6,6 +6,7 @@ Uses explicit message framing (4-byte length prefix) for reliable communication.
 """
 import json
 import logging
+import re
 import socket
 import struct
 import time
@@ -52,14 +53,17 @@ class CodexBridgeHTTP:
         except (OSError, ValueError):
             return False
 
-    def _read_exact(self, sock, n):
-        """Read exactly n bytes from socket."""
-        data = b''
+    def _read_exact(self, sock, n, deadline):
+        data = bytearray()
         while len(data) < n:
-            chunk = sock.recv(n - len(data))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout
+            sock.settimeout(remaining)
+            chunk = sock.recv(min(65536, n - len(data)))
             if not chunk:
                 return None
-            data += chunk
+            data.extend(chunk)
         return data
 
     def request(self, prompt, objective, model, timeout=None):
@@ -80,9 +84,13 @@ class CodexBridgeHTTP:
         if timeout is None:
             timeout = int(self.config.get('DPIA_CODEX_TIMEOUT_SECONDS', 120))
 
+        if type(timeout) is not int or not 1 <= timeout <= 300:
+            raise EngineError('codex_invalid_timeout', 400)
+
         body = {
             'prompt': prompt,
             'model': model,
+            'timeout_seconds': timeout,
         }
 
         try:
@@ -93,7 +101,6 @@ class CodexBridgeHTTP:
             logger.warning('Codex request rejected locally')
             raise EngineError('codex_invalid_json', 500) from None
 
-        started = time.monotonic()
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.settimeout(CODEX_BRIDGE_TIMEOUT)
@@ -104,29 +111,25 @@ class CodexBridgeHTTP:
                 sock.sendall(length_bytes + serialized)
                 sock.shutdown(socket.SHUT_WR)
 
-                # Read response length
-                length_data = self._read_exact(sock, 4)
+                # Leave time for the server's process-group cleanup and framing.
+                response_deadline = time.monotonic() + timeout + 2
+                length_data = self._read_exact(sock, 4, response_deadline)
                 if length_data is None:
                     raise EngineError('codex_bridge_disconnected', 503)
                 
                 response_len = struct.unpack('<I', length_data)[0]
-                if response_len > self.max_response_bytes:
+                if not 0 < response_len <= self.max_response_bytes:
                     raise EngineError('codex_response_limit', 502)
 
                 # Read response data
-                response_bytes = self._read_exact(sock, response_len)
+                response_bytes = self._read_exact(sock, response_len, response_deadline)
                 if response_bytes is None:
                     raise EngineError('codex_bridge_disconnected', 503)
-
-                # Elapsed time for latency calculation
-                elapsed_sec = time.monotonic() - started
-                if elapsed_sec > timeout + 5:
-                    raise EngineError('codex_timeout', 504)
 
                 # Parse response
                 try:
                     response_data = json.loads(response_bytes.decode('utf-8'))
-                except (ValueError, UnicodeDecodeError):
+                except (ValueError, UnicodeDecodeError, RecursionError):
                     raise EngineError('codex_invalid_response', 502)
 
                 if not isinstance(response_data, dict):
@@ -134,20 +137,23 @@ class CodexBridgeHTTP:
 
                 # Check for error
                 if response_data.get('error'):
-                    error_code = response_data.get('error_code', 'codex_execution_error')
-                    logger.warning('Codex error: %s', error_code)
-                    raise EngineError(error_code, 502)
+                    error_code = response_data.get('error_code')
+                    if not isinstance(error_code, str) or not re.fullmatch(r'[a-z_]{1,64}', error_code):
+                        raise EngineError('codex_invalid_response', 502)
+                    status = {'codex_timeout': 504, 'codex_busy': 503,
+                              'codex_disabled': 503, 'isolation_unavailable': 503}.get(error_code, 502)
+                    raise EngineError(error_code, status)
 
                 # Validate response has 'output'
-                if 'output' not in response_data:
+                if not isinstance(response_data.get('output'), dict) or response_data.get('model') != model:
                     raise EngineError('codex_invalid_response', 502)
 
                 return response_data
 
         except socket.timeout:
             raise EngineError('codex_timeout', 504) from None
-        except (socket.error, OSError) as e:
-            logger.warning('Codex bridge socket error: %s', e)
+        except OSError:
+            logger.warning('Codex bridge socket operation failed')
             raise EngineError('codex_bridge_unavailable', 503) from None
 
 
@@ -179,7 +185,7 @@ def probe_codex_bridge(config):
         latency_ms = int((time.monotonic() - started) * 1000)
 
         # Check response has valid output
-        if 'output' not in response or not isinstance(response['output'], dict):
+        if response['output'].get('status') != 'ok':
             return dict(
                 authenticated=None,
                 healthy=False,

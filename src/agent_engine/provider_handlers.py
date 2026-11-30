@@ -243,9 +243,7 @@ class ProviderHandlers:
     def _codex_analysis(self, row, analysis_instructions, inputs, budget, context):
         from .codex_transport import CodexBridgeHTTP
         bridge = CodexBridgeHTTP(self.service.config)
-        # The Bridge requires Codex's entire stdout to be valid JSON (see
-        # deployment/codex-bridge-service.py); ask for a single-field object
-        # rather than free text so the Bridge's strict parsing always succeeds.
+        # The bridge parses the final assistant message as a JSON object.
         prompt = (analysis_instructions + '\n\nDatos:\n' + json.dumps(inputs, ensure_ascii=False) +
             '\n\nRespondé únicamente con un objeto JSON de la forma exacta {"summary": "<análisis>"}. '
             'Sin texto adicional, sin markdown.')
