@@ -1,35 +1,25 @@
 [Unit]
-Description=DPIA Codex Bridge - Private Unix socket bridge to OpenAI Codex CLI
-Documentation=file:///opt/dpia-agents/docs/CODEX_BRIDGE_SETUP.md
+Description=DPIA Codex Bridge - Private Unix socket to Codex CLI
 After=network.target
-PartOf=dpia-agents.target
-Before=dpia-agents-web.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
 
 [Service]
 Type=simple
 User=dpia-codex
 Group=dpia-codex
-# Dedicated, persistent HOME for the service user (used by Codex CLI to
-# store/read its ChatGPT authentication, e.g. `sudo -u dpia-codex codex login
-# --device-auth` before first enabling the service). StateDirectory= creates
-# /var/lib/dpia-codex (outside /home, so ProtectHome=true below never blocks
-# it) with correct ownership on every start, in addition to the one-time
-# creation done by install-codex-bridge.sh so a manual login can happen
-# before the service is ever started.
+UMask=0077
 StateDirectory=dpia-codex
-StateDirectoryMode=0750
-WorkingDirectory=/var/lib/dpia-codex
-Environment="HOME=/var/lib/dpia-codex"
-Environment="PATH=/usr/local/bin:/usr/bin:/bin"
-ExecStart=/usr/bin/python3 /opt/dpia-agents/deployment/codex-bridge-service.py
-
-# Socket directory: created fresh on every start (and removed on stop) with
-# correct ownership/mode by systemd itself, instead of relying on the Python
-# service to mkdir() a path under /run that does not survive a reboot.
+StateDirectoryMode=0700
 RuntimeDirectory=dpia-codex
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+WorkingDirectory=/opt/dpia-codex/workspace
+Environment="HOME=/var/lib/dpia-codex"
+Environment="CODEX_HOME=/var/lib/dpia-codex/.codex"
+Environment="PATH=/opt/dpia-codex/runtime/bin:/usr/bin:/bin"
+ExecStart=/usr/bin/python3 /opt/dpia-codex/bridge.py
 
-# Security hardening
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
@@ -38,36 +28,22 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictRealtime=true
-# RestrictNamespaces is intentionally left unset: Codex CLI's own sandbox
-# (bwrap, via `codex exec --sandbox read-only`) needs to create user/pid
-# namespaces. Setting RestrictNamespaces=true here would itself block that,
-# on top of whatever AppArmor already restricts. This never disables or
-# weakens AppArmor; it only avoids ADDING a second, systemd-level blocker.
 LockPersonality=true
-
-# Resource limits
-TimeoutStartSec=10s
+KillMode=control-group
 TimeoutStopSec=5s
 Restart=on-failure
 RestartSec=5s
-StartLimitInterval=60s
-StartLimitBurst=3
-
-# Logging
+TasksMax=192
+LimitCORE=0
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=dpia-codex-bridge
 
-# Environment - Codex Bridge disabled by default; enable only after isolation
-# verified (the service also re-verifies isolation itself at startup and
-# before every execution request; see codex-bridge-service.py).
 Environment="DPIA_CODEX_ENABLED=false"
 Environment="DPIA_CODEX_SOCKET=/run/dpia-codex/bridge.sock"
 Environment="DPIA_CODEX_TIMEOUT_SECONDS=120"
 Environment="DPIA_CODEX_MODEL=gpt-6.2-sol"
 Environment="DPIA_CODEX_MAX_CONCURRENT=1"
-Environment="DPIA_CODEX_INTERNAL_ONLY=true"
 
 [Install]
 WantedBy=multi-user.target
-

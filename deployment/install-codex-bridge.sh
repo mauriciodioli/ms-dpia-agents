@@ -1,152 +1,104 @@
 #!/usr/bin/env bash
-# Manual installation script for the Codex Bridge on the AWS host.
-#
-# This is NOT run by any CI/CD pipeline and is never triggered automatically.
-# An administrator runs it manually, once, on the target host (e.g. via SSH),
-# reviewing each step before continuing. It provisions a dedicated,
-# unprivileged user with its own persistent HOME and the systemd unit; it
-# does NOT enable AppArmor changes, copy any personal ChatGPT credentials, or
-# start/enable the service for you (final steps are printed at the end for
-# the operator to run deliberately).
-#
-# Usage (as root, from the repository checkout on the host):
-#   sudo ./deployment/install-codex-bridge.sh
-#
-# Optional environment overrides:
-#   CODEX_ADMIN_USER   Linux account that already ran `codex login
-#                       --device-auth` and has a working `codex` on its PATH
-#                       (e.g. installed via nvm). Used ONLY to locate the
-#                       already-authenticated `codex` executable so it can be
-#                       made reachable for the dedicated service user; no
-#                       files or credentials are copied from this account.
-#                       Default: the user who invoked sudo ($SUDO_USER).
-#   DPIA_REPO_DIR       Path to the ms-dpia-agents checkout on the host.
-#                       Default: /opt/dpia-agents
+# Manual installation from a trusted checkout. Does not start the service.
 set -euo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
-REPO_DIR="${DPIA_REPO_DIR:-/opt/dpia-agents}"
 SERVICE_USER=dpia-codex
-SERVICE_GROUP=dpia-codex
 SERVICE_HOME=/var/lib/dpia-codex
-RUNTIME_DIR=/run/dpia-codex
-ADMIN_USER="${CODEX_ADMIN_USER:-${SUDO_USER:-}}"
+INSTALL_ROOT=/opt/dpia-codex
+NODE_VERSION=24.22.3
+CODEX_VERSION=0.172.0
 
-log() { printf '==> %s\n' "$1"; }
 fail() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
-
-if [ "$(id -u)" -ne 0 ]; then
-  fail "run this script as root (e.g. 'sudo $0')"
-fi
-
-if [ ! -f "$REPO_DIR/deployment/codex-bridge-service.py" ]; then
-  fail "DPIA_REPO_DIR ('$REPO_DIR') does not look like an ms-dpia-agents checkout"
-fi
-
-# ---------------------------------------------------------------------------
-# 1. Dedicated, unprivileged user with its own persistent HOME.
-#    No sudo group, no docker group, no login shell.
-# ---------------------------------------------------------------------------
-if id "$SERVICE_USER" >/dev/null 2>&1; then
-  log "User '$SERVICE_USER' already exists; leaving its groups untouched"
-else
-  log "Creating dedicated system user '$SERVICE_USER' (home: $SERVICE_HOME, no shell, no sudo/docker group)"
-  useradd --system --user-group \
-    --home-dir "$SERVICE_HOME" --create-home \
-    --shell /usr/sbin/nologin \
-    --comment "DPIA Codex Bridge (unprivileged, no sudo, no docker)" \
-    "$SERVICE_USER"
-fi
-
-# Defensive check: refuse to proceed if the account was somehow granted sudo
-# or docker group membership by something else on the host.
-for risky_group in sudo docker wheel adm; do
-  if id -nG "$SERVICE_USER" 2>/dev/null | tr ' ' '\n' | grep -qx "$risky_group"; then
-    fail "'$SERVICE_USER' is a member of '$risky_group'; remove it before continuing (this service must never have sudo or Docker access)"
-  fi
+[ "$(id -u)" -eq 0 ] || fail 'Run as root.'
+for utility in git curl tar xz sha256sum runuser sudo systemctl systemd-analyze bwrap; do
+  command -v "$utility" >/dev/null || fail "Missing required program: $utility"
 done
 
-install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$SERVICE_HOME"
-
-# ---------------------------------------------------------------------------
-# 2. Make an already-authenticated Codex CLI reachable for the dedicated
-#    user, WITHOUT copying any credentials and without widening access to
-#    the admin account's home directory beyond the single binary path.
-# ---------------------------------------------------------------------------
-if command -v codex >/dev/null 2>&1 && sudo -u "$SERVICE_USER" env -i PATH="$PATH" command -v codex >/dev/null 2>&1; then
-  log "codex already resolves on PATH for '$SERVICE_USER'; skipping ACL setup"
-elif [ -n "$ADMIN_USER" ]; then
-  log "Locating the 'codex' executable already authenticated as '$ADMIN_USER'"
-  CODEX_BIN="$(sudo -u "$ADMIN_USER" -i bash -lc 'command -v codex' 2>/dev/null || true)"
-  if [ -z "$CODEX_BIN" ]; then
-    log "WARNING: could not resolve 'codex' for '$ADMIN_USER'. Set CODEX_ADMIN_USER to the account that ran 'codex login --device-auth', or install Codex CLI system-wide (e.g. 'npm install -g' with a system-wide Node.js) and re-run this script."
-  else
-    log "Granting '$SERVICE_USER' read+execute traversal to the exact path chain leading to $CODEX_BIN (no other access to '$ADMIN_USER' home is granted)"
-    path="$CODEX_BIN"
-    chain=()
-    while [ "$path" != "/" ] && [ -n "$path" ]; do
-      chain+=("$path")
-      path="$(dirname "$path")"
-    done
-    for p in "${chain[@]}"; do
-      if ! command -v setfacl >/dev/null 2>&1; then
-        fail "'setfacl' (package acl) is required to grant minimal access without widening home directory permissions; install it and re-run"
-      fi
-      setfacl -m "u:${SERVICE_USER}:rx" "$p"
-    done
-    ln -sf "$CODEX_BIN" /usr/local/bin/codex
-    log "Linked /usr/local/bin/codex -> $CODEX_BIN"
-  fi
-else
-  log "WARNING: no CODEX_ADMIN_USER/SUDO_USER available to locate 'codex'. Re-run with CODEX_ADMIN_USER=<account that ran 'codex login'> set, or install Codex CLI system-wide."
+SCRIPT_DIR="$(dirname -- "$(realpath -- "$0")")"
+DPIA_REPO_DIR="$(printenv DPIA_REPO_DIR || true)"
+if [ -z "$DPIA_REPO_DIR" ]; then DPIA_REPO_DIR="$SCRIPT_DIR/.."; fi
+REPO_DIR="$(realpath -e -- "$DPIA_REPO_DIR")"
+REPO_ROOT="$(git -c "safe.directory=$REPO_DIR" -C "$REPO_DIR" rev-parse --show-toplevel 2>/dev/null)" ||
+  fail 'DPIA_REPO_DIR must point to a trusted Git checkout.'
+if [[ "$(realpath -e -- "$REPO_ROOT")" != "$REPO_DIR" || "$SCRIPT_DIR" != "$REPO_DIR/deployment" ||
+      ! -f "$SCRIPT_DIR/codex-bridge-service.py" || ! -f "$SCRIPT_DIR/dpia-codex-bridge.service" ]]; then
+  fail 'The installer and deployment files must be in the same ms-dpia-agents checkout.'
 fi
 
-# ---------------------------------------------------------------------------
-# 3. Install the systemd unit (RuntimeDirectory/StateDirectory handle
-#    /run/dpia-codex and /var/lib/dpia-codex ownership automatically on every
-#    start; this script only needs to drop the unit file in place).
-# ---------------------------------------------------------------------------
-log "Installing systemd unit"
-install -m 0644 "$REPO_DIR/deployment/dpia-codex-bridge.service" /etc/systemd/system/dpia-codex-bridge.service
+case "$(uname -m)" in
+  x86_64) arch=x64; node_sha=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb ;;
+  aarch64) arch=arm64; node_sha=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c ;;
+  *) fail 'Supported AWS Linux architectures: x86_64 and aarch64.' ;;
+esac
+
+if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+  useradd --system --user-group --home-dir "$SERVICE_HOME" \
+    --shell /usr/sbin/nologin --comment 'DPIA Codex Bridge' "$SERVICE_USER"
+fi
+IFS=: read -r _ _ uid gid _ account_home account_shell < <(getent passwd "$SERVICE_USER")
+if [[ "$uid" -eq 0 || "$gid" -eq 0 || "$account_home" != "$SERVICE_HOME" ||
+      "$account_shell" != /usr/sbin/nologin || "$(id -gn "$SERVICE_USER")" != "$SERVICE_USER" ||
+      "$(id -G "$SERVICE_USER")" != "$gid" ]]; then
+  fail 'The dedicated account must have its own group, dedicated HOME, no shell and no supplemental groups.'
+fi
+if sudo -n -l -U "$SERVICE_USER" >/dev/null 2>&1; then
+  fail 'The dedicated account has sudo privileges.'
+fi
+
+[[ ! -L "$SERVICE_HOME" && ! -L "$INSTALL_ROOT" ]] || fail 'Unexpected symlink at an installation root.'
+install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0700 "$SERVICE_HOME"
+install -d -o root -g root -m 0755 "$INSTALL_ROOT" "$INSTALL_ROOT/workspace"
+[ "$(realpath -e -- "$INSTALL_ROOT/workspace")" = "$INSTALL_ROOT/workspace" ] ||
+  fail 'The workspace must be a real directory.'
+[[ -z "$(find "$INSTALL_ROOT/workspace" -mindepth 1 -print -quit)" ]] ||
+  fail 'The dedicated working directory must stay empty.'
+
+stage="$(mktemp -d "$INSTALL_ROOT/.install.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+archive="node-v$NODE_VERSION-linux-$arch.tar.xz"
+runtime="$INSTALL_ROOT/node-$NODE_VERSION-codex-$CODEX_VERSION"
+if [ ! -e "$runtime" ]; then
+  curl --fail --silent --show-error --location --proto '=https' \
+    --output "$stage/$archive" "https://nodejs.org/dist/v$NODE_VERSION/$archive"
+  printf '%s  %s\n' "$node_sha" "$stage/$archive" | sha256sum --check --status
+  mkdir "$stage/runtime"
+  tar --extract --xz --file "$stage/$archive" --directory "$stage/runtime" \
+    --strip-components=1 --no-same-owner --no-same-permissions
+  env -i HOME="$stage" PATH="$stage/runtime/bin:/usr/bin:/bin" \
+    "$stage/runtime/bin/npm" install --global --prefix "$stage/runtime" \
+    --registry https://registry.npmjs.org --ignore-scripts --no-audit --no-fund \
+    "@openai/codex@$CODEX_VERSION"
+  mv -T -- "$stage/runtime" "$runtime"
+fi
+
+[[ -d "$runtime" && ! -L "$runtime" ]] || fail 'Unexpected runtime directory.'
+node="$(realpath -e -- "$runtime/bin/node")"
+codex="$(realpath -e -- "$runtime/bin/codex")"
+[[ "$node" == "$runtime/"* && "$codex" == "$runtime/"* ]] ||
+  fail 'Node and Codex must resolve inside the dedicated runtime.'
+[[ -x "$node" && -x "$codex" ]] || fail 'Node or Codex is not executable.'
+unsafe="$(find "$runtime" "$INSTALL_ROOT/workspace" \( ! -user root -o \( ! -type l -a -perm /022 \) \) -print -quit)"
+[ -z "$unsafe" ] || fail 'The runtime and workspace must be owned by root and protected against service-user writes.'
+cli_version="$(runuser -u "$SERVICE_USER" -- env -i HOME="$SERVICE_HOME" \
+  CODEX_HOME="$SERVICE_HOME/.codex" PATH="$runtime/bin:/usr/bin:/bin" "$codex" --version)"
+[ "$cli_version" = "codex-cli $CODEX_VERSION" ] || fail 'Codex CLI version verification failed.'
+[ "$("$node" --version)" = "v$NODE_VERSION" ] || fail 'Node.js version verification failed.'
+
+ln -s -- "$runtime" "$stage/runtime-link"
+mv -Tf -- "$stage/runtime-link" "$INSTALL_ROOT/runtime"
+install -o root -g root -m 0644 "$SCRIPT_DIR/codex-bridge-service.py" "$stage/bridge.py"
+mv -Tf -- "$stage/bridge.py" "$INSTALL_ROOT/bridge.py"
+systemd-analyze verify "$SCRIPT_DIR/dpia-codex-bridge.service"
+install -o root -g root -m 0644 "$SCRIPT_DIR/dpia-codex-bridge.service" \
+  /etc/systemd/system/dpia-codex-bridge.service
 systemctl daemon-reload
 
-# ---------------------------------------------------------------------------
-# 4. Never touch AppArmor, Docker, or credentials automatically.
-# ---------------------------------------------------------------------------
-log "Not modifying AppArmor policy, sysctls, Docker, or any credentials (by design)"
+cat <<'NEXT'
 
-cat <<EOF
-
-Installation steps completed:
-  - User:            $SERVICE_USER (home: $SERVICE_HOME, no sudo, no docker)
-  - Runtime socket:  $RUNTIME_DIR (created by systemd RuntimeDirectory= on start)
-  - State directory: $SERVICE_HOME (created by systemd StateDirectory= on start)
-  - Unit installed:  /etc/systemd/system/dpia-codex-bridge.service
-  - DPIA_CODEX_ENABLED remains 'false' (unchanged default; execution stays refused)
-
-Remaining steps, to be run deliberately by an administrator (NOT by this
-script, and NOT automatically by any deployment pipeline):
-
-  1. Authenticate Codex CLI as the dedicated user (its own ChatGPT session,
-     never copied from any personal account):
-       sudo -u $SERVICE_USER HOME=$SERVICE_HOME codex login --device-auth
-       sudo -u $SERVICE_USER HOME=$SERVICE_HOME codex login status
-       # Expect: "Logged in using ChatGPT"
-
-  2. Start the Bridge (still with DPIA_CODEX_ENABLED=false) and confirm the
-     isolation self-test result in the logs:
-       sudo systemctl start dpia-codex-bridge
-       journalctl -u dpia-codex-bridge -n 20 --no-pager
-       # Look for: "Codex Bridge started (enabled=False, isolation_verified=...)"
-       # isolation_verified must be True before you ever enable execution.
-
-  3. Only once isolation_verified=True and authentication is confirmed,
-     enable execution and persist the service across reboots:
-       sudo systemctl edit dpia-codex-bridge
-       # Add: Environment="DPIA_CODEX_ENABLED=true"
-       sudo systemctl enable --now dpia-codex-bridge
-
-  4. Mount the socket into the authorized Agents containers (prepared,
-     conditional on $RUNTIME_DIR existing, in .github/workflows/aws.yml) and
-     enable Codex from /integrations in DPIA Agents only after the above
-     steps are verified.
-EOF
+Installed. The unit defaults to DPIA_CODEX_ENABLED=false.
+Follow docs/CODEX_BRIDGE_SETUP.md for the dedicated login, isolation check
+and optional manual activation. After changing the unit or a drop-in, use
+systemctl daemon-reload and explicitly restart dpia-codex-bridge.service.
+NEXT
