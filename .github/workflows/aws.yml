@@ -95,6 +95,16 @@ jobs:
               fi
             done
 
+            # Prepare (never activate) the Codex Bridge socket mount: only
+            # added when the Bridge has been manually installed on the host
+            # (see deployment/install-codex-bridge.sh) and its systemd
+            # RuntimeDirectory already exists. Codex itself stays disabled by
+            # default (DPIA_CODEX_ENABLED=false in the bridge's own unit, and
+            # in /integrations); mounting the directory alone enables nothing.
+            if test -d /run/dpia-codex; then
+              set -- "$@" --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
+            fi
+
             docker pull "$IMAGE"
 
             wait_for_port() {
@@ -193,6 +203,15 @@ jobs:
                 set -- "$@" --mount "type=bind,src=/home/ubuntu/$file,dst=/src/utils/$file,readonly"
               fi
             done
+
+            # Same conditional, non-activating Codex Bridge socket mount as
+            # the web container (see note above); the 'analysis' worker and
+            # the dispatcher are the processes that actually need it once an
+            # administrator enables Codex, but mounting it here never
+            # enables anything by itself.
+            if test -d /run/dpia-codex; then
+              set -- "$@" --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
+            fi
 
             # These names are exclusive to DPIA Agents. Never stop or remove any other container.
             deploy_process() {

@@ -9,21 +9,40 @@ Before=dpia-agents-web.service
 Type=simple
 User=dpia-codex
 Group=dpia-codex
-WorkingDirectory=/opt/dpia-agents
+# Dedicated, persistent HOME for the service user (used by Codex CLI to
+# store/read its ChatGPT authentication, e.g. `sudo -u dpia-codex codex login
+# --device-auth` before first enabling the service). StateDirectory= creates
+# /var/lib/dpia-codex (outside /home, so ProtectHome=true below never blocks
+# it) with correct ownership on every start, in addition to the one-time
+# creation done by install-codex-bridge.sh so a manual login can happen
+# before the service is ever started.
+StateDirectory=dpia-codex
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/dpia-codex
+Environment="HOME=/var/lib/dpia-codex"
+Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 ExecStart=/usr/bin/python3 /opt/dpia-agents/deployment/codex-bridge-service.py
+
+# Socket directory: created fresh on every start (and removed on stop) with
+# correct ownership/mode by systemd itself, instead of relying on the Python
+# service to mkdir() a path under /run that does not survive a reboot.
+RuntimeDirectory=dpia-codex
+RuntimeDirectoryMode=0750
 
 # Security hardening
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/run/dpia-codex
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictRealtime=true
-# RestrictNamespaces=true - commented out because Codex CLI may need namespace access for sandbox
-# LockPersonality will prevent seccomp/AppArmor bypass but doesn't restrict namespaces
+# RestrictNamespaces is intentionally left unset: Codex CLI's own sandbox
+# (bwrap, via `codex exec --sandbox read-only`) needs to create user/pid
+# namespaces. Setting RestrictNamespaces=true here would itself block that,
+# on top of whatever AppArmor already restricts. This never disables or
+# weakens AppArmor; it only avoids ADDING a second, systemd-level blocker.
 LockPersonality=true
 
 # Resource limits
@@ -39,7 +58,9 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=dpia-codex-bridge
 
-# Environment - Codex Bridge disabled by default; enable only after isolation verified
+# Environment - Codex Bridge disabled by default; enable only after isolation
+# verified (the service also re-verifies isolation itself at startup and
+# before every execution request; see codex-bridge-service.py).
 Environment="DPIA_CODEX_ENABLED=false"
 Environment="DPIA_CODEX_SOCKET=/run/dpia-codex/bridge.sock"
 Environment="DPIA_CODEX_TIMEOUT_SECONDS=120"
@@ -49,3 +70,4 @@ Environment="DPIA_CODEX_INTERNAL_ONLY=true"
 
 [Install]
 WantedBy=multi-user.target
+

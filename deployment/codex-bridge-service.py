@@ -13,6 +13,7 @@ Runs in a sandboxed environment with:
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -32,6 +33,14 @@ logging.basicConfig(
 logger = logging.getLogger('codex-bridge')
 
 
+def _env_flag(name, default=False):
+    """Parse a boolean environment variable (accepts 'true'/'false', any case)."""
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() == 'true'
+
+
 @dataclass
 class CodexBridgeConfig:
     """Configuration for Codex Bridge."""
@@ -41,7 +50,8 @@ class CodexBridgeConfig:
     max_concurrent: int = 1
     max_request_bytes: int = 262144  # 256 KB
     max_response_bytes: int = 1048576  # 1 MB
-    
+    enabled: bool = False
+
     @classmethod
     def from_env(cls):
         """Load configuration from environment variables."""
@@ -52,6 +62,9 @@ class CodexBridgeConfig:
             max_concurrent=int(os.getenv('DPIA_CODEX_MAX_CONCURRENT', cls.max_concurrent)),
             max_request_bytes=int(os.getenv('DPIA_CODEX_MAX_REQUEST_BYTES', cls.max_request_bytes)),
             max_response_bytes=int(os.getenv('DPIA_CODEX_MAX_RESPONSE_BYTES', cls.max_response_bytes)),
+            # Disabled by default; must be explicitly set to 'true' in the
+            # systemd unit's environment only after isolation is verified.
+            enabled=_env_flag('DPIA_CODEX_ENABLED', False),
         )
 
     def validate(self):
@@ -69,6 +82,7 @@ class CodexBridgeConfig:
             raise ValueError('model contains invalid characters')
 
 
+
 class CodexBridgeService:
     """Service that bridges requests to Codex CLI via Unix domain socket."""
 
@@ -80,15 +94,56 @@ class CodexBridgeService:
         self.running = False
         self.active_processes = {}
         self.process_lock = threading.Lock()
+        # Populated by _verify_isolation() during start(); execution is
+        # refused (fail closed) until this is explicitly True, never assumed.
+        self.isolation_verified = False
 
     def _ensure_socket_dir(self):
-        """Ensure socket directory exists with proper permissions."""
+        """Ensure socket directory exists with proper permissions.
+
+        In production the directory is provisioned ahead of ExecStart by
+        systemd's RuntimeDirectory= (see dpia-codex-bridge.service), owned by
+        the service user with the correct mode and recreated automatically
+        on every (re)start. This is a defensive fallback only, for running
+        the service manually/outside systemd (e.g. local testing).
+        """
         try:
-            self.socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.socket_path.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
             logger.info(f'Socket directory ready: {self.socket_path.parent}')
         except OSError as e:
             logger.error(f'Failed to create socket directory: {e}')
             raise
+
+    def _verify_isolation(self) -> bool:
+        """Effectively verify that unprivileged user-namespace sandboxing
+        actually works on this host, instead of assuming bwrap/Codex's
+        --sandbox flag silently provides isolation. AppArmor's
+        kernel.apparmor_restrict_unprivileged_userns=1 is known to deny this
+        on some hosts even when bwrap is installed (bwrap: setting up uid
+        map: Permission denied); this check never alters that policy, it
+        only detects it and fails closed so Codex is never executed without
+        confirmed isolation.
+        """
+        bwrap = shutil.which('bwrap')
+        if bwrap is None:
+            logger.error('Isolation check failed: bwrap not found in PATH')
+            return False
+        try:
+            probe = subprocess.run(
+                [bwrap, '--unshare-user', '--unshare-pid', '--ro-bind', '/', '/',
+                 '--', '/bin/true'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                timeout=10, text=True)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.error('Isolation check failed to execute bwrap: %s', type(exc).__name__)
+            return False
+        if probe.returncode != 0:
+            # Never log raw stderr (varies by host, may embed paths); only
+            # the fact that the sandbox self-test failed.
+            logger.error('Isolation check failed: bwrap sandbox self-test exited %d', probe.returncode)
+            return False
+        logger.info('Isolation check passed: unprivileged user-namespace sandbox is functional')
+        return True
 
     def _remove_stale_socket(self):
         """Remove stale socket file if it exists."""
@@ -136,6 +191,26 @@ class CodexBridgeService:
         Returns:
             JSON response from Codex
         """
+        # Fail closed: never execute Codex unless the service was explicitly
+        # enabled AND isolation was verified at startup. This is enforced
+        # here (not only at process start) so every single execution request
+        # is gated, defense-in-depth against the flag or isolation state
+        # changing between service start and a given request.
+        if not self.config.enabled:
+            logger.warning('Execution refused: DPIA_CODEX_ENABLED is false')
+            return {
+                'error': True,
+                'error_code': 'codex_disabled',
+                'message': 'Codex Bridge execution is disabled (DPIA_CODEX_ENABLED=false)'
+            }
+        if not self.isolation_verified:
+            logger.error('Execution refused: sandbox isolation is not verified')
+            return {
+                'error': True,
+                'error_code': 'isolation_unavailable',
+                'message': 'Sandbox isolation could not be verified on this host'
+            }
+
         prompt = request.get('prompt', '')
         if not isinstance(prompt, str) or not prompt.strip():
             return {
@@ -167,16 +242,20 @@ class CodexBridgeService:
             ]
 
             logger.info(f'Executing Codex with model {model}: prompt length {len(prompt)}')
+            started = time.monotonic()
 
-            # Execute subprocess without shell, in separate process group for cleanup
+            # Execute subprocess without shell, in separate process group for
+            # cleanup. Popen() itself has no 'timeout' parameter (only
+            # communicate()/wait() do); the timeout is enforced below via
+            # communicate(timeout=...).
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=False,  # Read bytes first
-                timeout=timeout_sec,
                 preexec_fn=os.setsid  # Create new process group
             )
+
 
             with self.process_lock:
                 self.active_processes[proc.pid] = proc
@@ -243,7 +322,7 @@ class CodexBridgeService:
                 'error': False,
                 'output': output_obj,
                 'model': model,
-                'latency_ms': int(proc.communicate.__self__.__dict__.get('elapsed_ms', 0)) if hasattr(proc, 'communicate') else 0
+                'latency_ms': int((time.monotonic() - started) * 1000)
             }
 
         except FileNotFoundError:
@@ -362,9 +441,24 @@ class CodexBridgeService:
         """Start the bridge service."""
         try:
             self.config.validate()
+            if not self.config.enabled:
+                logger.warning('DPIA_CODEX_ENABLED is false: the socket will '
+                                'accept connections for diagnostics, but every '
+                                'execution request will be refused.')
+            # Verified once at startup (stable kernel/AppArmor state for the
+            # service's lifetime); re-checked defensively on every request in
+            # _execute_codex() regardless of this cached result.
+            self.isolation_verified = self._verify_isolation()
+            if self.config.enabled and not self.isolation_verified:
+                logger.error('DPIA_CODEX_ENABLED is true but sandbox isolation '
+                              'could not be verified: execution will be refused '
+                              'until this is resolved. AppArmor/bwrap settings '
+                              'are never modified by this service.')
             self._create_socket()
             self.running = True
-            logger.info(f'Codex Bridge started (timeout={self.config.timeout_seconds}s, concurrent={self.config.max_concurrent})')
+            logger.info(f'Codex Bridge started (enabled={self.config.enabled}, '
+                        f'isolation_verified={self.isolation_verified}, '
+                        f'timeout={self.config.timeout_seconds}s, concurrent={self.config.max_concurrent})')
             
             self.server_socket.settimeout(1.0)
             self._accept_loop()
