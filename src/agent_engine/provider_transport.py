@@ -143,6 +143,13 @@ def probe(provider, config, secret, http):
                 # Country identifiers only; never echo arbitrary external metadata.
                 countries = [c for c in ('argentina', 'italia', 'espana', 'polonia', 'mexico', 'uruguay') if c in domains]
                 result['marketplaces'][name] = countries
+        elif provider == 'codex':
+            # Codex uses Bridge service; probe returns bridge status not authentication
+            from .codex_transport import probe_codex_bridge
+            bridge_result = probe_codex_bridge(config)
+            result.update(bridge_result)
+            # For Codex, permissions_ok depends on bridge availability
+            result['permissions_ok'] = bridge_result.get('healthy', False)
         else:
             model = http.request('GET', OPENAI_BASE + '/models/' + quote(config['model'], safe=''), secret, timeout=timeout)
             if model.get('object') != 'model' or model.get('id') != config['model']:
