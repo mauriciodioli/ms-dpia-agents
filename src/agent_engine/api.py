@@ -529,3 +529,51 @@ def schedule_view_detail(conn, principal, repo, agent_id):
         events=[dict(action=e['action'], actor_id=e['actor_id'], actor_type=e['actor_type'],
             reason_code=(e['details'] or {}).get('reason_code'),schedule_id=(e['details'] or {}).get('schedule_id'),
             created_at=iso(e['created_at'])) for e in events], list_limit=100)
+
+
+def skill_session(principal):
+    if principal.kind != 'SESSION':
+        raise EngineError('skill_session_required', 403)
+
+
+@api.get('/skills')
+@endpoint('agents:read')
+def list_skills(conn, principal, repo):
+    from .skill_repository import SkillRepository
+    from .skills import REGISTRY
+    arguments()
+    skill_session(principal)
+    return {'items': SkillRepository(conn, principal.owner_id).list(),
+            'builtin': [{'slug': s.id, 'current_version': s.version} for s in REGISTRY.values()]}
+
+
+@api.get('/skills/<slug>')
+@endpoint('agents:read')
+def get_skill(conn, principal, repo, slug):
+    from .skill_repository import SkillRepository
+    arguments()
+    skill_session(principal)
+    row = SkillRepository(conn, principal.owner_id).get(slug)
+    if not row:
+        raise EngineError('skill_not_found',404)
+    return {'skill': row}
+
+
+@api.post('/skills')
+@endpoint('agents:write', write=True)
+def create_skill(conn, principal, repo):
+    from .skill_repository import SkillRepository
+    arguments()
+    skill_session(principal)
+    engine_write(principal)
+    return {'skill': SkillRepository(conn, principal.owner_id).save(json_body())}, 201
+
+
+@api.patch('/skills/<slug>')
+@endpoint('agents:write', write=True)
+def update_skill(conn, principal, repo, slug):
+    from .skill_repository import SkillRepository
+    arguments()
+    skill_session(principal)
+    engine_write(principal)
+    return {'skill': SkillRepository(conn, principal.owner_id).save(json_body(),slug)}
