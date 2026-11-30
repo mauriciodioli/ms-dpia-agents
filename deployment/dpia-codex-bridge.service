@@ -1,0 +1,51 @@
+[Unit]
+Description=DPIA Codex Bridge - Private Unix socket bridge to OpenAI Codex CLI
+Documentation=file:///opt/dpia-agents/docs/CODEX_BRIDGE_SETUP.md
+After=network.target
+PartOf=dpia-agents.target
+Before=dpia-agents-web.service
+
+[Service]
+Type=simple
+User=dpia-codex
+Group=dpia-codex
+WorkingDirectory=/opt/dpia-agents
+ExecStart=/usr/bin/python3 /opt/dpia-agents/deployment/codex-bridge-service.py
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/dpia-codex
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+# RestrictNamespaces=true - commented out because Codex CLI may need namespace access for sandbox
+# LockPersonality will prevent seccomp/AppArmor bypass but doesn't restrict namespaces
+LockPersonality=true
+
+# Resource limits
+TimeoutStartSec=10s
+TimeoutStopSec=5s
+Restart=on-failure
+RestartSec=5s
+StartLimitInterval=60s
+StartLimitBurst=3
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dpia-codex-bridge
+
+# Environment - Codex Bridge disabled by default; enable only after isolation verified
+Environment="DPIA_CODEX_ENABLED=false"
+Environment="DPIA_CODEX_SOCKET=/run/dpia-codex/bridge.sock"
+Environment="DPIA_CODEX_TIMEOUT_SECONDS=120"
+Environment="DPIA_CODEX_MODEL=gpt-6.2-sol"
+Environment="DPIA_CODEX_MAX_CONCURRENT=1"
+Environment="DPIA_CODEX_INTERNAL_ONLY=true"
+
+[Install]
+WantedBy=multi-user.target

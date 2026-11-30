@@ -4,7 +4,9 @@ Never invokes an MCP, scraper or analysis tool. Credentials stay server-side.
 """
 import json
 import logging
+from uuid import uuid4
 from sqlalchemy import select
+from .contracts import validate
 from .errors import EngineError
 from .integrations import IntegrationService
 from .integration_models import integrations
@@ -27,6 +29,14 @@ class Planner:
     def __init__(self, conn, *, service, registry):
         self.conn, self.service, self.registry = conn, service, registry
         self.usage_record = None
+        # Global engine selected from /integrations (set by ExecutionManager
+        # before calling plan()); defaults to OpenAI Responses for any other
+        # direct caller that doesn't set it explicitly.
+        self.reasoning_provider = 'openai.responses'
+
+    @property
+    def engine_key(self):
+        return 'codex' if self.reasoning_provider == 'openai.codex' else 'openai'
 
     def capabilities(self, agent):
         """Only tools that are currently enabled, implemented and executable."""
@@ -43,12 +53,15 @@ class Planner:
                                'schema': row['input_schema'], 'kind': 'web_search' if row['tool_name']=='web_search_exa' else 'web_fetch'})
         for identifier, provider, kind, description in (
             ('dpia.amazon.search', 'dpia-scraper', 'product_search', 'Structured Amazon product search with country and prices.'),
-            ('openai.analysis', 'openai', 'analysis', 'Analyze and summarize previous step results.')):
+            ('openai.analysis', self.engine_key, 'analysis', 'Analyze and summarize previous step results.')):
             from .provider_access import can_use
             if not can_use(self.conn,agent,provider):
                 continue
             row = self.conn.execute(select(integrations).where(integrations.c.id == provider)).mappings().first()
-            if row is not None and row['enabled'] and row['credential_ciphertext'] and identifier in self.registry.tools:
+            # Codex is authenticated via CLI on the host, never via a stored
+            # credential; requiring credential_ciphertext here would make
+            # its 'analysis' capability permanently unavailable.
+            if row is not None and row['enabled'] and (row['credential_ciphertext'] or provider == 'codex') and identifier in self.registry.tools:
                 result.append({'id': identifier, 'description': description,
                                'schema': self.registry.tools[identifier].input_schema, 'kind': kind})
         from .commercial import TOOL, DEPENDENCIES, configured
@@ -62,7 +75,7 @@ class Planner:
         if not isinstance(objective, str) or not 1 <= len(objective.strip()) <= 4000:
             raise EngineError('invalid_objective')
         from .provider_access import revoked
-        if revoked(self.conn,agent,'openai'):raise EngineError('provider_access_revoked',403)
+        if revoked(self.conn,agent,self.engine_key):raise EngineError('provider_access_revoked',403)
         tools = self.capabilities(agent)
         from .task_sources import allowed_tools
         selected = allowed_tools(self.conn, agent, self.registry)
@@ -72,11 +85,15 @@ class Planner:
             tools = [tool for tool in tools if tool['id'] in self.permitted_tools]
         if not tools:
             raise EngineError('planner_no_available_tools', 409)
-        config = self.service.row(self.conn, 'openai')
-        if not config['enabled'] or not config['credential_ciphertext']:
-            raise EngineError('planner_openai_not_configured', 409)
-        self.service.valid_config('openai', config['config'])
-        secret = self.service.decrypt(config)
+        config = self.service.row(self.conn, self.engine_key)
+        # Codex is authenticated via CLI on the host, never via an API-key
+        # credential; selecting it never depends on OpenAI Responses being
+        # configured, credentialed or in quota.
+        if not config['enabled'] or (self.engine_key != 'codex' and not config['credential_ciphertext']):
+            raise EngineError('planner_codex_not_configured' if self.engine_key == 'codex'
+                               else 'planner_openai_not_configured', 409)
+        self.service.valid_config(self.engine_key, config['config'])
+        secret = None if self.engine_key == 'codex' else self.service.decrypt(config)
         # The provider has no guaranteed pricing preflight. Bound output and steps.
         max_steps = min(limits['max_tool_calls'], 8)
         schema = {'type':'object','additionalProperties':False,'required':['steps'],
@@ -103,25 +120,13 @@ class Planner:
             payload['execution_sources'] = agent['_execution_sources']
         if hasattr(self, 'task_instructions'):
             payload['task_instructions'] = self.task_instructions
-        body = {'model':config['config']['model'],'store':False,'instructions':instructions,
-                'input':json.dumps(payload,ensure_ascii=False),
-                'max_output_tokens':min(1800,config['config']['max_output_tokens'],limits['max_output_tokens']),
-                'text':{'format':{'type':'json_schema','name':'dpia_execution_plan',
-                                  'strict':True,'schema':schema}}}
-        if body['max_output_tokens'] < 250:
+        max_output_tokens = min(1800, config['config']['max_output_tokens'], limits['max_output_tokens'])
+        if max_output_tokens < 250:
             raise EngineError('planner_insufficient_token_budget', 409)
-        # A single POST avoids duplicate model charges when a request's outcome
-        # is uncertain. Callers may retry with a new explicit request.
-        response = self.service.http.request('POST', OPENAI_BASE + '/responses', secret,
-            timeout=config['config']['timeout_seconds'], body=body)
-        if response.get('status') != 'completed':
-            raise EngineError('planner_incomplete_response', 502)
-        try:
-            parsed = json.loads(_response_text(response))
-            from .contracts import validate
-            validate(schema, parsed)
-        except (ValueError, TypeError, KeyError, EngineError):
-            raise EngineError('planner_invalid_response',502) from None
+        if self.engine_key == 'codex':
+            parsed = self._plan_via_codex(config, instructions, payload, schema)
+        else:
+            parsed = self._plan_via_openai(config, secret, instructions, payload, schema, max_output_tokens)
         # Validate against real schemas and reject hallucinated parameters.
         validated = []
         self.omitted_steps = []
@@ -165,6 +170,25 @@ class Planner:
                     step['tool'],json.dumps(paths[:5],ensure_ascii=True),json.dumps(required_fields[:5],ensure_ascii=True))
                 raise EngineError('planner_invalid_response',502) from None
             validated.append(normalized)
+        return validated
+
+    def _plan_via_openai(self, config, secret, instructions, payload, schema, max_output_tokens):
+        body = {'model':config['config']['model'],'store':False,'instructions':instructions,
+                'input':json.dumps(payload,ensure_ascii=False),
+                'max_output_tokens':max_output_tokens,
+                'text':{'format':{'type':'json_schema','name':'dpia_execution_plan',
+                                  'strict':True,'schema':schema}}}
+        # A single POST avoids duplicate model charges when a request's outcome
+        # is uncertain. Callers may retry with a new explicit request.
+        response = self.service.http.request('POST', OPENAI_BASE + '/responses', secret,
+            timeout=config['config']['timeout_seconds'], body=body)
+        if response.get('status') != 'completed':
+            raise EngineError('planner_incomplete_response', 502)
+        try:
+            parsed = json.loads(_response_text(response))
+            validate(schema, parsed)
+        except (ValueError, TypeError, KeyError, EngineError):
+            raise EngineError('planner_invalid_response',502) from None
         # Defer usage persistence until Dispatcher has inserted ae_jobs.
         # ae_usage has a mandatory foreign key to ae_jobs.
         usage = response.get('usage')
@@ -176,4 +200,36 @@ class Planner:
                     provider_record_id=response.get('id'), verified=True,
                     evidence_source='PLANNER_RESPONSE', calls=1,
                     input_tokens=input_tokens, output_tokens=output_tokens)
-        return validated
+        return parsed
+
+    def _plan_via_codex(self, config, instructions, payload, schema):
+        from .codex_transport import CodexBridgeHTTP
+        bridge = CodexBridgeHTTP(self.service.config)
+        # The Bridge requires Codex's entire stdout to be valid JSON (see
+        # deployment/codex-bridge-service.py); the schema itself is a plain
+        # JSON object (no wrapper), so it can be requested directly.
+        prompt = (instructions + '\n\nInput:\n' + json.dumps(payload, ensure_ascii=False) +
+            '\n\nRespond with a single valid JSON object matching exactly this schema '
+            '(no other keys, no markdown, no commentary): ' + json.dumps(schema, ensure_ascii=False))
+        response = bridge.request(prompt=prompt, objective='Execution planning',
+            model=config['config'].get('model', 'gpt-6.2-sol'), timeout=config['config']['timeout_seconds'])
+        parsed = response.get('output') if isinstance(response, dict) else None
+        try:
+            if not isinstance(parsed, dict):
+                raise EngineError('planner_invalid_response', 502)
+            validate(schema, parsed)
+        except (ValueError, TypeError, KeyError, EngineError):
+            raise EngineError('planner_invalid_response', 502) from None
+        # Codex does not report verified token usage; this is a bounded,
+        # conservative byte-based estimate for internal budget tracking only.
+        # It must NEVER be recorded as verified consumption (see
+        # ExecutionManager/Dispatcher: provider_id='openai.codex' usage rows
+        # are always inserted with verified=False, evidence_source=
+        # 'CODEX_ESTIMATED').
+        input_tokens = max(len(json.dumps(payload, ensure_ascii=False).encode()) // 4, 1)
+        output_tokens = max(len(json.dumps(parsed, ensure_ascii=False).encode()) // 4, 1)
+        self.usage_record = dict(provider_id='openai.codex',
+            provider_record_id='codex_' + uuid4().hex[:24], verified=False,
+            evidence_source='CODEX_ESTIMATED', calls=1,
+            input_tokens=input_tokens, output_tokens=output_tokens)
+        return parsed

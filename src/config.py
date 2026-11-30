@@ -75,6 +75,13 @@ DPIA_READ_TIMEOUT = float(os.environ.get("DPIA_READ_TIMEOUT", "10"))
 OPENAI_API_KEY = os.environ.get('OPENAI_API_KEY', '')
 OPENAI_MODEL = os.environ.get('OPENAI_MODEL', 'gpt-4o-mini')
 
+# OpenAI Codex provider (experimental, internal use only)
+DPIA_CODEX_ENABLED = os.environ.get('DPIA_CODEX_ENABLED', 'false').lower() == 'true'
+DPIA_CODEX_SOCKET = os.environ.get('DPIA_CODEX_SOCKET', '/run/dpia-codex/bridge.sock')
+DPIA_CODEX_TIMEOUT_SECONDS = int(os.environ.get('DPIA_CODEX_TIMEOUT_SECONDS', '120'))
+DPIA_CODEX_MODEL = os.environ.get('DPIA_CODEX_MODEL', 'gpt-6.2-sol')
+DPIA_CODEX_MAX_CONCURRENT = int(os.environ.get('DPIA_CODEX_MAX_CONCURRENT', '1'))
+DPIA_CODEX_INTERNAL_ONLY = os.environ.get('DPIA_CODEX_INTERNAL_ONLY', 'true').lower() == 'true'
 
 # Server-only credential with scraper:write for explicit marketplace dispatch.
 DPIA_SCRAPING_KEY = os.environ.get('DPIA_SCRAPING_KEY', '')

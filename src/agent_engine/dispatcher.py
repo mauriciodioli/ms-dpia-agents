@@ -31,6 +31,17 @@ def idempotency_key(value):
     return value
 
 
+def codex_admin_test_authorized(principal, schedule_id):
+    """True only for an interactive administrator SESSION request that is not
+    part of a scheduled/automatic run. Pure, side-effect-free so it is
+    directly testable without database fixtures. Used to effectively
+    restrict Codex *execution* to administrative test requests, independent
+    of who can merely reach the /integrations screen that selects it as the
+    global engine.
+    """
+    return principal.kind == 'SESSION' and principal.admin and schedule_id is None
+
+
 def validate_request_budget(agent, body):
     """Shared preflight for saved schedules and dispatch; never invokes tools."""
     for name, value in body['limits'].items():
@@ -134,6 +145,15 @@ class Dispatcher:
     def submit(self, principal, agent_id, body, key, *, schedule_id=None, slot=None):
         principal.require('jobs:create')
         validate(REQUEST_CREATE, body)
+        from .integrations import active_reasoning_provider
+        reasoning_provider = active_reasoning_provider(self.conn)
+        # Effectively restricts Codex *execution* (not merely who can reach
+        # /integrations) to interactive administrative test requests, before
+        # any planning or job creation, so Codex can never be reached by
+        # production/commercial or scheduled traffic even while an
+        # administrator has it selected as the global engine.
+        if reasoning_provider == 'openai.codex' and not codex_admin_test_authorized(principal, schedule_id):
+            raise EngineError('codex_restricted_to_admin_tests', 403)
         key = idempotency_key(key)
         fingerprint = request_hash(body)
         agent = locked_agent(self.conn, principal, agent_id)
@@ -172,7 +192,8 @@ class Dispatcher:
         manager.prior_user_feedback = previous_feedback(self.conn, dict(id=job_id,owner_id=principal.owner_id,agent_id=agent_id,legacy_task_id=legacy_task_id,schedule_id=schedule_id,created_at=self.now))
         agent, context_match = manager.resolve_context(agent, body)
         automatic = legacy_task_id is not None
-        effective_body = manager.prepare(agent, body, job_id=job_id, automatic=automatic)
+        effective_body = manager.prepare(agent, body, job_id=job_id, automatic=automatic,
+                                          reasoning_provider=reasoning_provider)
         if any(step['tool'].startswith('mcp.') for step in effective_body['pipeline']):principal.require('mcp:execute')
         from .video_plan import is_plan
         if is_plan(effective_body):principal.require('rest:write')
@@ -205,7 +226,11 @@ class Dispatcher:
                 'prior_user_feedback':manager.prior_user_feedback,
                 'context_matching': {**context_match, 'tool_contexts': prepared['pipeline']},
                 'plan_omissions':getattr(manager,'plan_omissions',[]),
-                'capabilities': sorted(allowed), 'revision': agent['revision'], 'mcp_tools':mcp_versions},
+                'capabilities': sorted(allowed), 'revision': agent['revision'], 'mcp_tools':mcp_versions,
+                # Snapshotted once at creation from the global engine toggle in
+                # /integrations; in-flight jobs keep this value for their entire
+                # lifecycle even if an admin later flips the global switch.
+                'reasoning_provider': reasoning_provider},
             priority=body.get('priority', 0), progress=None, execute_at=execution,
             deliver_not_before=utc(body['deliver_not_before']) if 'deliver_not_before' in body else execution,
             deadline_at=deadline, created_at=self.now, updated_at=self.now)
