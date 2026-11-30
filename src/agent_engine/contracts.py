@@ -59,7 +59,7 @@ REQUEST_CREATE = {
         'instructions': {'type': 'string', 'maxLength': 8000},
         'objective': {'type':'string','minLength':1,'maxLength':4000},
         'skill': {'type': 'boolean'},
-        'skill_id': {'type': 'string', 'pattern': r'^[a-z][a-z0-9-]{1,79}
+        'skill_id': {'type': 'string', 'pattern': r'^[a-z][a-z0-9-]{1,79}$'},
         'pipeline': {'type': 'array', 'minItems': 1, 'maxItems': 8, 'items': {
             'type': 'object', 'additionalProperties': False, 'required': ['tool', 'parameters'],
             'properties': {'tool': TOOL_ID, 'parameters': {'type': 'object'}},
