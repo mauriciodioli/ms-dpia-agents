@@ -7,6 +7,7 @@
   const titles = {
     '/': 'Inicio',
     '/agents': 'Mis agentes',
+    '/skills': 'Skills',
     '/schedules': 'Programaciones',
     '/executions': 'Ejecuciones',
     '/integrations': 'Integraciones',
@@ -168,7 +169,7 @@
     row.append(copy);
     const actions=node('div',undefined,'actions');
     if (action) actions.append(action);
-    const livePages=['/','/agents','/schedules','/executions','/integrations','/administration','/admin/agents','/billing'];
+    const livePages=['/','/agents','/skills','/schedules','/executions','/integrations','/administration','/admin/agents','/billing'];
     let refresh;
     if(livePages.includes(location.pathname)){
       refresh=btn('↻ Actualizar',async()=>{
@@ -1055,6 +1056,95 @@
     cell.append(failure,
       btn('Ver detalle del error', () => jobFailureDetails(job), 'quiet'));
     return cell;
+  }
+
+  async function skillsPage() {
+    const data = await api('/skills');
+    const panel = node('section', undefined, 'panel');
+    const editorHost = node('section', undefined, 'panel');
+    editorHost.hidden = true;
+    heading('Skills', 'Creá instrucciones reutilizables para tus agentes.', btn('+ Crear Skill', () => edit(), 'primary'));
+    root.append(panel, editorHost);
+    panel.append(node('h2', 'Mis Skills'));
+    if (!data.items.length) panel.append(node('p', 'Todavía no tenés Skills propias.', 'help'));
+    table(panel, ['Nombre', 'Identificador', 'Versión', 'Estado', 'Acciones'], data.items.map(s => {
+      const actions = node('div', undefined, 'actions');
+      actions.append(btn('Editar', async () => {
+        try { edit((await api('/skills/' + encodeURIComponent(s.slug))).skill); }
+        catch(e) { notify(e.message); }
+      }));
+      if (s.enabled) actions.append(btn('Probar', () => trial(s)));
+      return [s.name, s.slug, s.current_version, s.enabled ? 'Habilitada' : 'Deshabilitada', actions];
+    }));
+    panel.append(node('h2', 'Skills del sistema'));
+    table(panel, ['Identificador', 'Versión', 'Acciones'], (data.builtin || []).map(s =>
+      [s.slug, s.current_version, btn('Probar', () => trial(s))]));
+    function edit(saved) {
+      editorHost.hidden = false;
+      editorHost.replaceChildren(node('h2', saved ? 'Editar Skill' : 'Nueva Skill'));
+      const form = node('form'), grid = node('div', undefined, 'form-grid');
+      const slug = field(grid, 'Identificador', 'skill-slug', 'text', saved?.slug || '',
+        {required:true, maxLength:80, pattern:'[a-z][a-z0-9-]{1,79}', readOnly:!!saved});
+      const name = field(grid, 'Nombre', 'skill-name', 'text', saved?.name || '', {required:true,maxLength:120});
+      const description = field(grid, 'Descripción', 'skill-description', 'textarea', saved?.description || '', {maxLength:4000});
+      const instructions = field(grid, 'Instrucciones', 'skill-instructions', 'textarea', saved?.instructions || '', {required:true,maxLength:8000,rows:8});
+      const enabled = field(grid, 'Estado', 'skill-enabled', 'select', saved && !saved.enabled ? 'Deshabilitada' : 'Habilitada', {values:['Habilitada','Deshabilitada']});
+      const submit = node('button', 'Guardar', 'primary'); submit.type = 'submit';
+      const status = node('p', '', 'help'); status.setAttribute('role','status');
+      form.append(grid, node('p','Guardar una edición crea una nueva versión. No ejecuta herramientas.','help'), submit,
+        btn('Cancelar', () => {editorHost.hidden=true;editorHost.replaceChildren();}), status);
+      editorHost.append(form);
+      form.onsubmit = async e => {
+        e.preventDefault(); if(submit.disabled)return; submit.disabled=true;
+        try {
+          const body = {name:name.value,description:description.value,instructions:instructions.value,enabled:enabled.value==='Habilitada'};
+          if(saved) body.expected_version=saved.current_version; else body.slug=slug.value;
+          await api('/skills'+(saved?'/'+encodeURIComponent(saved.slug):''), {method:saved?'PATCH':'POST',body:JSON.stringify(body)});
+          notify('Skill guardada.'); await render();
+        } catch(err) {status.textContent=err.message;} finally {submit.disabled=false;}
+      };
+      editorHost.scrollIntoView({block:'nearest'});
+    }
+    async function trial(skill) {
+      editorHost.hidden=false;
+      editorHost.replaceChildren(node('h2','Probar '+skill.slug));
+      const form=node('form'), status=node('p','Cargando agentes…','help');
+      status.setAttribute('role','status');
+      const select=field(form,'Agente habilitado','skill-agent','select','');
+      const placeholder=node('option','Elegí un agente');placeholder.value='';select.append(placeholder);select.required=true;
+      const objective=field(form,'Objetivo de la prueba','skill-objective','textarea','',{required:true,maxLength:4000,rows:4});
+      const consent=node('input');consent.type='checkbox';consent.required=true;
+      const label=node('label');label.append(consent,document.createTextNode(' Confirmo una ejecución real que puede consumir puntos y servicios externos.'));
+      const submit=node('button','Ejecutar Skill','primary');submit.type='submit';submit.disabled=true;
+      form.append(label,submit,btn('Cancelar',()=>{editorHost.hidden=true;editorHost.replaceChildren();}),status);
+      editorHost.append(form);
+      try {
+        let cursor=null;
+        do {
+          const result=await api('/agents?limit=100'+(cursor?'&after='+encodeURIComponent(cursor):''));
+          for(const a of result.items.filter(a=>a.configuration_state==='ENABLED')){
+            const option=node('option',a.name);option.value=a.id;select.append(option);
+          }
+          cursor=result.next_cursor;
+        } while(cursor);
+        status.textContent=select.options.length>1?'':'No hay agentes habilitados.';
+        submit.disabled=select.options.length<=1;
+      } catch(e){status.textContent=e.message;}
+      let key=null, fingerprint=null;
+      form.onsubmit=async e=>{
+        e.preventDefault();if(submit.disabled)return;submit.disabled=true;
+        try {
+          const a=(await api('/agents/'+encodeURIComponent(select.value))).agent;
+          if(a.configuration_state!=='ENABLED')throw new Error('El agente ya no está habilitado.');
+          const body={skill:true,skill_id:skill.slug,objective:objective.value,limits:{...a.limits}};
+          const serialized=JSON.stringify([a.id,body]);
+          if(fingerprint!==serialized){key='skill-test-'+crypto.randomUUID();fingerprint=serialized;}
+          const result=await api('/agents/'+encodeURIComponent(a.id)+'/requests',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify(body)});
+          editorHost.replaceChildren(node('h2','Ejecución creada'),node('p',result.job.id),link('Ver ejecuciones','/executions'));
+        }catch(err){status.textContent=err.message;submit.disabled=false;}
+      };
+      editorHost.scrollIntoView({block:'nearest'});
+    }
   }
 
   async function executionsPage() {
@@ -1981,6 +2071,7 @@
       else if (path === '/agents/new') await editor();
       else if (/^\/(administration\/)?agents\/[a-f0-9-]+\/tasks\/\d+\/edit$/.test(path)){const parts=path.split('/');const adminTask=parts[1]==='administration';await editor(parts[adminTask?3:2],parts[adminTask?5:4],adminTask);}
       else if (/^\/agents\/[a-f0-9-]+\/edit$/.test(path)) await editor(path.split('/')[2]);
+      else if (path === '/skills') await skillsPage();
       else if (path === '/schedules') await schedulesPage();
       else if (path === '/executions') await executionsPage();
       else if (path === '/integrations') await integrationsPage();
