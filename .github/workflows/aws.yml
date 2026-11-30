@@ -29,6 +29,9 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Validate Python syntax before deployment
+        run: python3 -m compileall -q src tests
+
       - name: Resolve lowercase Docker Hub namespace
         env:
           REPOSITORY_OWNER: ${{ github.repository_owner }}
