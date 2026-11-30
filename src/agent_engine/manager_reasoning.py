@@ -76,14 +76,14 @@ class CodexReasoner:
             timeout=self.row['config']['timeout_seconds']
         )
         
-        # Parse and validate the response
+        # Parse and validate the response. The Bridge always requires Codex's
+        # entire stdout to be valid JSON and wraps it as {'output': <parsed>,
+        # 'error': bool, ...} (see deployment/codex-bridge-service.py); it never
+        # returns a 'text' key, so the previous 'text' branch here never matched
+        # and fell through to treating the whole wrapper as the decision.
         try:
-            if isinstance(response, dict) and 'text' in response:
-                result_text = response['text']
-                parsed = json.loads(result_text)
-            else:
-                parsed = response
-            
+            parsed = response.get('output') if isinstance(response, dict) else None
+
             if not isinstance(parsed, dict):
                 raise EngineError('MANAGER_REASONING_INVALID_RESPONSE', 502)
             
@@ -180,9 +180,19 @@ def resume(box, owner, job_id):
                 # All existing owner/client/provider grants and switches are
                 # rechecked before intent. No auto-grant by the reasoning engine.
                 box.authorized(conn,job,{**task,'tool_id':'openai.analysis'})
-                row=service.row(conn,'openai',lock=True)
-                service.valid_config('openai',row['config'])
-                secret=service.decrypt(row)
+                # The reasoning engine is snapshotted once at job creation time
+                # (Dispatcher.submit -> active_reasoning_provider) and never
+                # re-read from the live global toggle afterwards, so in-flight
+                # jobs keep their original engine even if an admin later flips
+                # the global OpenAI/Codex switch in /integrations.
+                reasoning_provider = job['configuration_snapshot'].get('reasoning_provider', 'openai.responses')
+                provider_key = 'codex' if reasoning_provider == 'openai.codex' else 'openai'
+                row=service.row(conn,provider_key,lock=True)
+                service.valid_config(provider_key,row['config'])
+                # Codex is authenticated via CLI on the host, never via an
+                # OpenAI API key/credential; selecting it never depends on
+                # OpenAI Responses being configured, credentialed or in quota.
+                secret=None if provider_key=='codex' else service.decrypt(row)
                 used=conn.execute(select(func.coalesce(func.sum(m.usage.c.output_tokens),0)).where(
                     m.usage.c.job_id==job_id,m.usage.c.owner_id==owner,m.usage.c.verified.is_(True))).scalar_one()
                 budget=min(row['config']['max_output_tokens'],job['request_snapshot']['limits']['max_output_tokens']-token_count(used))
@@ -203,8 +213,6 @@ def resume(box, owner, job_id):
                     raise EngineError('MANAGER_REASONING_INPUT_BUDGET_EXCEEDED',409)
                 inputs,stats=compact(original,[t['output'] for t in completed],max_bytes=min(24000,token_bound-6000))
                 fingerprint=hashlib.sha256(encoded({'context':inputs,'state':[(t['id'],t['attempt_count']) for t in completed]})).hexdigest()
-                # Get reasoning provider from job configuration or use default
-                reasoning_provider = job['configuration_snapshot'].get('reasoning_provider', 'openai.responses')
                 pending={**pending,'state':'STARTED','fingerprint':fingerprint,'provider':reasoning_provider,
                     'model':row['config']['model'],'output_budget':budget,'compaction':stats,
                     'uncertain_after':(box.now()+timedelta(seconds=row['config']['timeout_seconds']+5)).isoformat()}
@@ -220,14 +228,14 @@ def resume(box, owner, job_id):
             if (not isinstance(reference,str) or not reference.startswith('resp_') or
                 any(type(usage.get(k)) is not int or usage[k]<0 for k in ('input_tokens','output_tokens'))):
                 raise EngineError('MANAGER_REASONING_USAGE_UNCONFIRMED',502)
-            safe_text=texts[0] if len(texts)==1 and isinstance(texts[0],str) and len(texts[0].encode())<=65536 and secret not in texts[0] else ''
+            safe_text=texts[0] if len(texts)==1 and isinstance(texts[0],str) and len(texts[0].encode())<=65536 and (not secret or secret not in texts[0]) else ''
             with box.engine.begin() as conn:
                 job=box._job(conn,owner,job_id)
                 if not job or job['state']!='RUNNING':return
                 latest=job['configuration_snapshot'].get('manager_pending',{})
                 if latest.get('fingerprint')!=pending['fingerprint'] or latest.get('state')!='STARTED':return
                 conn.execute(insert(m.usage).values(id=str(uuid4()),owner_id=owner,job_id=job_id,
-                    provider_id='openai.responses',provider_record_id=reference,verified=True,evidence_source='PROVIDER_RESPONSE',
+                    provider_id=reasoning_provider,provider_record_id=reference,verified=True,evidence_source='PROVIDER_RESPONSE',
                     calls=1,input_tokens=usage['input_tokens'],output_tokens=usage['output_tokens'],created_at=box.now()))
                 pending={**pending,'state':'RESPONDED','response_id':reference,'response_text':safe_text,
                     'response_status':response.get('status'),'reported_output_tokens':usage['output_tokens']}

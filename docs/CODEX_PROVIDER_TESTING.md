@@ -147,10 +147,10 @@ from agent_engine.manager_reasoning import reasoner, CodexReasoner, OpenAIReason
 from unittest.mock import Mock
 
 service_mock = Mock()
-service_mock.config = {'MANAGER_REASONING_PROVIDER': 'codex', 'DPIA_CODEX_ENABLED': True}
+service_mock.config = {'DPIA_CODEX_ENABLED': True}
 
 row_mock = {'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30}}
-r = reasoner(service_mock, row_mock, None)
+r = reasoner(service_mock, row_mock, None, 'openai.codex')
 assert isinstance(r, CodexReasoner)
 print("✓ Test 4: Manager reasoning selection - PASSED")
 
@@ -209,9 +209,14 @@ If Codex is selected but unavailable, an error is raised. No automatic fallback 
 
 Codex shares `'openai.analysis'` tool with OpenAI provider, since both are analysis/reasoning providers.
 
-### 4. Manager Reasoning Provider Selection
+### 4. Global Engine Selection, Not Per-Request
 
-Configuration-based selection via `MANAGER_REASONING_PROVIDER` environment variable.
+OpenAI Responses and Codex are selected as mutually exclusive global engines
+from the OpenAI/OpenAI Codex cards in `/integrations` (enabling one disables
+the other). The active engine is snapshotted once per job at creation time
+(`Dispatcher.submit` → `active_reasoning_provider(conn)`), so Planner, Manager
+Reasoning and the Analysis worker tool all use it automatically; there is no
+per-request `reasoning_provider` selector in Skills or elsewhere.
 
 ## Common Issues & Solutions
 
@@ -246,8 +251,8 @@ config = {'AGENTS_INTEGRATION_MASTER_KEY': key}
 ### For Testing
 1. Enable bridge service in AWS
 2. Configure `DPIA_CODEX_ENABLED=true`
-3. Test from Integrations UI
-4. Test from Skills testing interface
+3. Toggle Codex on from the Integrations UI (verify OpenAI gets auto-disabled)
+4. Submit a Skill or agent request and verify it is answered by Codex
 5. Verify logs and monitoring
 
 ### For Documentation
@@ -256,9 +261,7 @@ config = {'AGENTS_INTEGRATION_MASTER_KEY': key}
 3. Add to runbooks for ops
 
 ### For Future Work
-1. Frontend UI cards for provider status
-2. Provider selector in Skills testing
-3. Cost tracking for Codex usage
+1. Cost tracking for Codex usage
 4. Performance monitoring dashboard
 
 ## Quick Reference Commands

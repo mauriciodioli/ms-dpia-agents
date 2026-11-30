@@ -134,10 +134,6 @@ class Dispatcher:
     def submit(self, principal, agent_id, body, key, *, schedule_id=None, slot=None):
         principal.require('jobs:create')
         validate(REQUEST_CREATE, body)
-        # Codex provider is restricted to admin users only
-        reasoning_provider = body.get('reasoning_provider', 'openai.responses')
-        if reasoning_provider == 'openai.codex' and not principal.admin:
-            raise EngineError('codex_admin_required', 403)
         key = idempotency_key(key)
         fingerprint = request_hash(body)
         agent = locked_agent(self.conn, principal, agent_id)
@@ -199,6 +195,7 @@ class Dispatcher:
             if step['tool'].startswith('mcp.'):
                 from .mcp_catalog import require_tool
                 mcp_versions[step['tool']]=require_tool(self.conn,agent['owner_id'],agent['id'],step['tool'])[2]
+        from .integrations import active_reasoning_provider
         values = dict(id=job_id, owner_id=principal.owner_id, agent_id=agent_id,
             client_id=principal.actor_id if principal.kind == 'API_CLIENT' else None,
             schedule_id=schedule_id, schedule_slot=slot, legacy_task_id=legacy_task_id, idempotency_key=key, request_hash=fingerprint,
@@ -210,7 +207,10 @@ class Dispatcher:
                 'context_matching': {**context_match, 'tool_contexts': prepared['pipeline']},
                 'plan_omissions':getattr(manager,'plan_omissions',[]),
                 'capabilities': sorted(allowed), 'revision': agent['revision'], 'mcp_tools':mcp_versions,
-                'reasoning_provider': body.get('reasoning_provider', 'openai.responses')},
+                # Snapshotted once at creation from the global engine toggle in
+                # /integrations; in-flight jobs keep this value for their entire
+                # lifecycle even if an admin later flips the global switch.
+                'reasoning_provider': active_reasoning_provider(self.conn)},
             priority=body.get('priority', 0), progress=None, execute_at=execution,
             deliver_not_before=utc(body['deliver_not_before']) if 'deliver_not_before' in body else execution,
             deadline_at=deadline, created_at=self.now, updated_at=self.now)

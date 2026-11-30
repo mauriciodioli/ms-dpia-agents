@@ -136,8 +136,17 @@ class TaskBox:
             from .provider_access import revoked
             if revoked(conn,agent,BY_PROVIDER[spec.provider]):raise EngineError('provider_access_revoked',403)
         if check_integration:
-            from .integrations import require_enabled
-            require_enabled(conn, spec.provider)
+            if task['tool_id'] == 'openai.analysis':
+                # The 'analysis' capability is shared by two mutually exclusive
+                # global reasoning engines (OpenAI Responses and Codex); it must
+                # stay available whichever one an admin has selected, not only
+                # when the tool's statically-registered 'openai.responses'
+                # provider happens to be the enabled one.
+                from .integrations import require_any_engine_enabled
+                require_any_engine_enabled(conn)
+            else:
+                from .integrations import require_enabled
+                require_enabled(conn, spec.provider)
         if require_provider:
             from .integrations import BY_PROVIDER
             credential_filter = (m.connections.c.credential_ref == 'integration:' + BY_PROVIDER[spec.provider]

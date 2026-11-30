@@ -1113,10 +1113,6 @@
       const select=field(form,'Agente habilitado','skill-agent','select','');
       const placeholder=node('option','Elegí un agente');placeholder.value='';select.append(placeholder);select.required=true;
       const objective=field(form,'Objetivo de la prueba','skill-objective','textarea','',{required:true,maxLength:4000,rows:4});
-      const reasoningProvider=field(form,'Proveedor de razonamiento','skill-reasoning-provider','select','openai.responses');
-      const opOpenAI=node('option','OpenAI API');opOpenAI.value='openai.responses';reasoningProvider.append(opOpenAI);
-      // Only show Codex option if user is an admin
-      if(context.session.admin){const opCodex=node('option','OpenAI Codex (Experimental)');opCodex.value='openai.codex';reasoningProvider.append(opCodex);}
       const consent=node('input');consent.type='checkbox';consent.required=true;
       const label=node('label');label.append(consent,document.createTextNode(' Confirmo una ejecución real que puede consumir puntos y servicios externos.'));
       const submit=node('button','Ejecutar Skill','primary');submit.type='submit';submit.disabled=true;
@@ -1140,7 +1136,7 @@
         try {
           const a=(await api('/agents/'+encodeURIComponent(select.value))).agent;
           if(a.configuration_state!=='ENABLED')throw new Error('El agente ya no está habilitado.');
-          const body={skill:true,skill_id:skill.slug,objective:objective.value,reasoning_provider:reasoningProvider.value,limits:{...a.limits}};
+          const body={skill:true,skill_id:skill.slug,objective:objective.value,limits:{...a.limits}};
           const serialized=JSON.stringify([a.id,body]);
           if(fingerprint!==serialized){key='skill-test-'+crypto.randomUUID();fingerprint=serialized;}
           const result=await api('/agents/'+encodeURIComponent(a.id)+'/requests',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify(body)});
@@ -1635,6 +1631,9 @@
     const operation = (id, action, body, method = 'POST', extraHeaders = {}) => api('/integrations/' + id + action, {
       method, body: JSON.stringify(body), headers: {'X-DPIA-Action': 'manage-integrations', ...extraHeaders}
     });
+    // Reasoning engine cards (openai/codex) are mutually exclusive: enabling one
+    // automatically disables the other on the backend. Keep both cards in sync.
+    const engineRefreshers = {};
     for (const initial of data.items) {
       let state = initial, busy = false;
       const card = node('article', undefined, 'agent-card integration-card');
@@ -1646,6 +1645,7 @@
         if (latest.revision >= state.revision) state = latest;
         draw();
       }
+      if (initial.id === 'openai' || initial.id === 'codex') engineRefreshers[initial.id] = refresh;
       async function act(action) {
         if (busy) return;
         busy = true; draw();
@@ -1655,6 +1655,12 @@
           if (result.error) notify(integrationErrors[result.error] || 'La verificación falló.');
           else notify(action === 'disable' ? 'Integración desactivada. Las llamadas ya iniciadas podrán finalizar.' :
             action === 'enable' ? 'Integración activada.' : 'Verificación completada sin ejecutar tareas.');
+          // Enabling a reasoning engine (OpenAI or Codex) automatically disables
+          // the other one server-side; reflect that on the counterpart card too.
+          if (!result.error && action === 'enable' && (state.id === 'openai' || state.id === 'codex')) {
+            const counterpart = state.id === 'openai' ? 'codex' : 'openai';
+            if (engineRefreshers[counterpart]) engineRefreshers[counterpart]().catch(() => {});
+          }
         } catch (e) {
           if (e.data?.integration) state = e.data.integration;
           notify(e.message);
@@ -1675,7 +1681,8 @@
         toggle.type = 'checkbox'; toggle.setAttribute('role', 'switch'); toggle.checked = state.enabled;
         toggle.disabled = busy; toggle.setAttribute('aria-label', 'Activar / Desactivar API ' + title);
         toggle.onchange = () => act(state.enabled ? 'disable' : 'enable');
-        label.append(toggle, node('span', 'Activar / Desactivar API'));
+        const isEngineCard = initial.id === 'openai' || initial.id === 'codex';
+        label.append(toggle, node('span', isEngineCard ? 'Usar como motor de razonamiento' : 'Activar / Desactivar API'));
         const buttons = node('div', undefined, 'actions');
         const test = btn(busy ? 'Verificando…' : 'Probar conexión', () => act('test'));
         const configure = btn('Configurar', () => configureModal());
@@ -1687,6 +1694,7 @@
           node('p', 'Adaptador: ' + (state.adapter_implemented ? 'Implementado' : 'Pendiente')),
           node('p', 'Última conexión exitosa: ' + (state.last_success_at ? date(state.last_success_at) : 'Sin registro')),
           node('p', 'Última prueba: ' + (state.checked_at ? date(state.checked_at) : 'Sin registro')));
+        if (isEngineCard) card.append(node('p', 'Seleccionar este motor desactiva automáticamente el otro proveedor de razonamiento (OpenAI/Codex son mutuamente excluyentes).', 'integration-diagnostic'));
         if (state.latency_ms !== null) card.append(node('p', 'Latencia: ' + state.latency_ms + ' ms'));
         if (state.last_error) card.append(banner(integrationErrors[state.last_error] || 'Error de conexión.'));
         card.append(buttons, node('small', initial.id === 'openai' ?

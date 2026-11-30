@@ -22,6 +22,9 @@ PROVIDERS = {
     'codex': {'provider': 'openai.codex', 'tool': 'openai.analysis', 'capability': 'analysis'},
 }
 BY_PROVIDER = {v['provider']: k for k, v in PROVIDERS.items()}
+# OpenAI Responses and Codex are mutually exclusive global reasoning engines:
+# enabling one automatically disables the other (see IntegrationService.diagnose).
+ENGINE_PROVIDERS = ('openai', 'codex')
 
 
 def provider_spec(provider):
@@ -38,6 +41,31 @@ def require_enabled(conn, provider_id):
     row = conn.execute(select(integrations.c.enabled).where(integrations.c.id == key).with_for_update()).first()
     if row is None or not row.enabled:
         raise EngineError('integration_disabled', 409)
+
+
+def require_any_engine_enabled(conn):
+    """Shared 'analysis' capability: satisfied by either reasoning engine.
+
+    Mirrors require_enabled's fail-closed behavior (blocked unless at least one
+    engine is admin-enabled), while tolerating the mutual exclusion between
+    'openai' and 'codex' so the Analysis tool keeps working when Codex is the
+    selected engine instead of OpenAI Responses.
+    """
+    rows = conn.execute(select(integrations.c.enabled).where(
+        integrations.c.id.in_(ENGINE_PROVIDERS)).with_for_update()).all()
+    if not any(row.enabled for row in rows):
+        raise EngineError('integration_disabled', 409)
+
+
+def active_reasoning_provider(conn):
+    """Return the globally selected reasoning engine's provider id.
+
+    Codex becomes the active engine only when an administrator explicitly
+    enabled it from /integrations (mutually exclusive with OpenAI Responses).
+    Otherwise OpenAI Responses remains the default, matching prior behavior.
+    """
+    row = conn.execute(select(integrations.c.enabled).where(integrations.c.id == 'codex')).first()
+    return 'openai.codex' if row is not None and row.enabled else 'openai.responses'
 
 
 class IntegrationService:
@@ -243,9 +271,24 @@ class IntegrationService:
             error = error or ('adapter_not_implemented' if not ready['adapter_implemented'] else
                               'worker_unavailable' if not ready['worker_available'] else None)
             changes['enabled'] = bool(successful and error is None)
+        if enable and changes.get('enabled') and provider in ENGINE_PROVIDERS:
+            # OpenAI Responses and Codex are mutually exclusive global reasoning
+            # engines: disable the counterpart first so at most one is ever
+            # enabled (briefly both-off, never both-on).
+            self._disable_counterpart_engine(provider, actor)
         result = self.mutate(provider, expected, changes, actor,
             'ENABLE_REJECTED' if enable and error else 'ENABLED' if enable else 'TESTED', error)
         return result, error
+
+    def _disable_counterpart_engine(self, provider, actor):
+        counterpart = 'codex' if provider == 'openai' else 'openai'
+        with self.engine.connect() as conn:
+            row = self.row(conn, counterpart)
+        if row['enabled']:
+            try:
+                self.mutate(counterpart, row['revision'], {'enabled': False}, actor, 'DISABLED_BY_ENGINE_SWITCH')
+            except EngineError:
+                pass  # Best effort; a concurrent admin change wins the race instead.
 
     def disable(self, provider, body, actor):
         expected = self.revision(body)

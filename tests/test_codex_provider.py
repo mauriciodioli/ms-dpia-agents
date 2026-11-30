@@ -169,6 +169,75 @@ class CodexProviderTests(unittest.TestCase):
             self.assertFalse(can_use(conn, agent, 'codex'))
 
 
+class EngineSelectionTests(unittest.TestCase):
+    """Global reasoning engine selection: OpenAI Responses and Codex are
+    mutually exclusive, selected via /integrations, and persisted in the DB
+    (no container restart required)."""
+
+    def setUp(self):
+        self.engine = create_engine('sqlite:///:memory:')
+        m.metadata.create_all(self.engine)
+        metadata.create_all(self.engine)
+        self.config = {
+            'AGENTS_INTEGRATION_MASTER_KEY': Fernet.generate_key().decode(),
+            'DPIA_CODEX_ENABLED': True,
+        }
+        self.service = IntegrationService(self.engine, self.config)
+
+    def _enable(self, provider):
+        with self.engine.connect() as conn:
+            row = self.service.row(conn, provider)
+        return self.service.mutate(provider, row['revision'], {'enabled': True}, 'admin-test', 'ENABLED')
+
+    def test_active_reasoning_provider_defaults_to_openai(self):
+        """With neither engine toggled, OpenAI Responses remains the default
+        (matches pre-Codex behavior; no change for existing deployments)."""
+        from agent_engine.integrations import active_reasoning_provider
+        with self.engine.connect() as conn:
+            self.assertEqual(active_reasoning_provider(conn), 'openai.responses')
+
+    def test_active_reasoning_provider_switches_to_codex_when_enabled(self):
+        from agent_engine.integrations import active_reasoning_provider
+        self._enable('codex')
+        with self.engine.connect() as conn:
+            self.assertEqual(active_reasoning_provider(conn), 'openai.codex')
+
+    def test_enabling_codex_disables_openai(self):
+        """Toggling Codex on in /integrations must untick OpenAI automatically."""
+        self._enable('openai')
+        with self.engine.connect() as conn:
+            self.assertTrue(self.service.row(conn, 'openai')['enabled'])
+        self.service._disable_counterpart_engine('codex', 'admin-test')
+        with self.engine.connect() as conn:
+            self.assertFalse(self.service.row(conn, 'openai')['enabled'])
+
+    def test_enabling_openai_disables_codex(self):
+        """Toggling OpenAI back on must untick Codex automatically."""
+        self._enable('codex')
+        with self.engine.connect() as conn:
+            self.assertTrue(self.service.row(conn, 'codex')['enabled'])
+        self.service._disable_counterpart_engine('openai', 'admin-test')
+        with self.engine.connect() as conn:
+            self.assertFalse(self.service.row(conn, 'codex')['enabled'])
+
+    def test_require_any_engine_enabled_blocks_when_neither_enabled(self):
+        """The shared Analysis capability stays fail-closed, as before, when
+        no admin has enabled either reasoning engine."""
+        from agent_engine.integrations import require_any_engine_enabled
+        with self.engine.connect() as conn:
+            with self.assertRaises(EngineError) as ctx:
+                require_any_engine_enabled(conn)
+        self.assertEqual(ctx.exception.code, 'integration_disabled')
+
+    def test_require_any_engine_enabled_passes_with_codex_alone(self):
+        """Analysis must keep working when Codex is the selected engine, even
+        though OpenAI Responses itself is disabled by the mutual exclusion."""
+        from agent_engine.integrations import require_any_engine_enabled
+        self._enable('codex')
+        with self.engine.connect() as conn:
+            require_any_engine_enabled(conn)  # must not raise
+
+
 class CodexReasonerTests(unittest.TestCase):
     """Test Codex as a reasoning provider."""
 
@@ -183,7 +252,7 @@ class CodexReasonerTests(unittest.TestCase):
         self.service = IntegrationService(self.engine, self.config)
 
     def test_codex_reasoner_selection(self):
-        """Manager should select Codex reasoner when explicitly requested per-request."""
+        """reasoner() selects CodexReasoner for the resolved global engine."""
         from agent_engine.manager_reasoning import reasoner, CodexReasoner
 
         row = {
@@ -198,7 +267,7 @@ class CodexReasonerTests(unittest.TestCase):
         self.assertIsInstance(r, CodexReasoner)
 
     def test_codex_reasoner_disabled_raises_error(self):
-        """Manager should raise error when Codex disabled, even if explicitly requested."""
+        """Manager should raise error when Codex disabled, even if selected."""
         from agent_engine.manager_reasoning import reasoner
         
         config = self.config.copy()
@@ -210,6 +279,112 @@ class CodexReasonerTests(unittest.TestCase):
         with self.assertRaises(EngineError) as ctx:
             reasoner(service, row, None, 'openai.codex')
         self.assertEqual(ctx.exception.code, 'MANAGER_REASONING_PROVIDER_UNAVAILABLE')
+
+    def test_codex_reasoner_decide_parses_bridge_output_field(self):
+        """The Bridge always wraps Codex's parsed stdout as {'output': ...},
+        never as {'text': ...}; decide() must read 'output', not 'text'."""
+        from agent_engine.manager_reasoning import CodexReasoner
+        decision = {
+            'schema_version': 'manager.reasoning.v1', 'decision': 'ACCEPT', 'reason': 'Evidencia suficiente.',
+            'objective_satisfied': True, 'evidence_urls': [], 'next_action': None, 'missing_information': []
+        }
+        row = {'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30}}
+        instance = CodexReasoner(self.service, row, self.config)
+        with patch('agent_engine.codex_transport.CodexBridgeHTTP.request') as mock_request:
+            mock_request.return_value = {'error': False, 'output': decision, 'model': 'gpt-6.2-sol', 'latency_ms': 42}
+            result = instance.decide('some compacted input', 500)
+        self.assertEqual(result['status'], 'completed')
+        self.assertTrue(result['id'].startswith('resp_'))
+        self.assertIsInstance(result['usage']['input_tokens'], int)
+        self.assertIsInstance(result['usage']['output_tokens'], int)
+        parsed_back = json.loads(result['output'][0]['content'][0]['text'])
+        self.assertEqual(parsed_back, decision)
+
+    def test_codex_reasoner_decide_rejects_schema_mismatch(self):
+        """A Bridge response whose parsed output does not match the manager
+        reasoning schema must be rejected, not silently accepted."""
+        from agent_engine.manager_reasoning import CodexReasoner
+        row = {'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30}}
+        instance = CodexReasoner(self.service, row, self.config)
+        with patch('agent_engine.codex_transport.CodexBridgeHTTP.request') as mock_request:
+            mock_request.return_value = {'error': False, 'output': {'unexpected': 'shape'}, 'model': 'gpt-6.2-sol'}
+            with self.assertRaises(EngineError) as ctx:
+                instance.decide('some compacted input', 500)
+        self.assertEqual(ctx.exception.code, 'MANAGER_REASONING_INVALID_RESPONSE')
+
+
+class AnalysisEngineSelectionTests(unittest.TestCase):
+    """The Analysis worker tool (openai.analysis) must also honor the selected
+    global engine, and never depend on an OpenAI credential when Codex is
+    selected."""
+
+    def setUp(self):
+        self.engine = create_engine('sqlite:///:memory:')
+        m.metadata.create_all(self.engine)
+        metadata.create_all(self.engine)
+        self.config = {'AGENTS_INTEGRATION_MASTER_KEY': Fernet.generate_key().decode(), 'DPIA_CODEX_ENABLED': True}
+        self.service = IntegrationService(self.engine, self.config)
+
+    def test_codex_analysis_extracts_summary_field(self):
+        """_codex_analysis must read the Bridge's {'output': {'summary': ...}}
+        and never require an OpenAI secret/model."""
+        from agent_engine.provider_handlers import ProviderHandlers
+        handlers = ProviderHandlers(self.service)
+        context = MagicMock()
+        row = {'revision': 3, 'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30, 'max_output_tokens': 2000}}
+        with patch('agent_engine.codex_transport.CodexBridgeHTTP.request') as mock_request:
+            mock_request.return_value = {'error': False, 'output': {'summary': 'Análisis de la evidencia.'}}
+            text = handlers._codex_analysis(row, 'instructions', {'k': 'v'}, 500, context)
+        self.assertEqual(text, 'Análisis de la evidencia.')
+        context.mark_submitting.assert_called_once_with(3)
+        context.mark_submitted.assert_called_once()
+        self.assertTrue(context.mark_submitted.call_args[0][0].startswith('codex_'))
+
+    def test_codex_analysis_rejects_response_without_summary(self):
+        from agent_engine.provider_handlers import ProviderHandlers
+        handlers = ProviderHandlers(self.service)
+        context = Mock()
+        row = {'revision': 1, 'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30, 'max_output_tokens': 2000}}
+        with patch('agent_engine.codex_transport.CodexBridgeHTTP.request') as mock_request:
+            mock_request.return_value = {'error': False, 'output': {'wrong_key': 'x'}}
+            with self.assertRaises(EngineError) as ctx:
+                handlers._codex_analysis(row, 'instructions', {'k': 'v'}, 500, context)
+        self.assertEqual(ctx.exception.code, 'provider_invalid_response')
+
+    def test_codex_analysis_records_usage_under_codex_provider_id(self):
+        """Consumption must be attributed to 'openai.codex', never silently
+        recorded as 'openai.responses' regardless of which engine answered."""
+        from agent_engine.provider_handlers import ProviderHandlers
+        handlers = ProviderHandlers(self.service)
+        context = Mock()
+        row = {'revision': 1, 'config': {'model': 'gpt-6.2-sol', 'timeout_seconds': 30, 'max_output_tokens': 2000}}
+        with patch('agent_engine.codex_transport.CodexBridgeHTTP.request') as mock_request, \
+             patch.object(ProviderHandlers, 'record_usage') as mock_record:
+            mock_request.return_value = {'error': False, 'output': {'summary': 'ok'}}
+            handlers._codex_analysis(row, 'instructions', {'k': 'v'}, 500, context)
+        mock_record.assert_called_once()
+        self.assertEqual(mock_record.call_args[0][1], 'openai.codex')
+
+    def test_effective_analysis_provider_resolves_codex_from_job_snapshot(self):
+        """The Analysis tool must resolve to Codex purely from the job's own
+        snapshot, never depending on an OpenAI credential/model to do so."""
+        from agent_engine.provider_handlers import effective_analysis_provider
+        job = {'configuration_snapshot': {'reasoning_provider': 'openai.codex'}}
+        self.assertEqual(effective_analysis_provider('openai', job), 'codex')
+
+    def test_effective_analysis_provider_defaults_to_openai(self):
+        from agent_engine.provider_handlers import effective_analysis_provider
+        job = {'configuration_snapshot': {}}
+        self.assertEqual(effective_analysis_provider('openai', job), 'openai')
+        job_responses = {'configuration_snapshot': {'reasoning_provider': 'openai.responses'}}
+        self.assertEqual(effective_analysis_provider('openai', job_responses), 'openai')
+
+    def test_effective_analysis_provider_leaves_other_tools_untouched(self):
+        """Only the shared 'openai' analysis binding is ever substituted; other
+        providers like dpia-scraper must never be affected."""
+        from agent_engine.provider_handlers import effective_analysis_provider
+        job = {'configuration_snapshot': {'reasoning_provider': 'openai.codex'}}
+        self.assertEqual(effective_analysis_provider('dpia-scraper', job), 'dpia-scraper')
 
 
 class CodexIntegrationTests(unittest.TestCase):
