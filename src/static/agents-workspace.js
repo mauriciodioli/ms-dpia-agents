@@ -3,9 +3,11 @@
   const root = document.querySelector('#content'),
     base = '/api/agents/v1';
   let context, abort, version = 0,
-    toastTimer;
+    toastTimer, taskDraft = '', draftOwner;
   const titles = {
     '/': 'Inicio',
+    '/tasks': 'Mis tareas',
+    '/settings': 'Configuración',
     '/agents': 'Mis agentes',
     '/skills': 'Skills',
     '/schedules': 'Programaciones',
@@ -167,11 +169,12 @@
   function heading(title, subtitle, action) {
     const row = node('div', undefined, 'section-head'),
       copy = node('div');
-    copy.append(node('p', 'DPIA AGENTS', 'eyebrow'), node('h1', title), node('p', subtitle, 'subheading'));
+    copy.append(node('h1', title));
+    if (subtitle) copy.append(node('p', subtitle, 'subheading'));
     row.append(copy);
     const actions=node('div',undefined,'actions');
     if (action) actions.append(action);
-    const livePages=['/','/agents','/skills','/schedules','/executions','/integrations','/administration','/admin/agents','/billing'];
+    const livePages=['/','/tasks','/agents','/skills','/schedules','/executions','/integrations','/administration','/admin/agents','/billing'];
     let refresh;
     if(livePages.includes(location.pathname)){
       refresh=btn('↻ Actualizar',async()=>{
@@ -247,7 +250,7 @@
     }
     return cell;
   }
-  function editTaskSchedule(host,task,agentId,administrative){
+  function editTaskSchedule(host,task,agentId,administrative,onSaved){
     if(document.querySelector('.task-schedule-dialog'))return;
     const saved=task.schedules?.[0],timing=saved?.configuration||{};
     if(task.schedules?.length>1){host.append(node('p','Hay más de una programación vinculada. No se puede elegir automáticamente.','error'));return;}
@@ -278,6 +281,7 @@
         method:'PATCH',body:JSON.stringify(command)});task.schedules=data.task.schedules;
         host.replaceChildren(...taskScheduleCell(task).childNodes,btn('✎',()=>editTaskSchedule(host,task,agentId,administrative)));
         host.lastChild.setAttribute('aria-label','Editar programación de '+task.name);dialog.close();
+        if (onSaved) await onSaved();
       }catch(e){status.textContent=e.message;status.className='error';}finally{save.disabled=false;cancel.disabled=false;}
     };
   }
@@ -429,59 +433,301 @@
       'Reintentar', render));
   }
   async function dashboard() {
-    const [agents, metrics] = await Promise.all([api('/agents?limit=4'), api('/metrics')]);
-    heading('Tu espacio de agentes', 'Configurá tus agentes. Seguí cada paso desde acá.', link(
-      '+ Crear agente', '/agents/new'));
-    const hero = node('section', undefined, 'hero'),
-      copy = node('div');
-    copy.append(node('p', 'DE LA IDEA A LA CONFIGURACIÓN', 'eyebrow'), node('h2',
-      'Un propósito para cada agente.'), node('p',
-      'Definí qué necesitás, elegí sus herramientas y establecé los límites. Empezá con una configuración a tu medida.'
-      ), link('Configurar un agente →', '/agents/new', 'secondary'));
-    const orbit = node('div', undefined, 'hero-orbit');
-    orbit.setAttribute('aria-hidden', 'true');
-    orbit.append(icon());
-    hero.append(copy, orbit);
-    root.append(hero);
-    const stats = node('dl', undefined, 'stats'),
-      counts = metrics.jobs_by_state;
-    [
-      ['Ejecuciones registradas', Object.values(counts).reduce((a, b) => a + b, 0),
-        'Historial de tu cuenta'
-      ],
-      ['En ejecución', counts.RUNNING || 0, 'Estado informado por el motor'],
-      ['Resultados entregados', counts.DELIVERED || 0, 'Disponibles para consulta']
-    ].forEach(([t, v, h]) => {
-      const d = node('div', undefined, 'stat');
-      d.append(node('dt', t), node('dd', String(v)), node('small', h));
-      stats.append(d);
+    const refresh = heading('Inicio');
+    const entry = node('form', undefined, 'panel task-entry');
+    field(entry, '¿Qué necesitás que haga tu agente?', 'home-objective', 'textarea', taskDraft, {
+      maxLength: 4000, rows: 2, required: true,
+      placeholder: 'Por ejemplo, buscar oportunidades laborales en mi ciudad'
     });
-    root.append(stats);
-    const panel = node('section', undefined, 'panel'),
-      head = node('div', undefined, 'section-head');
-    head.append(node('h2', 'Mis agentes'), link('Ver todos →', '/agents', 'quiet'));
-    panel.append(head);
-    if (!agents.items.length) empty(panel, 'Tu primer agente empieza acá',
-      'Todavía no creaste agentes. Se guardarán deshabilitados.', link('Crear mi primer agente',
-        '/agents/new'));
-    else {
-      const cards = node('div', undefined, 'cards');
-      agents.items.forEach(a => cards.append(card(a)));
-      panel.append(cards);
+    const create = node('button', 'Continuar', 'primary');
+    create.type = 'submit';
+    entry.append(create);
+    entry.onsubmit = event => {
+      event.preventDefault();
+      taskDraft = entry.elements['home-objective'].value.trim();
+      navigate('/tasks?view=new');
+    };
+    entry.hidden = !context.session.scopes.includes('jobs:create');
+    const stats = node('dl', undefined, 'stats');
+    const recent = node('section', undefined, 'panel');
+    const header = node('div', undefined, 'section-head');
+    header.append(node('h2', 'Mis tareas'), link('Ver todas', '/tasks', 'quiet'));
+    const list = node('div', undefined, 'task-list');
+    recent.append(header, list);
+    const usage = node('details', undefined, 'panel');
+    const usageContent = node('div');
+    usage.append(node('summary', 'Consumo verificado'), usageContent);
+    root.append(entry, stats, recent, usage);
+
+    async function load() {
+      const [metrics, agents] = await Promise.all([api('/metrics'), api('/agents?limit=8')]);
+      const counts = metrics.jobs_by_state;
+      const tiles = [
+        ['Programadas', counts.SCHEDULED || 0],
+        ['En ejecución', counts.RUNNING || 0],
+        ['Resultados entregados', counts.DELIVERED || 0]
+      ];
+      stats.replaceChildren(...tiles.map(([label, count]) => {
+        const tile = node('div', undefined, 'stat');
+        tile.append(node('dt', label), node('dd', String(count)));
+        return tile;
+      }));
+      usageContent.replaceChildren();
+      if (metrics.usage_status === 'UNAVAILABLE') {
+        usageContent.append(node('p', 'Todavía no hay mediciones verificadas de proveedores.', 'muted'));
+      } else {
+        table(usageContent, ['Proveedor', 'Llamadas', 'Tokens de entrada', 'Tokens de salida', 'Costo'],
+          (metrics.provider_usage || []).map(u => [u.provider_id, u.calls, u.input_tokens, u.output_tokens,
+            u.cost === null ? 'No disponible' : u.cost + ' ' + u.currency]));
+      }
+      await showTaskRows(list, agents.items, 5);
     }
-    root.append(panel);
-    const usage = node('section', undefined, 'panel');
-    usage.append(node('h2', 'Consumo verificado'));
-    if (metrics.usage_status === 'UNAVAILABLE') usage.append(node('p',
-      'No disponible. Todavía no hay mediciones verificadas de proveedores.', 'muted'));
-    else table(usage, ['Proveedor', 'Llamadas', 'Tokens de entrada', 'Tokens de salida', 'Costo'], metrics
-      .provider_usage.map(u => [u.provider_id, u.calls, u.input_tokens, u.output_tokens, u.cost ===
-        null ? 'No disponible' : u.cost + ' ' + u.currency
-      ]));
-    root.append(usage, banner(
-      'La ejecución de herramientas está pendiente de integración. Podés guardar configuraciones; esta interfaz no inicia trabajos.'
-      ));
+    refresh.reload = load;
+    await load();
   }
+
+  function sectionNav(label, items, selected) {
+    const nav = node('nav', undefined, 'workspace-tabs');
+    nav.setAttribute('aria-label', label);
+    for (const [name, path] of items) {
+      const item = link(name, path, 'quiet');
+      if (path === selected) item.setAttribute('aria-current', 'page');
+      nav.append(item);
+    }
+    root.append(nav);
+  }
+
+  function taskTabs(selected) {
+    sectionNav('Mis tareas', [
+      ['Tareas', '/tasks'], ['Programaciones', '/schedules'], ['Ejecuciones y resultados', '/executions']
+    ], selected);
+  }
+
+  async function showTaskRows(host, agents, limit = Infinity) {
+    const groups = await Promise.allSettled(agents.map(async agent => {
+      const data = await api('/agents/' + encodeURIComponent(agent.id) + '/configured-tasks');
+      return data.items.map(task => ({task, agent}));
+    }));
+    if (!host.isConnected) return;
+    const complete = groups.filter(group => group.status === 'fulfilled');
+    const tasks = complete.flatMap(group => group.value).slice(0, limit);
+    host.replaceChildren();
+    if (complete.length < groups.length) {
+      host.append(node('p', 'Hay tareas que no se pudieron consultar. Volvé a actualizar.', 'error'));
+    }
+    if (!tasks.length && complete.length === groups.length) {
+      host.append(node('p', 'Todavía no hay tareas configuradas.', 'muted'));
+    }
+    for (const {task, agent} of tasks) {
+      const row = node('details', undefined, 'task-row');
+      const summary = node('summary'), name = node('div');
+      name.append(node('strong', task.name), node('small', agent.name));
+      const active = task.schedules?.find(schedule => schedule.enabled);
+      summary.append(name, node('span', active ? scheduleText(active) : 'Sin horario activo', 'task-timing'),
+        badge(task.enabled ? 'ENABLED' : 'DISABLED'));
+      const details = node('div', undefined, 'task-row-details');
+      const schedule = taskScheduleCell(task);
+      const actions = node('div', undefined, 'form-actions');
+      if (context.session.scopes.includes('agents:write')) {
+        actions.append(link('Editar tarea', '/agents/' + agent.id + '/tasks/' + task.id + '/edit?from=tasks', 'secondary'),
+          btn('Programar', () => editTaskSchedule(schedule, task, agent.id, false, render)));
+        if (active?.configuration?.dst_policy && task.schedules.length === 1) {
+          actions.append(btn('Pausar programación', async function () {
+            this.disabled = true;
+            const configuration = active.configuration;
+            const timing = Object.fromEntries(['frequency', 'weekdays', 'execution_time', 'delivery_time',
+              'dst_policy', 'execution_date'].filter(key => key in configuration).map(key => [key, configuration[key]]));
+            try {
+              await api('/agents/' + agent.id + '/configured-tasks/' + task.id + '/schedule', {
+                method: 'PATCH',
+                body: JSON.stringify({...timing, timezone: active.timezone, enabled: false, expected_revision: active.revision})
+              });
+              notify('Programación pausada.');
+              await render();
+            } catch (e) { notify(e.message); this.disabled = false; }
+          }));
+        }
+      }
+      actions.append(link('Ver ejecuciones del agente', '/executions?agent=' + encodeURIComponent(agent.id), 'quiet'));
+      details.append(schedule, actions);
+      row.append(summary, details);
+      host.append(row);
+    }
+  }
+
+  async function tasksPage(view) {
+    const canCreate = context.session.scopes.includes('jobs:create');
+    const refresh = heading('Mis tareas', undefined, canCreate && view !== 'new' ?
+      link('Nueva tarea', '/tasks?view=new') : null);
+    taskTabs('/tasks');
+    if (view === 'new' && canCreate) {
+      await taskComposer();
+      return;
+    }
+    const panel = node('section', undefined, 'panel task-list');
+    root.append(panel);
+    let cursor = null;
+    async function load() {
+      panel.replaceChildren(node('p', 'Cargando tareas…', 'muted'));
+      const data = await api('/agents?limit=8' + (cursor ? '&after=' + encodeURIComponent(cursor) : ''));
+      await showTaskRows(panel, data.items);
+      if (cursor) panel.append(btn('Volver al inicio del listado', () => { cursor = null; load().catch(e => showError(e, panel)); }));
+      if (data.next_cursor) panel.append(btn('Más tareas', () => {
+        cursor = data.next_cursor;
+        load().catch(e => showError(e, panel));
+      }));
+    }
+    refresh.reload = load;
+    await load();
+  }
+
+  async function taskComposer() {
+    const panel = node('section', undefined, 'panel task-composer');
+    panel.append(node('h2', 'Nueva tarea'));
+    root.append(panel);
+    const agents = [];
+    let cursor;
+    do {
+      const data = await api('/agents?limit=100' + (cursor ? '&after=' + encodeURIComponent(cursor) : ''));
+      agents.push(...data.items.filter(agent => agent.configuration_state === 'ENABLED' &&
+        !agent.pause?.user_paused && !agent.pause?.admin_paused));
+      cursor = data.next_cursor;
+    } while (cursor);
+    if (!panel.isConnected) return;
+    if (!agents.length) {
+      empty(panel, 'Necesitás un agente habilitado', 'Elegí un agente activo en Configuración para ejecutar tareas.',
+        link('Abrir Mis agentes', '/agents'));
+      return;
+    }
+    const form = node('form'), advanced = node('details', undefined, 'task-advanced');
+    const objective = field(form, 'Objetivo', 'task-objective', 'textarea', taskDraft, {maxLength: 4000, rows: 4, required: true});
+    objective.oninput = () => { taskDraft = objective.value; };
+    const mode = field(form, 'Cuándo ejecutar', 'task-timing', 'select', 'now', {values: ['now', 'once', 'daily', 'weekly']});
+    ['Ejecutar ahora', 'Una vez más adelante', 'Todos los días', 'Todas las semanas'].forEach((label, index) => {
+      mode.options[index].textContent = label;
+    });
+    const timing = node('div', undefined, 'form-grid');
+    const day = field(timing, 'Fecha', 'task-date', 'date', '');
+    const time = field(timing, 'Hora', 'task-time', 'time', '09:00');
+    const weekday = field(timing, 'Día de la semana', 'task-weekday', 'select', '1',
+      {values: ['1', '2', '3', '4', '5', '6', '7']});
+    ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'].forEach((label, index) => {
+      weekday.options[index].textContent = label;
+    });
+    const summary = node('summary', 'Opciones avanzadas');
+    advanced.append(summary);
+    const agent = field(advanced, 'Agente', 'task-agent', 'select', '');
+    for (const item of agents) agent.append(new Option(item.name, item.id));
+    const timezone = field(advanced, 'Zona horaria', 'task-timezone', 'text',
+      Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', {maxLength: 64});
+    const selectedAgent = node('p', undefined, 'help');
+    const status = node('p', undefined, 'error');
+    status.setAttribute('role', 'alert');
+    const action = node('button', 'Continuar', 'primary');
+    action.type = 'submit';
+    const actions = node('div', undefined, 'form-actions');
+    actions.append(link('Cancelar', '/tasks', 'quiet'), action);
+    function displayTiming() {
+      timing.hidden = mode.value === 'now';
+      time.required = mode.value !== 'now';
+      day.required = mode.value === 'once';
+      day.parentElement.hidden = !day.required;
+      weekday.parentElement.hidden = mode.value !== 'weekly';
+      timezone.parentElement.hidden = mode.value === 'now';
+      timezone.required = mode.value !== 'now';
+      selectedAgent.textContent = 'Agente: ' + agent.selectedOptions[0].textContent +
+        (mode.value === 'now' ? '' : ' · ' + timezone.value);
+    }
+    mode.onchange = agent.onchange = timezone.oninput = displayTiming;
+    displayTiming();
+    form.append(timing, selectedAgent, advanced, status, actions);
+    panel.append(form);
+    let lastAttempt;
+    form.onsubmit = event => {
+      event.preventDefault();
+      const text = objective.value.trim();
+      if (!text) {
+        status.textContent = 'Escribí el objetivo de la tarea.';
+        objective.focus();
+        return;
+      }
+      const confirmation = node('dialog', undefined, 'task-confirm');
+      confirmation.setAttribute('aria-label', 'Confirmar tarea');
+      const feedback = node('p', undefined, 'error');
+      feedback.setAttribute('role', 'alert');
+      const send = btn(mode.value === 'now' ? 'Confirmar y ejecutar' : 'Confirmar programación', async () => {
+        send.disabled = back.disabled = true;
+        try {
+          const id = encodeURIComponent(agent.value);
+          const selected = (await api('/agents/' + id)).agent;
+          const requestBody = {objective: text, limits: selected.limits};
+          const schedule = mode.value !== 'now';
+          const body = schedule ? {
+            request: requestBody,
+            frequency: mode.value.toUpperCase(),
+            weekdays: mode.value === 'once' ? [] : mode.value === 'daily' ? [1, 2, 3, 4, 5, 6, 7] : [Number(weekday.value)],
+            execution_time: time.value,
+            delivery_time: time.value,
+            timezone: timezone.value.trim(),
+            dst_policy: 'REJECT_AMBIGUOUS_OR_NONEXISTENT',
+            ...(mode.value === 'once' ? {execution_date: day.value} : {})
+          } : requestBody;
+          const serialized = JSON.stringify(body);
+          const fingerprint = id + serialized;
+          if (lastAttempt?.fingerprint !== fingerprint) lastAttempt = {fingerprint, key: crypto.randomUUID()};
+          await api('/agents/' + id + (schedule ? '/schedules' : '/requests'), {
+            method: 'POST', headers: {'Idempotency-Key': lastAttempt.key}, body: serialized
+          });
+          taskDraft = '';
+          confirmation.close();
+          notify(schedule ? 'Programación creada.' : 'Ejecución solicitada.');
+          navigate(schedule ? '/schedules' : '/executions');
+        } catch (e) {
+          feedback.textContent = e.message;
+          send.disabled = back.disabled = false;
+        }
+      }, 'primary');
+      const back = btn('Volver', () => confirmation.close());
+      const confirmActions = node('div', undefined, 'form-actions');
+      confirmActions.append(back, send);
+      const when = mode.value === 'now' ? '' : ' · ' + (mode.value === 'once' ? day.value + ' · ' :
+        mode.value === 'weekly' ? weekday.selectedOptions[0].textContent + ' · ' : '') + time.value;
+      confirmation.append(node('h2', 'Confirmar tarea'), node('p', text, 'task-objective-preview'),
+        node('p', mode.selectedOptions[0].textContent + when), node('p', selectedAgent.textContent, 'help'),
+        feedback, confirmActions);
+      panel.append(confirmation);
+      confirmation.addEventListener('cancel', e => { if (send.disabled) e.preventDefault(); });
+      confirmation.addEventListener('close', () => { confirmation.remove(); action.focus(); });
+      confirmation.showModal();
+    };
+  }
+
+  async function settingsPage(section) {
+    heading('Configuración');
+    const items = [['Mis agentes', '/agents'], ['Skills', '/skills'], ['Integraciones', '/integrations?section=providers']];
+    if (context.session.mcp_manage) items.push(['MCP', '/settings?section=mcp']);
+    if (context.session.mcp_manage && context.session.scopes.includes('rest:read')) {
+      items.push(['Proveedores API REST', '/settings?section=rest']);
+    }
+    if (context.session.admin) items.push(['Administración', '/administration'], ['Billing & Analytics', '/billing']);
+    if (section) {
+      const selected = '/settings?section=' + section;
+      sectionNav('Configuración', [['General', '/settings'], ...items], selected);
+      if (items.some(([, path]) => path === selected)) {
+        if (section === 'mcp') await mcpSection();
+        if (section === 'rest') await restProvidersSection();
+        return;
+      }
+      root.append(banner('No tenés acceso a esta sección.'));
+      return;
+    }
+    const panel = node('section', undefined, 'panel settings-links');
+    const developer = link('API / Desarrolladores', '/developers', 'secondary');
+    delete developer.dataset.nav;
+    panel.append(...items.map(([name, path]) => link(name, path, 'secondary')), developer);
+    root.append(panel);
+  }
+
   async function agentsPage() {
     const refresh=heading('Mis agentes', 'Configuraciones propias, con estados informados por el motor.', link(
       '+ Crear agente', '/agents/new'));
@@ -542,10 +788,10 @@
   Object.assign(videoResourceMessages,{VIDEO_RESOURCE_ID_INVALID:'El identificador del recurso no es válido.',VIDEO_CATALOG_SEARCH_LIMIT:'No se encontró un recurso en las páginas consultadas. Indicá un ID concreto para validarlo.',VIDEO_CATALOG_PAGINATION_LOOP:'HeyGen repitió un cursor de paginación. La consulta se detuvo para evitar un ciclo.'});
   Object.assign(errors,videoResourceMessages);
   function resourceSummary(data){return data.ready?'Recursos compatibles disponibles. Se buscaron solo los necesarios; no se generó ningún video.':data.errors.map(code=>videoResourceMessages[code]||code).join(' ');}
-  async function videoEditor(task, taskPath, administrative) {
+  async function videoEditor(task, taskPath, administrative, fromTasks) {
     const data=await api(taskPath+'/video/settings');let revision=data.task.revision;
-    const values=data.task.settings,back=administrative?'/administration':'/agents';
-    heading('Configurar video','Tarea VIDEO_GENERAR · DPIA Agents',link('Volver a mis agentes',back,'secondary'));
+    const values=data.task.settings,back=administrative?'/administration':fromTasks?'/tasks':'/agents';
+    heading('Configurar video','Tarea VIDEO_GENERAR · DPIA Agents',link(administrative?'Volver a Administración':fromTasks?'Volver a mis tareas':'Volver a mis agentes',back,'secondary'));
     const form=node('form'),controls={},feedback=node('p',undefined,'help');feedback.setAttribute('role','status');
     function section(title){const panel=node('section',undefined,'panel'),grid=node('div',undefined,'form-grid');panel.append(node('h2',title),grid);form.append(panel);return grid;}
     function input(grid,label,key,type='text',options){const el=field(grid,label,key,type,values[key],{...(options?{values:options}:{}),required:!['script'].includes(key)});controls[key]=el;return el;}
@@ -603,17 +849,17 @@
     form.onsubmit=async event=>{event.preventDefault();save.disabled=true;try{const result=await api(taskPath+'/video/settings',{method:'PATCH',headers:{'X-DPIA-Action':'manage-agents'},body:JSON.stringify({...payload(),expected_revision:revision})});revision=result.task.revision;feedback.textContent='Configuración guardada. No se inició la producción.';}catch(e){feedback.textContent=e.message;}finally{save.disabled=false;}};
   }
 
-  async function editor(id, taskId=null, administrative=false) {
+  async function editor(id, taskId=null, administrative=false, fromTasks=false) {
     const taskPath=taskId?(administrative?'/admin':'')+'/agents/'+encodeURIComponent(id)+'/configured-tasks/'+taskId:null;
     const task=taskPath?(await api(taskPath)).task:null;
-    if(task?.type==='VIDEO_GENERAR')return videoEditor(task,taskPath,administrative);
+    if(task?.type==='VIDEO_GENERAR')return videoEditor(task,taskPath,administrative,fromTasks);
     const a=task?{...task.configuration,id,revision:task.revision,search_parameters:task.configuration.tool_parameters}:
       id?(await api('/agents/'+encodeURIComponent(id))).agent:null;
     const tasks=id&&!taskId?(await api('/agents/'+encodeURIComponent(id)+'/configured-tasks')).items:[];
     const generalOnly=!!a&&!taskId&&tasks.length>0;
-    const back=administrative?'/administration':'/agents';
+    const back=administrative?'/administration':fromTasks?'/tasks':'/agents';
     heading(task ? 'Configurar tarea' : a ? 'Configurar agente' : 'Crear un agente', a ? 'Guardá cambios sobre la revisión ' + a
-      .revision + '.' : 'Dale un propósito y ajustá sus límites.', link(administrative?'Volver a Administración':'Volver a mis agentes',
+      .revision + '.' : 'Dale un propósito y ajustá sus límites.', link(administrative?'Volver a Administración':fromTasks?'Volver a mis tareas':'Volver a mis agentes',
         back, 'secondary'));
     if(task)root.append(banner('Configuración independiente de esta tarea. Guardar no ejecuta herramientas ni genera cargos.'));
     if(tasks.length){const taskSection=node('section',undefined,'panel');taskSection.append(node('h2','Configuración de tareas'));table(taskSection,['Tarea'],tasks.map(t=>[link(t.name,'/agents/'+id+'/tasks/'+t.id+'/edit','quiet')]));root.append(taskSection);}
@@ -847,7 +1093,14 @@
     panel.append(limitsGrid);
     panel.hidden=generalOnly;
     if(generalOnly)panel.querySelectorAll('input').forEach(el=>el.disabled=true);
-    form.append(panel);
+    if (task && fromTasks) {
+      const advanced = node('details', undefined, 'task-advanced');
+      advanced.append(node('summary', 'Opciones avanzadas'), grid.querySelector('[name="timezone"]').parentElement, toolPanel, panel);
+      form.append(advanced);
+      advanced.addEventListener('invalid', () => { advanced.open = true; }, true);
+    } else {
+      form.append(panel);
+    }
     let scheduleCommand=null;
     if(task){
       const section=node('fieldset',undefined,'panel'),grid=node('div',undefined,'form-grid');
@@ -981,8 +1234,44 @@
     };
     root.append(form);
   }
+  function standaloneScheduleActions(schedule, agent) {
+    const actions = node('div', undefined, 'form-actions');
+    const requestBody = schedule.configuration?.request;
+    if (agent.owner_id !== context.session.owner_id || !context.session.scopes?.includes('jobs:create') ||
+        schedule.legacy_task_id != null || !requestBody?.objective) return actions;
+    let idempotencyKey;
+    const run = btn('Ejecutar ahora', async () => {
+      if (!window.confirm('¿Ejecutar ahora «' + requestBody.objective + '»?')) return;
+      run.disabled = true;
+      try {
+        await api('/agents/' + encodeURIComponent(agent.id) + '/requests', {
+          method: 'POST', headers: {'Idempotency-Key': idempotencyKey ??= crypto.randomUUID()},
+          body: JSON.stringify(requestBody)
+        });
+        notify('Ejecución solicitada.');
+        navigate('/executions?agent=' + encodeURIComponent(agent.id));
+      } catch (e) { notify(e.message); run.disabled = false; }
+    });
+    actions.append(run);
+    if (schedule.enabled) {
+      const pause = btn('Pausar programación', async () => {
+        pause.disabled = true;
+        try {
+          await api('/schedules/' + encodeURIComponent(schedule.id) + '/deactivate', {
+            method: 'POST', body: JSON.stringify({expected_revision: schedule.revision})
+          });
+          notify('Programación pausada.');
+          await render();
+        } catch (e) { notify(e.message); pause.disabled = false; }
+      });
+      actions.append(pause);
+    }
+    return actions;
+  }
+
   async function schedulesPage() {
-    heading('Programaciones', 'Abrí un agente para consultar sus horarios e historial.');
+    heading('Programaciones');
+    taskTabs('/schedules');
     const list=node('div',undefined,'schedule-agent-list');root.append(list);
     let cursor=null;
     const more=btn('Cargar más agentes',load);root.append(more);
@@ -1000,7 +1289,9 @@
             taskItem.append(node('strong',task.name),node('span','Tarea','schedule-item-type'),taskScheduleCell(task));
             summary.append(taskItem);
           }
-          agent.schedules.filter(s=>s.legacy_task_id==null).forEach(s=>summary.append(node('p','Programación heredada sin tarea asignada: '+scheduleText(s)+(s.enabled?'':' · Deshabilitada'),'help')));
+          agent.schedules.filter(s => s.legacy_task_id == null).forEach(s => summary.append(node('p',
+            (s.configuration?.request?.objective || 'Programación sin tarea asignada') + ' · ' + scheduleText(s) +
+            (s.enabled ? '' : ' · Deshabilitada'), 'help')));
           if(!agent.schedules.length)summary.append(node('p','Sin programaciones','help'));
           card.append(summary);const content=node('div');card.append(content);list.append(card);
           let loaded=false;
@@ -1012,7 +1303,14 @@
               taskScheduleTable(content,detail.tasks||[],agent.id,context.session.admin,agent.can_edit!==false);
               const mapped=new Set((detail.tasks||[]).map(task=>task.id));
               const legacy=detail.schedules.filter(schedule=>!mapped.has(schedule.legacy_task_id));
-              if(legacy.length){content.append(node('h3','Programaciones heredadas sin asociación inequívoca'));table(content,['Horario','Estado','Próxima ejecución'],legacy.map(s=>[scheduleText(s),s.enabled?'Habilitada':s.preference_only?'Preferencia guardada; ejecución deshabilitada':'Deshabilitada',scheduleDate(s.next_run_at,s.timezone)]));}
+              if (legacy.length) {
+                content.append(node('h3', 'Otras programaciones'));
+                table(content, ['Tarea', 'Horario', 'Estado', 'Próxima ejecución', 'Acciones'], legacy.map(s => [
+                  s.configuration?.request?.objective || 'Programación sin tarea asignada', scheduleText(s),
+                  s.enabled ? 'Habilitada' : s.preference_only ? 'Preferencia guardada' : 'Deshabilitada',
+                  scheduleDate(s.next_run_at, s.timezone), standaloneScheduleActions(s, agent)
+                ]));
+              }
               content.append(node('h3','Historial de ejecuciones'));
               if(detail.jobs.length)table(content,['Creada','Estado','Inicio','Finalización','Motivo'],detail.jobs.map(j=>[date(j.created_at),badge(j.state),date(j.started_at),date(j.finished_at),j.state === 'FAILED' ? jobFailureCell(j) : j.error_code?(errors[j.error_code]||j.error_code):'—']));
               else content.append(node('p','Sin ejecuciones.'));
@@ -1149,11 +1447,21 @@
     }
   }
 
-  async function executionsPage() {
-    const refresh=heading('Ejecuciones', 'Historial real de los trabajos de tu cuenta.');
+  function executionLabel(job, agentName) {
+    const details = node('details', undefined, 'execution-reference');
+    details.append(node('summary', job.task_name || agentName || 'Ejecución'),
+      node('p', 'Referencia: ' + job.id, 'help'));
+    if (typeof job.progress === 'number') details.append(node('p', 'Progreso: ' + job.progress + '%', 'help'));
+    if (!job.started_at && job.created_at) details.append(node('p', 'Creada: ' + date(job.created_at), 'help'));
+    return details;
+  }
+
+  async function executionsPage(agentFilter) {
+    const refresh=heading('Ejecuciones y resultados');
+    taskTabs('/executions');
     refresh.reload=()=>load();
-    const launch = node('section', undefined, 'panel');
-    launch.append(node('h2', 'Ejecutar prueba interna'),
+    const launch = node('details', undefined, 'panel');
+    launch.append(node('summary', 'Prueba interna'),
       node('p', 'Solo usa el adaptador local. No llama a OpenAI ni a Apify. El resultado queda sin verificar.', 'help'));
     const launchForm = node('form', undefined, 'manual-execution-form');
     const agentSelect = field(launchForm, 'Agente habilitado con prueba interna',
@@ -1221,6 +1529,7 @@
           launch.append(banner('Primero agregá Prueba interna al agente desde Configurar y guardá los cambios.'));
       } catch (e) { showError(e, launch); }
     })();
+    if (agentFilter) root.append(link('Ver todas las ejecuciones', '/executions', 'quiet'));
     const filters = node('div', undefined, 'filters'),
       state = field(filters, 'Estado', 'state', 'select', ''),
       all = node('option', 'Todos los estados');
@@ -1246,15 +1555,23 @@
           limit: '25'
         });
         if (state.value) params.set('state', state.value);
+        if (agentFilter) params.set('agent_id', agentFilter);
         if (cursors.at(-1)) params.set('after', cursors.at(-1));
         const data = await api('/jobs?' + params);
-        if (run !== sequence) return;
+        const agentNames = new Map(await Promise.all(
+          [...new Set(data.items.map(job => job.agent_id).filter(Boolean))].map(async id => {
+            try {
+              const {agent} = await api('/agents/' + encodeURIComponent(id));
+              return [id, agent.name];
+            } catch (_) { return [id, null]; }
+          })
+        ));
+        if (run !== sequence || !host.isConnected) return;
         host.replaceChildren();
         if (!data.items.length) empty(host, 'Sin ejecuciones',
           'No hay trabajos registrados para esta selección.');
-        else table(host, ['Trabajo', 'Estado', 'Última ejecución', 'Progreso', 'Resultado'], data.items.map(
-          j => [j.id, badge(j.state), j.started_at ? date(j.started_at) : 'Sin iniciar · Creada ' + date(j.created_at), j.progress === null ? 'No disponible' : j
-            .progress + '%', j.state === 'FAILED' ? jobFailureCell(j) : j.state === 'DELIVERED' ? btn('Ver resultado', () => assessedResult(j.id),
+        else table(host, ['Ejecución', 'Estado', 'Fecha', 'Resultado'], data.items.map(
+          j => [executionLabel(j, agentNames.get(j.agent_id)), badge(j.state), date(j.started_at || j.created_at), j.state === 'FAILED' ? jobFailureCell(j) : j.state === 'DELIVERED' ? btn('Ver resultado', () => assessedResult(j.id),
               'quiet') : j.state === 'REVIEWING' ? btn('Revisar resultado', () => assessedResult(j.id), 'quiet') : j.state === 'CORRECTION_REQUIRED' ? btn('Ver corrección', () => correctionHistory(j.id), 'quiet') : j.error_code === 'no_sources_available' ? 'Ninguna fuente está disponible' : 'Todavía no disponible'
           ]));
         const rows=host.querySelectorAll('tbody tr');
@@ -1613,23 +1930,28 @@
     try{await load();}catch(e){status.textContent=e.message;status.className='error';}
   }
 
-  async function integrationsPage() {
-    heading('Integraciones', 'Configuración, conexión y habilitación independiente de proveedores.');
-    const dev = node('section', undefined, 'panel');
-    const portalLink = link('Abrir portal API', '/developers');
-    delete portalLink.dataset.nav; // Standalone Flask page, outside the workspace router.
-    dev.append(node('h2', 'API / Desarrolladores'), node('p', 'Endpoints, clientes API y permisos.'), portalLink);
-    root.append(dev);
-    if(context.session.mcp_manage)await mcpSection();
-    if(context.session.scopes.includes('rest:read')&&context.session.mcp_manage)await restProvidersSection();
+  async function integrationsPage(providersOnly = false) {
+    heading('Integraciones', undefined, link('Volver a Configuración', '/settings', 'quiet'));
+    if (!providersOnly) {
+      const dev = node('section', undefined, 'panel');
+      const portalLink = link('Abrir portal API', '/developers');
+      delete portalLink.dataset.nav; // Standalone Flask page, outside the workspace router.
+      dev.append(node('h2', 'API / Desarrolladores'), node('p', 'Endpoints, clientes API y permisos.'), portalLink);
+      root.append(dev);
+      if(context.session.mcp_manage)await mcpSection();
+      if(context.session.scopes.includes('rest:read')&&context.session.mcp_manage)await restProvidersSection();
+    }
     if (!context.session.admin) {
       await ownProviderAccess();
       root.append(banner('Las credenciales y la configuración global son administradas por DPIA.'));
       return;
     }
     const data = await api('/integrations');
-    const cards = node('div', undefined, 'cards');
-    root.append(cards);
+    const engines = node('section', undefined, 'panel'), search = node('section', undefined, 'panel');
+    const engineCards = node('div', undefined, 'cards'), searchCards = node('div', undefined, 'cards');
+    engines.append(node('h2', 'Motores de razonamiento'), engineCards);
+    search.append(node('h2', 'Herramientas de búsqueda'), searchCards);
+    root.append(engines, search);
     const operation = (id, action, body, method = 'POST', extraHeaders = {}) => api('/integrations/' + id + action, {
       method, body: JSON.stringify(body), headers: {'X-DPIA-Action': 'manage-integrations', ...extraHeaders}
     });
@@ -1640,7 +1962,7 @@
       let state = initial, busy = false;
       const card = node('article', undefined, 'agent-card integration-card');
       card.dataset.provider = initial.id;
-      cards.append(card);
+      (['openai', 'codex'].includes(initial.id) ? engineCards : searchCards).append(card);
       const title = initial.id === 'openai' ? 'OpenAI' : initial.id === 'codex' ? 'OpenAI Codex' : 'DPIA Scraper';
       async function refresh() {
         const latest = (await api('/integrations/' + initial.id + '/health')).integration;
@@ -1936,6 +2258,7 @@
       return;
     }
     const data = await api('/admin/overview');
+    const agentNames = new Map(data.agents.map(agent => [agent.id, agent.name]));
     heading('Administración', 'Supervisión global de agentes, trabajos y workers.');
     root.append(banner(
       'La gestión de usuarios y roles está pendiente: todavía no existe una API de administración de usuarios.'
@@ -1944,8 +2267,7 @@
         ['Agentes', ['Agente', 'Propietario', 'Configuración', 'Actividad', 'Pausa'], data.agents, data.agents.map(
             a => [a.name, 'Usuario ' + a.owner_id, badge(a.configuration_state), badge(a.activity_state), adminPauseCell(a)]
             )],
-        ['Trabajos', ['Trabajo', 'Propietario', 'Estado', 'Resultado'], data.jobs, data.jobs.map(j => [j
-          .id, 'Usuario ' + j.owner_id, badge(j.state), j.state === 'DELIVERED' ? btn('Ver resultado',
+        ['Trabajos', ['Trabajo', 'Propietario', 'Estado', 'Resultado'], data.jobs, data.jobs.map(j => [executionLabel(j, agentNames.get(j.agent_id)), 'Usuario ' + j.owner_id, badge(j.state), j.state === 'DELIVERED' ? btn('Ver resultado',
             () => result(j.id, true), 'quiet') : 'No disponible'
         ])],
         ['Workers', ['Worker', 'Disponibilidad', 'Última señal'], data.workers, data.workers.map(w => [w
@@ -1977,8 +2299,6 @@
   async function loginPage() {
     document.querySelector('#logout').hidden = true;
     document.querySelector('#account-label').textContent = 'Acceso seguro';
-    document.querySelector('#admin-nav').hidden = true;
-    document.querySelector('#billing-nav').hidden = true;
     const section = node('section', undefined, 'login'),
       hero = node('div', undefined, 'hero'),
       copy = node('div');
@@ -2075,42 +2395,48 @@
     document.querySelector('#result-content').replaceChildren();
     root.replaceChildren(node('p', 'Cargando tu espacio…', 'loading'));
     root.setAttribute('aria-busy', 'true');
-    document.querySelector('#admin-nav').hidden = true;
     const path = location.pathname,
       active = path.startsWith('/administration') ? '/administration' : path.startsWith('/agents') ? '/agents' : path === '/admin/agents' ? '/administration' :
       path;
-    document.querySelectorAll('nav [data-nav]').forEach(a => {
-      if (a.pathname === active) a.setAttribute('aria-current', 'page');
+    const taskEditor = /^\/agents\/[^/]+\/tasks\//.test(path);
+    const currentSection = path === '/' ? '/' :
+      taskEditor || ['/tasks', '/schedules', '/executions'].includes(active) ? '/tasks' : '/settings';
+    const query = new URLSearchParams(location.search);
+    document.querySelectorAll('#navigation nav [data-nav]').forEach(a => {
+      if (a.pathname === currentSection) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     });
-    document.querySelector('#section-label').textContent = titles[active] || 'Mis agentes';
+    document.querySelector('#section-label').textContent = titles[currentSection];
     document.title = (titles[active] || 'Configurar agente') + ' · DPIA Agents';
     try {
-      context = await api('/session');
+      const session = await api('/session');
       if (run !== version) return;
-      document.querySelector('#admin-nav').hidden = !context.session.admin;
-      document.querySelector('#billing-nav').hidden = !context.session.admin;
+      context = session;
+      if (draftOwner !== context.session.owner_id) taskDraft = '';
+      draftOwner = context.session.owner_id;
       document.querySelector('#sidebar-user').textContent = context.session.email || ('Usuario #'+context.session.owner_id);
       document.querySelector('#logout').hidden = false;
       document.querySelector('#account-label').textContent = context.session.admin ?
         'Sesión de administrador' : 'Mi espacio personal';
       root.replaceChildren();
       if (path === '/') await dashboard();
+      else if (path === '/tasks') await tasksPage(query.get('view'));
+      else if (path === '/settings') await settingsPage(query.get('section'));
       else if (path === '/agents') await agentsPage();
       else if (path === '/agents/new') await editor();
-      else if (/^\/(administration\/)?agents\/[a-f0-9-]+\/tasks\/\d+\/edit$/.test(path)){const parts=path.split('/');const adminTask=parts[1]==='administration';await editor(parts[adminTask?3:2],parts[adminTask?5:4],adminTask);}
+      else if (/^\/(administration\/)?agents\/[a-f0-9-]+\/tasks\/\d+\/edit$/.test(path)){const parts=path.split('/');const adminTask=parts[1]==='administration';await editor(parts[adminTask?3:2],parts[adminTask?5:4],adminTask,query.get('from') === 'tasks');}
       else if (/^\/agents\/[a-f0-9-]+\/edit$/.test(path)) await editor(path.split('/')[2]);
       else if (path === '/skills') await skillsPage();
       else if (path === '/schedules') await schedulesPage();
-      else if (path === '/executions') await executionsPage();
-      else if (path === '/integrations') await integrationsPage();
+      else if (path === '/executions') await executionsPage(query.get('agent'));
+      else if (path === '/integrations') await integrationsPage(query.get('section') === 'providers');
       else if (path === '/billing') await billingPage();
       else if (['/administration', '/admin/agents'].includes(path)) await administrationPage();
       else heading('Página no encontrada', 'Volvé a Mis agentes para continuar.', link('Mis agentes',
         '/agents'));
     } catch (e) {
       if (run !== version || e.name === 'AbortError') return;
-      if (e.status === 401) await loginPage();
+      if (e.status === 401) { taskDraft = ''; await loginPage(); }
       else showError(e);
     } finally {
       if (run === version) root.setAttribute('aria-busy', 'false');
@@ -2171,6 +2497,7 @@
   };
   document.querySelector('#close-result').onclick = () => document.querySelector('#result-dialog').close();
   document.querySelector('#logout').onclick = async () => {
+    taskDraft = '';
     abort?.abort();
     ++version;
     root.replaceChildren(node('p', 'Cerrando sesión…', 'loading'));

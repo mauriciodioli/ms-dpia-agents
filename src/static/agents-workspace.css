@@ -1128,3 +1128,129 @@ button.agent-delete:hover { background:#fce8ec; }
 .result-classification[data-classification=INSUFFICIENT_EVIDENCE]{border-color:#b49123}
 .result-classification[data-classification=NO_MATCH]{border-color:#888}
 .result-classification[data-classification=TECHNICAL_ERROR]{border-color:#d34e58}
+
+.workspace-tabs,
+.settings-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.workspace-tabs {
+  border-bottom: 1px solid var(--line);
+  margin: 0 0 20px;
+}
+
+.workspace-tabs a {
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 10px 12px;
+}
+
+.workspace-tabs a[aria-current="page"] {
+  border-bottom-color: #675287;
+  font-weight: 700;
+}
+
+.task-entry .field label {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.task-entry > button {
+  display: block;
+  margin: 10px 0 0 auto;
+}
+
+.task-composer form > .field,
+.task-composer form > .form-grid,
+.task-advanced {
+  margin-bottom: 16px;
+}
+
+.task-advanced {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.task-advanced[open] > summary {
+  margin-bottom: 12px;
+}
+
+.task-list .task-row {
+  border-top: 1px solid var(--line);
+}
+
+.task-row summary {
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.task-row summary::before {
+  content: '›';
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.task-row[open] summary::before {
+  transform: rotate(90deg);
+  transform-origin: 4px center;
+}
+
+.task-row summary > div {
+  grid-column: 1;
+  grid-row: 1;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+.task-row summary small {
+  display: block;
+}
+
+.task-row-details {
+  padding: 0 0 12px 18px;
+}
+
+.task-timing,
+.task-row summary small {
+  color: var(--muted);
+}
+
+.task-objective-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.execution-reference summary {
+  font-weight: 600;
+}
+
+.table-wrap th,
+.table-wrap td {
+  padding: 9px 10px;
+}
+
+@media (min-width: 1001px) {
+  .sidebar { width: 210px; padding-inline: 16px; }
+  .workspace { margin-left: 210px; }
+  main { max-width: 1680px; padding-inline: 32px; }
+}
+
+@media (max-width: 700px) {
+  .task-row summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+
+  .task-timing {
+    grid-area: 2 / 1;
+    padding-left: 18px;
+    font-size: .85em;
+  }
+}
