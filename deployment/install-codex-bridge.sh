@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual installation from a trusted checkout. Does not start the service.
+# Manual installation from a trusted release directory. Does not start the service.
 set -euo pipefail
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -12,21 +12,57 @@ CODEX_VERSION=0.172.0
 
 fail() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || fail 'Run as root.'
-for utility in git python3 runuser sudo systemctl systemd-analyze systemd-tmpfiles; do
+for utility in python3 runuser sudo systemctl systemd-analyze systemd-tmpfiles; do
   command -v "$utility" >/dev/null || fail "Missing required program: $utility"
 done
 
-SCRIPT_DIR="$(dirname -- "$(realpath -- "$0")")"
-DPIA_REPO_DIR="$(printenv DPIA_REPO_DIR || true)"
-if [ -z "$DPIA_REPO_DIR" ]; then DPIA_REPO_DIR="$SCRIPT_DIR/.."; fi
-REPO_DIR="$(realpath -e -- "$DPIA_REPO_DIR")"
-REPO_ROOT="$(git -c "safe.directory=$REPO_DIR" -C "$REPO_DIR" rev-parse --show-toplevel 2>/dev/null)" ||
-  fail 'DPIA_REPO_DIR must point to a trusted Git checkout.'
-if [[ "$(realpath -e -- "$REPO_ROOT")" != "$REPO_DIR" || "$SCRIPT_DIR" != "$REPO_DIR/deployment" ||
-      ! -f "$SCRIPT_DIR/codex-bridge-service.py" || ! -f "$SCRIPT_DIR/dpia-codex-bridge.service" ||
-      ! -f "$SCRIPT_DIR/dpia-codex-tmpfiles.conf" ]]; then
-  fail 'The installer and deployment files must be in the same ms-dpia-agents checkout.'
-fi
+[[ ! -L "$0" ]] || fail 'The installer must not be a symlink.'
+SCRIPT_PATH="$(realpath -e -- "$0")"
+SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
+release_owner="${SUDO_UID:-0}"
+[[ "$release_owner" =~ ^[0-9]+$ ]] || fail 'Invalid invoking user.'
+
+check_release_path() {
+  local path="$1" owner mode
+  read -r owner mode < <(stat -c '%u %a' -- "$path")
+  [[ "$owner" == 0 || "$owner" == "$release_owner" ]] ||
+    fail "Unexpected owner for release path: $path"
+  if (( (8#$mode & 022) != 0 )); then
+    # A root-owned sticky directory such as /tmp protects its trusted children.
+    if [[ ! -d "$path" || "$owner" != 0 ]] || (( (8#$mode & 01000) == 0 )); then
+      fail "Release path is writable by group or others: $path"
+    fi
+  fi
+}
+
+directory="$SCRIPT_DIR"
+while :; do
+  check_release_path "$directory"
+  [[ "$directory" == / ]] && break
+  directory="$(dirname -- "$directory")"
+done
+
+for name in install-codex-bridge.sh codex-bridge-service.py dpia-codex-bridge.service dpia-codex-tmpfiles.conf; do
+  file="$SCRIPT_DIR/$name"
+  [[ -f "$file" && ! -L "$file" && -s "$file" ]] ||
+    fail "Missing or invalid release file: $file"
+  check_release_path "$file"
+done
+[[ "$SCRIPT_PATH" == "$SCRIPT_DIR/install-codex-bridge.sh" ]] ||
+  fail 'Run the installer from its release directory.'
+python3 - "$SCRIPT_DIR" <<'VALIDATE'
+from pathlib import Path
+import sys
+
+release = Path(sys.argv[1])
+bridge = release / 'codex-bridge-service.py'
+compile(bridge.read_bytes(), str(bridge), 'exec')
+tmpfiles = release / 'dpia-codex-tmpfiles.conf'
+rules = [line.split() for line in tmpfiles.read_text().splitlines()
+         if line.strip() and not line.lstrip().startswith('#')]
+if rules != [['d', '/run/dpia-codex', '0750', 'dpia-codex', 'dpia-codex', '-']]:
+    raise SystemExit('ERROR: Unexpected Codex Bridge tmpfiles rules.')
+VALIDATE
 
 id "$SERVICE_USER" >/dev/null 2>&1 || fail "Missing dedicated account: $SERVICE_USER"
 IFS=: read -r _ _ uid gid _ account_home _ < <(getent passwd "$SERVICE_USER")
@@ -35,8 +71,17 @@ if [[ "$uid" -eq 0 || "$gid" -eq 0 || "$account_home" != "$SERVICE_HOME" ||
       "$(id -G "$SERVICE_USER")" != "$gid" ]]; then
   fail 'The dedicated account must have its own group, dedicated HOME and no supplemental groups.'
 fi
-if sudo -n -l -U "$SERVICE_USER" >/dev/null 2>&1; then
+# Some sudo policies return success for a listing even when it reports denial.
+# Require an explicit denial and reject listings with grants or unknown output.
+sudo_status=0
+sudo_policy="$(LC_ALL=C sudo -n -l -U "$SERVICE_USER" 2>&1)" || sudo_status=$?
+if grep -Eq "^User $SERVICE_USER may run the following commands" <<< "$sudo_policy"; then
   fail 'The dedicated account has sudo privileges.'
+fi
+if [[ "$sudo_status" -gt 1 ]] || ! grep -Eq \
+  "^(User $SERVICE_USER (is not allowed to run sudo|may not run sudo)|Sorry, user $SERVICE_USER (is not allowed to run sudo|may not run sudo)) on " \
+  <<< "$sudo_policy"; then
+  fail 'Could not verify that the dedicated account has no sudo privileges.'
 fi
 
 [[ ! -L "$SERVICE_HOME" && ! -L "$INSTALL_ROOT" ]] || fail 'Unexpected symlink at an installation root.'
@@ -88,7 +133,6 @@ systemctl daemon-reload
 cat <<'NEXT'
 
 Installed. The unit defaults to DPIA_CODEX_ENABLED=false.
-Follow docs/CODEX_BRIDGE_SETUP.md to check the existing login, verify isolation
-and activate the integration. After changing the unit or a drop-in, use
+Check the existing login and verify isolation before enabling the integration. After changing the unit or a drop-in, use
 systemctl daemon-reload and explicitly restart dpia-codex-bridge.service.
 NEXT
