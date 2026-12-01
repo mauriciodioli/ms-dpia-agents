@@ -103,6 +103,15 @@ class Dispatcher:
         revision = self._transition(job,'REVIEWING',reason=reason)
         self.conn.execute(update(m.jobs).where(m.jobs.c.owner_id==job['owner_id'],
             m.jobs.c.id==job['id'],m.jobs.c.revision==revision).values(progress=100))
+        if job.get('schedule_id') and job['request_snapshot'].get('skill_id') == 'business-creation':
+            from .business_progress import schedule_monitors
+            from sqlalchemy.exc import SQLAlchemyError
+            try:
+                with self.conn.begin_nested():
+                    schedule_monitors(self, {**job, 'state': 'REVIEWING'})
+            except (EngineError, SQLAlchemyError, ValueError) as error:
+                logging.getLogger(__name__).warning('Business monitors unavailable job=%s reason=%s',
+                    job['id'], error.code if isinstance(error, EngineError) else type(error).__name__)
 
     def _transition(self, row, target, principal=None, reason=None):
         revision = transition_job(self.conn, owner_id=row['owner_id'], job_id=row['id'],

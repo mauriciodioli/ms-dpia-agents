@@ -138,6 +138,16 @@ class Planner:
                              'native product search for relevant marketplace offers, and native analysis for costs, margins and launch plans. '
                              'Never select dpia.commercial.search for business creation; it delegates reasoning to B2B. '
                              'Keep all reasoning in Agents and distinguish estimates from verified evidence.')
+        business_report = None
+        if getattr(self, 'native_business', False):
+            from .business_progress import OPERATIONS
+            if not any(tool['kind'] in ('web_search', 'product_search') for tool in tools):
+                raise EngineError('business_sources_unavailable', 409)
+            business_report = ('Prepará un informe en español. Escribí una línea por sección '
+                               'con el marcador exacto [op-NN], evidencia o estimaciones identificadas. '
+                               'Usá SIN EVIDENCIA cuando falten datos. Nunca afirmes que se aplicaron cambios. '
+                               'Secciones: ' + json.dumps(OPERATIONS, ensure_ascii=False))
+            instructions += ' End with native openai.analysis, after at least one authorized search tool.'
         max_output_tokens = min(max(1800, 225 * max_steps), config['config']['max_output_tokens'], limits['max_output_tokens'])
         if max_output_tokens < 250:
             raise EngineError('planner_insufficient_token_budget', 409)
@@ -153,16 +163,26 @@ class Planner:
         self.selected_skill = self.skill_catalog.get(parsed.get('skill_id'))
         if (getattr(self, 'native_business', False) or getattr(self.selected_skill, 'id', None) == 'business-creation') and any(step['tool'] == TOOL for step in parsed['steps']):
             raise EngineError('business_external_reasoning_not_allowed', 409)
+        steps = parsed['steps']
+        if business_report and (steps[-1]['tool'] != 'openai.analysis' or not any(
+                any(tool['id'] == step['tool'] and tool['kind'] in ('web_search', 'product_search') for tool in tools)
+                for step in steps[:-1])):
+            raise EngineError('business_report_plan_incomplete', 409)
         # Validate against real schemas and reject hallucinated parameters.
         validated = []
         self.omitted_steps = []
-        for step in parsed['steps']:
+        for index, step in enumerate(steps):
             try:
                 parameters = json.loads(step['parameters_json'])
             except (TypeError, ValueError):
                 raise EngineError('planner_invalid_response', 502) from None
             if not isinstance(parameters, dict):
                 raise EngineError('planner_invalid_response', 502)
+            if business_report and index == len(steps) - 1:
+                previous = parameters.get('instructions', '')
+                if not isinstance(previous, str):
+                    raise EngineError('planner_invalid_response', 502)
+                parameters['instructions'] = previous[:4000] + '\n' + business_report
             normalized = {'tool':step['tool'], 'parameters':parameters}
             from .adaptive_steps import real_reference, references
             if any(not real_reference(url) for url in references(parameters)):
