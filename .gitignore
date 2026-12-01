@@ -77,10 +77,3 @@ Thumbs.db
 !.github/workflows/
 .github/workflows/*
 !.github/workflows/aws.yml
-
-
-!/docs/
-/docs/*
-!/docs/configured-tasks.md
-
-!/docs/mcp.md

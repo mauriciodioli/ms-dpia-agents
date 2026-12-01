@@ -29,6 +29,15 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Validate Python syntax before deployment
+        run: python3 -m compileall -q src deployment
+
+      - name: Validate Codex Bridge installer syntax
+        run: bash -n deployment/install-codex-bridge.sh
+
+      - name: Validate workspace JavaScript
+        run: node --check src/static/agents-workspace.js
+
       - name: Resolve lowercase Docker Hub namespace
         env:
           REPOSITORY_OWNER: ${{ github.repository_owner }}
@@ -89,6 +98,12 @@ jobs:
               fi
             done
 
+            # Integrations probes the Bridge; the web request path can also plan.
+            if test -S /run/dpia-codex/bridge.sock; then
+              set -- "$@" --group-add "$(stat -c %g /run/dpia-codex)" \
+                --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
+            fi
+
             docker pull "$IMAGE"
 
             wait_for_port() {
@@ -140,6 +155,14 @@ jobs:
             fi
 
             echo 'ERROR: New version failed startup checks.'
+            echo '--- Container state (no environment values) ---'
+            docker inspect --format 'State={{.State.Status}} ExitCode={{.State.ExitCode}} RestartCount={{.RestartCount}}' "$CONTAINER" || true
+            echo '--- Last 100 startup log lines ---'
+            docker logs --tail 100 "$CONTAINER" 2>&1 | sed -E 's#(mysql[^[:space:]]*://)[^@[:space:]]+@#\\1***@#g' || true
+            echo '--- Safe Python compile check ---'
+            docker exec "$CONTAINER" python -m compileall -q /src/agent_engine /src/app.py 2>&1 || true
+            echo '--- Startup port status ---'
+            docker exec "$CONTAINER" python -c 'import socket; s=socket.socket(); print("port 8302:", s.connect_ex(("127.0.0.1",8302))); s.close()' 2>&1 || true
             if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
               docker rm -f "$CONTAINER"
             fi
@@ -188,6 +211,15 @@ jobs:
                 test "$(docker inspect --format '{{ index .Config.Labels "com.dpia.service" }}' "$name")" = 'ms-dpia-agents'
                 docker rm -f "$name"
               fi
+              # The dispatcher can plan/reason; the provider worker runs analysis.
+              case "$name" in
+                ms202612agents-dispatcher|ms202612agents-worker-scraper)
+                  if test -S /run/dpia-codex/bridge.sock; then
+                    set -- "$@" --group-add "$(stat -c %g /run/dpia-codex)" \
+                      --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
+                  fi
+                  ;;
+              esac
               docker run -d --name "$name" \
                 --label com.dpia.service=ms-dpia-agents \
                 --network red_app --restart unless-stopped \

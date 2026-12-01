@@ -7,6 +7,7 @@
   const titles = {
     '/': 'Inicio',
     '/agents': 'Mis agentes',
+    '/skills': 'Skills',
     '/schedules': 'Programaciones',
     '/executions': 'Ejecuciones',
     '/integrations': 'Integraciones',
@@ -70,6 +71,8 @@
     no_sources_available: 'Ninguna fuente está disponible',
     planner_no_available_tools: 'No hay conexiones disponibles para preparar la tarea.',
     planner_openai_not_configured: 'El servicio de planificación no está disponible. Reintentá más tarde.',
+    planner_codex_not_configured: 'El servicio de planificación con Codex no está disponible. Reintentá más tarde.',
+    codex_restricted_to_admin_tests: 'Codex está activo como motor global, pero su ejecución está restringida a pruebas administrativas interactivas. Esta solicitud no califica; deshabilitá Codex o enviala como administrador.',
     connections_skipped: 'Se omitieron conexiones no disponibles; continúa con las restantes',
     tool_call_budget_exceeded:'El plan anterior excedió el límite de ejecución. El manager prepara automáticamente los nuevos intentos.',
     agent_budget_exceeded:'Los límites de esta tarea superan los límites del agente.',
@@ -168,7 +171,7 @@
     row.append(copy);
     const actions=node('div',undefined,'actions');
     if (action) actions.append(action);
-    const livePages=['/','/agents','/schedules','/executions','/integrations','/administration','/admin/agents','/billing'];
+    const livePages=['/','/agents','/skills','/schedules','/executions','/integrations','/administration','/admin/agents','/billing'];
     let refresh;
     if(livePages.includes(location.pathname)){
       refresh=btn('↻ Actualizar',async()=>{
@@ -1057,6 +1060,95 @@
     return cell;
   }
 
+  async function skillsPage() {
+    const data = await api('/skills');
+    const panel = node('section', undefined, 'panel');
+    const editorHost = node('section', undefined, 'panel');
+    editorHost.hidden = true;
+    heading('Skills', 'Creá instrucciones reutilizables para tus agentes.', btn('+ Crear Skill', () => edit(), 'primary'));
+    root.append(panel, editorHost);
+    panel.append(node('h2', 'Mis Skills'));
+    if (!data.items.length) panel.append(node('p', 'Todavía no tenés Skills propias.', 'help'));
+    table(panel, ['Nombre', 'Identificador', 'Versión', 'Estado', 'Acciones'], data.items.map(s => {
+      const actions = node('div', undefined, 'actions');
+      actions.append(btn('Editar', async () => {
+        try { edit((await api('/skills/' + encodeURIComponent(s.slug))).skill); }
+        catch(e) { notify(e.message); }
+      }));
+      if (s.enabled) actions.append(btn('Probar', () => trial(s)));
+      return [s.name, s.slug, s.current_version, s.enabled ? 'Habilitada' : 'Deshabilitada', actions];
+    }));
+    panel.append(node('h2', 'Skills del sistema'));
+    table(panel, ['Identificador', 'Versión', 'Acciones'], (data.builtin || []).map(s =>
+      [s.slug, s.current_version, btn('Probar', () => trial(s))]));
+    function edit(saved) {
+      editorHost.hidden = false;
+      editorHost.replaceChildren(node('h2', saved ? 'Editar Skill' : 'Nueva Skill'));
+      const form = node('form'), grid = node('div', undefined, 'form-grid');
+      const slug = field(grid, 'Identificador', 'skill-slug', 'text', saved?.slug || '',
+        {required:true, maxLength:80, pattern:'[a-z][a-z0-9-]{1,79}', readOnly:!!saved});
+      const name = field(grid, 'Nombre', 'skill-name', 'text', saved?.name || '', {required:true,maxLength:120});
+      const description = field(grid, 'Descripción', 'skill-description', 'textarea', saved?.description || '', {maxLength:4000});
+      const instructions = field(grid, 'Instrucciones', 'skill-instructions', 'textarea', saved?.instructions || '', {required:true,maxLength:8000,rows:8});
+      const enabled = field(grid, 'Estado', 'skill-enabled', 'select', saved && !saved.enabled ? 'Deshabilitada' : 'Habilitada', {values:['Habilitada','Deshabilitada']});
+      const submit = node('button', 'Guardar', 'primary'); submit.type = 'submit';
+      const status = node('p', '', 'help'); status.setAttribute('role','status');
+      form.append(grid, node('p','Guardar una edición crea una nueva versión. No ejecuta herramientas.','help'), submit,
+        btn('Cancelar', () => {editorHost.hidden=true;editorHost.replaceChildren();}), status);
+      editorHost.append(form);
+      form.onsubmit = async e => {
+        e.preventDefault(); if(submit.disabled)return; submit.disabled=true;
+        try {
+          const body = {name:name.value,description:description.value,instructions:instructions.value,enabled:enabled.value==='Habilitada'};
+          if(saved) body.expected_version=saved.current_version; else body.slug=slug.value;
+          await api('/skills'+(saved?'/'+encodeURIComponent(saved.slug):''), {method:saved?'PATCH':'POST',body:JSON.stringify(body)});
+          notify('Skill guardada.'); await render();
+        } catch(err) {status.textContent=err.message;} finally {submit.disabled=false;}
+      };
+      editorHost.scrollIntoView({block:'nearest'});
+    }
+    async function trial(skill) {
+      editorHost.hidden=false;
+      editorHost.replaceChildren(node('h2','Probar '+skill.slug));
+      const form=node('form'), status=node('p','Cargando agentes…','help');
+      status.setAttribute('role','status');
+      const select=field(form,'Agente habilitado','skill-agent','select','');
+      const placeholder=node('option','Elegí un agente');placeholder.value='';select.append(placeholder);select.required=true;
+      const objective=field(form,'Objetivo de la prueba','skill-objective','textarea','',{required:true,maxLength:4000,rows:4});
+      const consent=node('input');consent.type='checkbox';consent.required=true;
+      const label=node('label');label.append(consent,document.createTextNode(' Confirmo una ejecución real que puede consumir puntos y servicios externos.'));
+      const submit=node('button','Ejecutar Skill','primary');submit.type='submit';submit.disabled=true;
+      form.append(label,submit,btn('Cancelar',()=>{editorHost.hidden=true;editorHost.replaceChildren();}),status);
+      editorHost.append(form);
+      try {
+        let cursor=null;
+        do {
+          const result=await api('/agents?limit=100'+(cursor?'&after='+encodeURIComponent(cursor):''));
+          for(const a of result.items.filter(a=>a.configuration_state==='ENABLED')){
+            const option=node('option',a.name);option.value=a.id;select.append(option);
+          }
+          cursor=result.next_cursor;
+        } while(cursor);
+        status.textContent=select.options.length>1?'':'No hay agentes habilitados.';
+        submit.disabled=select.options.length<=1;
+      } catch(e){status.textContent=e.message;}
+      let key=null, fingerprint=null;
+      form.onsubmit=async e=>{
+        e.preventDefault();if(submit.disabled)return;submit.disabled=true;
+        try {
+          const a=(await api('/agents/'+encodeURIComponent(select.value))).agent;
+          if(a.configuration_state!=='ENABLED')throw new Error('El agente ya no está habilitado.');
+          const body={skill:true,skill_id:skill.slug,objective:objective.value,limits:{...a.limits}};
+          const serialized=JSON.stringify([a.id,body]);
+          if(fingerprint!==serialized){key='skill-test-'+crypto.randomUUID();fingerprint=serialized;}
+          const result=await api('/agents/'+encodeURIComponent(a.id)+'/requests',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify(body)});
+          editorHost.replaceChildren(node('h2','Ejecución creada'),node('p',result.job.id),link('Ver ejecuciones','/executions'));
+        }catch(err){status.textContent=err.message;submit.disabled=false;}
+      };
+      editorHost.scrollIntoView({block:'nearest'});
+    }
+  }
+
   async function executionsPage() {
     const refresh=heading('Ejecuciones', 'Historial real de los trabajos de tu cuenta.');
     refresh.reload=()=>load();
@@ -1541,17 +1633,21 @@
     const operation = (id, action, body, method = 'POST', extraHeaders = {}) => api('/integrations/' + id + action, {
       method, body: JSON.stringify(body), headers: {'X-DPIA-Action': 'manage-integrations', ...extraHeaders}
     });
+    // Reasoning engine cards (openai/codex) are mutually exclusive: enabling one
+    // automatically disables the other on the backend. Keep both cards in sync.
+    const engineRefreshers = {};
     for (const initial of data.items) {
       let state = initial, busy = false;
       const card = node('article', undefined, 'agent-card integration-card');
       card.dataset.provider = initial.id;
       cards.append(card);
-      const title = initial.id === 'openai' ? 'OpenAI' : 'DPIA Scraper';
+      const title = initial.id === 'openai' ? 'OpenAI' : initial.id === 'codex' ? 'OpenAI Codex' : 'DPIA Scraper';
       async function refresh() {
         const latest = (await api('/integrations/' + initial.id + '/health')).integration;
         if (latest.revision >= state.revision) state = latest;
         draw();
       }
+      if (initial.id === 'openai' || initial.id === 'codex') engineRefreshers[initial.id] = refresh;
       async function act(action) {
         if (busy) return;
         busy = true; draw();
@@ -1561,6 +1657,12 @@
           if (result.error) notify(integrationErrors[result.error] || 'La verificación falló.');
           else notify(action === 'disable' ? 'Integración desactivada. Las llamadas ya iniciadas podrán finalizar.' :
             action === 'enable' ? 'Integración activada.' : 'Verificación completada sin ejecutar tareas.');
+          // Enabling a reasoning engine (OpenAI or Codex) automatically disables
+          // the other one server-side; reflect that on the counterpart card too.
+          if (!result.error && action === 'enable' && (state.id === 'openai' || state.id === 'codex')) {
+            const counterpart = state.id === 'openai' ? 'codex' : 'openai';
+            if (engineRefreshers[counterpart]) engineRefreshers[counterpart]().catch(() => {});
+          }
         } catch (e) {
           if (e.data?.integration) state = e.data.integration;
           notify(e.message);
@@ -1572,14 +1674,17 @@
         card.replaceChildren(); card.setAttribute('aria-busy', String(busy));
         const top = node('div', undefined, 'card-top');
         top.append(icon('integration', 'agent-icon'), badge(state.enabled ? 'ENABLED' : 'Desactivado'));
-        const diagnostic = !state.credential_present ? 'Sin configurar' : !state.checked_at ? 'Configurado' :
+        const diagnostic = initial.id === 'codex'
+          ? (!state.bridge_enabled ? 'Bridge no disponible' : !state.checked_at ? 'Bridge configurado' : state.authenticated === false ? 'Autenticación inválida' : state.healthy ? 'Conectado' : 'Error de conexión')
+          : !state.credential_present ? 'Sin configurar' : !state.checked_at ? 'Configurado' :
           state.authenticated === false ? 'Credenciales inválidas' : state.last_error === 'insufficient_permissions' ?
           'Permisos insuficientes' : state.healthy && state.authenticated && state.permissions_ok ? 'Conectado' : 'Error de conexión';
         const label = node('label', undefined, 'integration-toggle'), toggle = node('input');
         toggle.type = 'checkbox'; toggle.setAttribute('role', 'switch'); toggle.checked = state.enabled;
         toggle.disabled = busy; toggle.setAttribute('aria-label', 'Activar / Desactivar API ' + title);
         toggle.onchange = () => act(state.enabled ? 'disable' : 'enable');
-        label.append(toggle, node('span', 'Activar / Desactivar API'));
+        const isEngineCard = initial.id === 'openai' || initial.id === 'codex';
+        label.append(toggle, node('span', isEngineCard ? 'Usar como motor de razonamiento' : 'Activar / Desactivar API'));
         const buttons = node('div', undefined, 'actions');
         const test = btn(busy ? 'Verificando…' : 'Probar conexión', () => act('test'));
         const configure = btn('Configurar', () => configureModal());
@@ -1591,10 +1696,12 @@
           node('p', 'Adaptador: ' + (state.adapter_implemented ? 'Implementado' : 'Pendiente')),
           node('p', 'Última conexión exitosa: ' + (state.last_success_at ? date(state.last_success_at) : 'Sin registro')),
           node('p', 'Última prueba: ' + (state.checked_at ? date(state.checked_at) : 'Sin registro')));
+        if (isEngineCard) card.append(node('p', 'Seleccionar este motor desactiva automáticamente el otro proveedor de razonamiento (OpenAI/Codex son mutuamente excluyentes).', 'integration-diagnostic'));
         if (state.latency_ms !== null) card.append(node('p', 'Latencia: ' + state.latency_ms + ' ms'));
         if (state.last_error) card.append(banner(integrationErrors[state.last_error] || 'Error de conexión.'));
         card.append(buttons, node('small', initial.id === 'openai' ?
           'El diagnóstico consulta el modelo; no genera contenido ni garantiza cuota o permisos de inferencia.' :
+          initial.id === 'codex' ? 'El diagnóstico verifica disponibilidad del Bridge, autenticación del CLI y estado de aislamiento. Solo para pruebas internas administrativas.' :
           'El diagnóstico verifica API y permisos; no ejecuta scraping ni comprueba Apify.'));
         if (state.id === 'dpia-scraper') {
           const caps = node('details'); caps.append(node('summary', 'Ver capacidades'));
@@ -1627,18 +1734,28 @@
         form.autocomplete = 'off'; dialog.append(form);
         let url, model, maxTokens, saving = false;
         if (state.id === 'dpia-scraper') url = inputField(form, 'URL de la API', 'url', state.config.base_url, {required: true});
-        const credential = inputField(form, state.id === 'openai' ? 'API Key' : 'Token Bearer', 'password', '', {
+        // Codex doesn't require credentials; authentication is handled by Codex CLI on the host
+        const credential = state.id === 'codex' ? null : inputField(form, state.id === 'openai' ? 'API Key' : 'Token Bearer', 'password', '', {
           required: !state.credential_present, maxLength: 4096, autocomplete: 'new-password',
           placeholder: state.credential_present ? 'Dejar vacío para conservar la credencial' : ''});
-        const reveal = btn('Mostrar / Ocultar', () => credential.type = credential.type === 'password' ? 'text' : 'password', 'quiet');
-        form.append(reveal);
-        dialog.addEventListener('close', () => credential.value = '');
+        if (credential) {
+          const reveal = btn('Mostrar / Ocultar', () => credential.type = credential.type === 'password' ? 'text' : 'password', 'quiet');
+          form.append(reveal);
+          dialog.addEventListener('close', () => credential.value = '');
+        }
         if (state.id === 'openai') {
           const label = node('label', 'Modelo configurado'); model = node('select'); model.required = true;
           model.append(new Option('Seleccioná un modelo', ''));
           for (const id of state.available_models) model.append(new Option(id, id));
           model.value = state.config.model; label.append(model); form.append(label);
           maxTokens = inputField(form, 'Límite de tokens de salida por ejecución', 'number', state.config.max_output_tokens, {min: 16, max: 16000, required: true});
+        } else if (state.id === 'codex') {
+          model = inputField(form, 'Modelo Codex', 'text', state.config.model, {required: true, maxLength: 120,
+            pattern: '[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}', placeholder: 'gpt-6.2-sol'});
+          maxTokens = inputField(form, 'Límite de tokens de salida por ejecución', 'number', state.config.max_output_tokens, {min: 16, max: 16000, required: true});
+          form.append(node('p', 'Configuración del Bridge:'),
+            node('p', 'Socket: ' + (state.config.socket || '/run/dpia-codex/bridge.sock')),
+            node('small', 'La autenticación se realiza mediante Codex CLI en el host AWS. No se requieren credenciales en DPIA Agents.'));
         } else form.append(node('p', 'Permisos confirmados: ' + (state.permissions.join(', ') || 'Sin verificar')),
           node('small', 'Se requieren scraper:read y scraper:write. La credencial debe proceder de DPIA Scraper.'));
         const timeout = inputField(form, 'Timeout (segundos)', 'number', state.config.timeout_seconds,
@@ -1649,15 +1766,17 @@
         form.onsubmit = async event => {
           event.preventDefault(); if (saving) return; saving = true; save.disabled = cancel.disabled = true;
           const config = state.id === 'openai' ? {model: model.value, timeout_seconds: Number(timeout.value), max_output_tokens: Number(maxTokens.value)} :
+            state.id === 'codex' ? {model: model.value, timeout_seconds: Number(timeout.value), max_output_tokens: Number(maxTokens.value)} :
             {base_url: url.value, timeout_seconds: Number(timeout.value)};
           const body = {expected_revision: state.revision, config};
-          if (credential.value) body.credential = credential.value;
-          credential.value = ''; message.textContent = 'Guardando…';
+          if (credential && credential.value) body.credential = credential.value;
+          if (credential) credential.value = '';
+          message.textContent = 'Guardando…';
           try {
             state = (await operation(state.id, '', body, 'PUT')).integration;
             dialog.close(); draw(); notify('Configuración guardada. Activá la API cuando esté lista.');
           } catch (e) { message.textContent = e.message; }
-          finally { delete body.credential; saving = false; save.disabled = cancel.disabled = false; }
+          finally { if (body.credential) delete body.credential; saving = false; save.disabled = cancel.disabled = false; }
         };
         const assignments = node('section'); assignments.append(node('h3', 'Acceso de mis agentes'));
         dialog.append(assignments);
@@ -1981,6 +2100,7 @@
       else if (path === '/agents/new') await editor();
       else if (/^\/(administration\/)?agents\/[a-f0-9-]+\/tasks\/\d+\/edit$/.test(path)){const parts=path.split('/');const adminTask=parts[1]==='administration';await editor(parts[adminTask?3:2],parts[adminTask?5:4],adminTask);}
       else if (/^\/agents\/[a-f0-9-]+\/edit$/.test(path)) await editor(path.split('/')[2]);
+      else if (path === '/skills') await skillsPage();
       else if (path === '/schedules') await schedulesPage();
       else if (path === '/executions') await executionsPage();
       else if (path === '/integrations') await integrationsPage();

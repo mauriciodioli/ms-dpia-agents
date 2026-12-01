@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlsplit, quote
 import requests
 from .errors import EngineError
+from .codex_transport import probe_codex_bridge
 
 SCRAPER_BASE = 'https://api.dpia.site/api/scraper/v1'
 OPENAI_BASE = 'https://api.openai.com/v1'
@@ -143,6 +144,9 @@ def probe(provider, config, secret, http):
                 # Country identifiers only; never echo arbitrary external metadata.
                 countries = [c for c in ('argentina', 'italia', 'espana', 'polonia', 'mexico', 'uruguay') if c in domains]
                 result['marketplaces'][name] = countries
+        elif provider == 'codex':
+            result.update(probe_codex_bridge(config))
+            return result
         else:
             model = http.request('GET', OPENAI_BASE + '/models/' + quote(config['model'], safe=''), secret, timeout=timeout)
             if model.get('object') != 'model' or model.get('id') != config['model']:

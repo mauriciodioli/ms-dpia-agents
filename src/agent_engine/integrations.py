@@ -4,6 +4,7 @@ Revision CAS prevents a slow probe from overriding a later disable/configure.
 No SQL transaction/row lock is held during provider network diagnostics.
 """
 import re
+from collections import ChainMap
 from datetime import timedelta
 from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
@@ -11,6 +12,7 @@ from sqlalchemy import select, insert, update
 from sqlalchemy.exc import IntegrityError
 from . import models as m
 from .auth import now_utc
+from .codex_transport import codex_bridge_enabled
 from .contracts import iso
 from .errors import EngineError
 from .integration_models import integrations, audit
@@ -19,8 +21,12 @@ from .provider_transport import ProviderHTTP, probe, validate_scraper_url, SCRAP
 PROVIDERS = {
     'dpia-scraper': {'provider': 'dpia.scraper', 'tool': 'dpia.amazon.search', 'capability': 'search'},
     'openai': {'provider': 'openai.responses', 'tool': 'openai.analysis', 'capability': 'analysis'},
+    'codex': {'provider': 'openai.codex', 'tool': 'openai.analysis', 'capability': 'analysis'},
 }
 BY_PROVIDER = {v['provider']: k for k, v in PROVIDERS.items()}
+# OpenAI Responses and Codex are mutually exclusive global reasoning engines:
+# enabling one automatically disables the other (see IntegrationService.diagnose).
+ENGINE_PROVIDERS = ('openai', 'codex')
 
 
 def provider_spec(provider):
@@ -37,6 +43,31 @@ def require_enabled(conn, provider_id):
     row = conn.execute(select(integrations.c.enabled).where(integrations.c.id == key).with_for_update()).first()
     if row is None or not row.enabled:
         raise EngineError('integration_disabled', 409)
+
+
+def require_any_engine_enabled(conn):
+    """Shared 'analysis' capability: satisfied by either reasoning engine.
+
+    Mirrors require_enabled's fail-closed behavior (blocked unless at least one
+    engine is admin-enabled), while tolerating the mutual exclusion between
+    'openai' and 'codex' so the Analysis tool keeps working when Codex is the
+    selected engine instead of OpenAI Responses.
+    """
+    rows = conn.execute(select(integrations.c.enabled).where(
+        integrations.c.id.in_(ENGINE_PROVIDERS)).with_for_update()).all()
+    if not any(row.enabled for row in rows):
+        raise EngineError('integration_disabled', 409)
+
+
+def active_reasoning_provider(conn):
+    """Return the globally selected reasoning engine's provider id.
+
+    Codex becomes the active engine only when an administrator explicitly
+    enabled it from /integrations (mutually exclusive with OpenAI Responses).
+    Otherwise OpenAI Responses remains the default, matching prior behavior.
+    """
+    row = conn.execute(select(integrations.c.enabled).where(integrations.c.id == 'codex')).first()
+    return 'openai.codex' if row is not None and row.enabled else 'openai.responses'
 
 
 class IntegrationService:
@@ -64,6 +95,10 @@ class IntegrationService:
         if provider == 'dpia-scraper':
             return {'base_url': self.config.get('DPIA_SCRAPER_BASE_URL', SCRAPER_BASE),
                     'timeout_seconds': self.config.get('DPIA_SCRAPER_TIMEOUT_SECONDS', 120)}
+        if provider == 'codex':
+            return {'model': self.config.get('DPIA_CODEX_MODEL', 'gpt-6.2-sol'),
+                    'timeout_seconds': self.config.get('DPIA_CODEX_TIMEOUT_SECONDS', 120),
+                    'max_output_tokens': 2000}
         return {'model': self.config.get('OPENAI_MODEL', ''), 'timeout_seconds': 60, 'max_output_tokens': 2000}
 
     def row(self, conn, provider, *, lock=False):
@@ -80,6 +115,15 @@ class IntegrationService:
             config = {**config, 'base_url': validate_scraper_url(config['base_url'],
                 self.config.get('DPIA_SCRAPER_ALLOWED_HOSTS', ('api.dpia.site',)))}
             low, high = 90, 180
+        elif provider == 'codex':
+            if set(config) != {'model', 'timeout_seconds', 'max_output_tokens'}:
+                raise EngineError('invalid_contract')
+            model = config['model']
+            if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}', model):
+                raise EngineError('invalid_model')
+            if type(config['max_output_tokens']) is not int or not 16 <= config['max_output_tokens'] <= 16000:
+                raise EngineError('invalid_contract')
+            low, high = 5, 180
         else:
             if set(config) != {'model', 'timeout_seconds', 'max_output_tokens'}:
                 raise EngineError('invalid_contract')
@@ -106,13 +150,19 @@ class IntegrationService:
             m.workers.c.reported_state.in_(['AVAILABLE', 'BUSY']))).mappings())
         configured = False
         error = None
-        if row['credential_ciphertext']:
-            try:
-                self.valid_config(provider, row['config'])
+        try:
+            self.valid_config(provider, row['config'])
+            if provider == 'codex':
+                # A host login needs no API key, but Agents must opt in.
+                configured = codex_bridge_enabled(self.config)
+                if not configured:
+                    error = 'codex_disabled'
+            elif row['credential_ciphertext']:
                 self.cipher()  # Validate key availability; status reads never decrypt the token.
                 configured = True
-            except EngineError as exc:
-                error = exc.code
+            # else: for openai/dpia-scraper, credential required but not present
+        except EngineError as exc:
+            error = exc.code
         return dict(configured=configured, adapter_implemented=implemented, worker_available=available,
                     configuration_error=error)
 
@@ -126,7 +176,11 @@ class IntegrationService:
             last_error=diag.get('error') or ready['configuration_error'],
             checked_at=iso(row['checked_at']), last_success_at=iso(row['last_success_at']),
             latency_ms=diag.get('latency_ms'), marketplaces=diag.get('marketplaces', {}))
-        if provider == 'openai':
+        if provider == 'codex':
+            result['diagnostic_scope'] = 'codex_bridge_only'
+            result['bridge_enabled'] = diag.get('bridge_available', False)
+            result['internal_only'] = True
+        elif provider == 'openai':
             result['available_models'] = list(self.config.get('AGENTS_OPENAI_MODELS', ()))
             result['diagnostic_scope'] = 'model_metadata_only'
         else:
@@ -143,24 +197,28 @@ class IntegrationService:
             raise EngineError('invalid_revision')
         return body['expected_revision']
 
+    def _apply(self, conn, provider, expected, changes, actor, action, reason=None):
+        """Row mutation + audit only; caller holds the open transaction/conn."""
+        row = self.row(conn, provider, lock=True)
+        if row['revision'] != expected:
+            raise EngineError('revision_conflict', 409)
+        values = {**changes, 'revision': expected + 1, 'updated_at': self.clock()}
+        if expected == 0:
+            initial = {k: row[k] for k in ('id', 'config', 'credential_ciphertext', 'enabled',
+                       'diagnostic', 'checked_at', 'last_success_at')}
+            conn.execute(insert(integrations).values(**(initial | values)))
+        else:
+            count = conn.execute(update(integrations).where(integrations.c.id == provider,
+                integrations.c.revision == expected).values(**values)).rowcount
+            if count != 1:
+                raise EngineError('revision_conflict', 409)
+        conn.execute(insert(audit).values(id=str(uuid4()), integration_id=provider, actor_id=actor,
+            action=action, revision=expected + 1, reason_code=reason, created_at=self.clock()))
+
     def mutate(self, provider, expected, changes, actor, action, reason=None):
         try:
             with self.engine.begin() as conn:
-                row = self.row(conn, provider, lock=True)
-                if row['revision'] != expected:
-                    raise EngineError('revision_conflict', 409)
-                values = {**changes, 'revision': expected + 1, 'updated_at': self.clock()}
-                if expected == 0:
-                    initial = {k: row[k] for k in ('id', 'config', 'credential_ciphertext', 'enabled',
-                               'diagnostic', 'checked_at', 'last_success_at')}
-                    conn.execute(insert(integrations).values(**(initial | values)))
-                else:
-                    count = conn.execute(update(integrations).where(integrations.c.id == provider,
-                        integrations.c.revision == expected).values(**values)).rowcount
-                    if count != 1:
-                        raise EngineError('revision_conflict', 409)
-                conn.execute(insert(audit).values(id=str(uuid4()), integration_id=provider, actor_id=actor,
-                    action=action, revision=expected + 1, reason_code=reason, created_at=self.clock()))
+                self._apply(conn, provider, expected, changes, actor, action, reason)
                 return self.public(conn, provider, self.row(conn, provider))
         except IntegrityError:
             raise EngineError('revision_conflict', 409) from None
@@ -180,9 +238,10 @@ class IntegrationService:
             if secret.startswith('dpa_'):
                 raise EngineError('wrong_credential_system')
             changes['credential_ciphertext'] = self.cipher().encrypt(secret.encode('utf-8')).decode('ascii')
-        elif not row['credential_ciphertext']:
+        elif provider != 'codex' and not row['credential_ciphertext']:
+            # Codex authenticated via CLI, no credential required. Others must have a credential.
             raise EngineError('credential_required')
-        else:
+        elif row['credential_ciphertext'] and provider != 'codex':
             self.decrypt(row)  # Do not silently retain an undecryptable secret.
         return self.mutate(provider, expected, changes, actor, 'CONFIGURED')
 
@@ -200,7 +259,11 @@ class IntegrationService:
                         error=ready['configuration_error'] or 'integration_not_configured', latency_ms=None)
         else:
             try:
-                diag = probe(provider, row['config'], self.decrypt(row), self.http)
+                if provider == 'codex':
+                    # Codex Bridge probe: no credential needed (authenticated via CLI)
+                    diag = probe(provider, ChainMap(row['config'], self.config), None, self.http)
+                else:
+                    diag = probe(provider, row['config'], self.decrypt(row), self.http)
             except EngineError as error:
                 diag = dict(authenticated=None, healthy=False, permissions=[], permissions_ok=False,
                             error=error.code, latency_ms=None)
@@ -216,9 +279,34 @@ class IntegrationService:
             error = error or ('adapter_not_implemented' if not ready['adapter_implemented'] else
                               'worker_unavailable' if not ready['worker_available'] else None)
             changes['enabled'] = bool(successful and error is None)
-        result = self.mutate(provider, expected, changes, actor,
-            'ENABLE_REJECTED' if enable and error else 'ENABLED' if enable else 'TESTED', error)
+        action = 'ENABLE_REJECTED' if enable and error else 'ENABLED' if enable else 'TESTED'
+        if enable and changes.get('enabled') and provider in ENGINE_PROVIDERS:
+            result = self._switch_engine(provider, expected, changes, actor, action, error)
+        else:
+            result = self.mutate(provider, expected, changes, actor, action, error)
         return result, error
+
+    def _switch_engine(self, provider, expected, changes, actor, action, reason=None):
+        """Atomically enable `provider` as the active reasoning engine while
+        disabling its counterpart (OpenAI Responses <-> Codex) in the SAME
+        transaction. Either both row changes commit together or neither does:
+        a crash, exception or revision conflict mid-way leaves the prior,
+        consistent state intact -- never both engines enabled, and never left
+        with no engine enabled at all because of a partial failure. Locks are
+        always acquired in a fixed order (codex, then openai) so concurrent
+        toggles can never deadlock each other.
+        """
+        counterpart = 'codex' if provider == 'openai' else 'openai'
+        try:
+            with self.engine.begin() as conn:
+                rows = {key: self.row(conn, key, lock=True) for key in sorted(ENGINE_PROVIDERS)}
+                if rows[counterpart]['enabled']:
+                    self._apply(conn, counterpart, rows[counterpart]['revision'],
+                        {'enabled': False}, actor, 'DISABLED_BY_ENGINE_SWITCH')
+                self._apply(conn, provider, expected, changes, actor, action, reason)
+                return self.public(conn, provider, self.row(conn, provider))
+        except IntegrityError:
+            raise EngineError('revision_conflict', 409) from None
 
     def disable(self, provider, body, actor):
         expected = self.revision(body)

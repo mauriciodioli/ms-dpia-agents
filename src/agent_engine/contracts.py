@@ -52,9 +52,14 @@ CLIENT_CREATE = {
 REQUEST_CREATE = {
     '$id': 'urn:dpia:agents:v1:request-create', 'type': 'object', 'additionalProperties': False,
     'required': ['limits'], 'anyOf': [{'required':['pipeline','instructions']}, {'required':['objective']}],
+    'allOf': [{'if': {'required': ['skill'], 'properties': {'skill': {'const': True}}},
+               'then': {'required': ['skill_id', 'objective']},
+               'else': {'not': {'required': ['skill_id']}}}],
     'properties': {
         'instructions': {'type': 'string', 'maxLength': 8000},
         'objective': {'type':'string','minLength':1,'maxLength':4000},
+        'skill': {'type': 'boolean'},
+        'skill_id': {'type': 'string', 'pattern': r'^[a-z][a-z0-9-]{1,79}$'},
         'pipeline': {'type': 'array', 'minItems': 1, 'maxItems': 8, 'items': {
             'type': 'object', 'additionalProperties': False, 'required': ['tool', 'parameters'],
             'properties': {'tool': TOOL_ID, 'parameters': {'type': 'object'}},

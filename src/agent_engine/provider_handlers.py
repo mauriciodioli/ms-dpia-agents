@@ -11,7 +11,7 @@ from sqlalchemy import select, insert, func
 from . import models as m
 from .contracts import RESULT, validate, iso
 from .errors import EngineError
-from .integrations import IntegrationService, require_enabled
+from .integrations import IntegrationService
 from .provider_transport import OPENAI_BASE, token_count, serialize_body
 from .worker import Handler, HandlerRegistry
 
@@ -22,7 +22,11 @@ COUNTRIES = {'Argentina': 'argentina', 'Italia': 'italia', 'España': 'espana',
 def clean_text(value, secret, limit=2000):
     if not isinstance(value, (str, int, float)) or isinstance(value, bool):
         return None
-    text = str(value).replace(secret, '[REDACTADO]')
+    text = str(value)
+    if secret:
+        # Codex has no API key/secret to redact; str.replace('', X) would
+        # otherwise corrupt the text by inserting X between every character.
+        text = text.replace(secret, '[REDACTADO]')
     text = re.sub(r'(?i)(?:bearer\s+\S+|(?:sk-|dpia_|dpa_)[A-Za-z0-9_.-]{8,})', '[REDACTADO]', text)
     text = re.sub(r'(?i)([?&](?:token|api_key|access_token|password|secret)=)[^&\s]+', r'\1[REDACTADO]', text)
     return text[:limit]
@@ -96,6 +100,21 @@ def normalize_scraper(data, secret, country, at, max_products):
     return reference, output
 
 
+def effective_analysis_provider(default_provider, job):
+    """Resolve which provider actually answers the 'openai.analysis' tool.
+
+    Shared by the two mutually exclusive global reasoning engines (OpenAI
+    Responses and Codex); resolved from the job's own configuration_snapshot
+    (fixed once at creation time), never from the live global toggle, so
+    in-flight jobs keep their original engine even if an admin later flips
+    the global switch in /integrations. Pure function: no I/O, directly
+    testable without database/transaction fixtures.
+    """
+    if default_provider == 'openai' and job['configuration_snapshot'].get('reasoning_provider') == 'openai.codex':
+        return 'codex'
+    return default_provider
+
+
 class ProviderHandlers:
     def __init__(self, service):
         self.service = service
@@ -104,8 +123,11 @@ class ProviderHandlers:
         context.heartbeat()
         with context.box.engine.begin() as conn:
             job, task = context.box._owned(conn, context.lease)
-            spec = context.box.authorized(conn, job, task)
-            require_enabled(conn, spec.provider)
+            # authorized() already enforces integration-enabled/provider-access
+            # checks for this tool (including the openai/codex mutual-exclusion
+            # special case for 'openai.analysis'); do not repeat it here.
+            context.box.authorized(conn, job, task)
+            provider = effective_analysis_provider(provider, job)
             row = self.service.row(conn, provider, lock=True)
             self.service.valid_config(provider, row['config'])
             seconds = (job['deadline_at'] - context.box.now()).total_seconds() if job['deadline_at'] else 0
@@ -115,20 +137,24 @@ class ProviderHandlers:
                 m.usage.c.owner_id == job['owner_id'], m.usage.c.job_id == job['id'],
                 m.usage.c.verified.is_(True))).scalar_one()
             remaining = job['request_snapshot']['limits']['max_output_tokens'] - token_count(used)
-            return row, self.service.decrypt(row), remaining, {
+            # Codex is authenticated via CLI on the host, never via an OpenAI
+            # API key; it has no credential to decrypt.
+            secret = None if provider == 'codex' else self.service.decrypt(row)
+            return row, secret, remaining, {
                 'agent_instructions': job['configuration_snapshot'].get('instructions', ''),
-                'request_instructions': job['request_snapshot'].get('instructions', '')}
+                'request_instructions': job['request_snapshot'].get('instructions', '')}, provider
 
-    def record_usage(self, context, provider, reference, *, input_tokens=None, output_tokens=None):
+    def record_usage(self, context, provider, reference, *, input_tokens=None, output_tokens=None,
+                      verified=True, evidence_source='PROVIDER_RESPONSE'):
         with context.box.engine.begin() as conn:
             context.box._owned(conn, context.lease)
             conn.execute(insert(m.usage).values(id=str(uuid4()), owner_id=context.lease.owner_id,
                 job_id=context.lease.job_id, provider_id=provider, provider_record_id=reference,
-                verified=True, evidence_source='PROVIDER_RESPONSE', calls=1,
+                verified=verified, evidence_source=evidence_source, calls=1,
                 input_tokens=input_tokens, output_tokens=output_tokens, created_at=context.box.now()))
 
     def scraper(self, context, parameters):
-        row, secret, _, _ = self.prepare(context, 'dpia-scraper')
+        row, secret, _, _, _ = self.prepare(context, 'dpia-scraper')
         country = COUNTRIES[parameters['country']]
         if country not in row['diagnostic'].get('marketplaces', {}).get('amazon', []):
             raise EngineError('marketplace_country_unavailable', 409)
@@ -153,7 +179,7 @@ class ProviderHandlers:
         return output
 
     def analysis(self, context, parameters):
-        row, secret, remaining, instructions = self.prepare(context, 'openai')
+        row, secret, remaining, instructions, provider = self.prepare(context, 'openai')
         budget = min(row['config']['max_output_tokens'], remaining)
         if budget < 16:
             raise EngineError('output_token_budget_exceeded', 409)
@@ -172,6 +198,21 @@ class ProviderHandlers:
             _, task = context.box._owned(conn, context.lease)
             conn.execute(update(m.tasks).where(m.tasks.c.id==task['id'],m.tasks.c.owner_id==context.lease.owner_id)
                 .values(input_snapshot={**task['input_snapshot'],'analysis_compaction':compaction}))
+        text = (self._codex_analysis(row, analysis_instructions, inputs, budget, context) if provider == 'codex'
+            else self._openai_analysis(row, secret, analysis_instructions, inputs, budget, context))
+        sources, seen = [], set()
+        for previous in context.previous_outputs:
+            for source in previous.get('sources', []):
+                if source['id'] not in seen and len(sources) < 100:
+                    sources.append(source)
+                    seen.add(source['id'])
+        output = dict(schema_version='agents.result.v1', summary=clean_text(text, secret or '', 20000),
+            findings=[], sources=sources,
+            warnings=['Análisis generado por IA; no implica verificación ni aprobación de los datos.'])
+        validate(RESULT, output)
+        return output
+
+    def _openai_analysis(self, row, secret, analysis_instructions, inputs, budget, context):
         body = {'model': row['config']['model'], 'store': False,
                 'instructions': analysis_instructions,
                 'input': inputs, 'max_output_tokens': budget}
@@ -197,17 +238,35 @@ class ProviderHandlers:
                         texts.append(content['text'])
         if not texts:
             raise EngineError('provider_invalid_response', 502)
-        sources, seen = [], set()
-        for previous in context.previous_outputs:
-            for source in previous.get('sources', []):
-                if source['id'] not in seen and len(sources) < 100:
-                    sources.append(source)
-                    seen.add(source['id'])
-        output = dict(schema_version='agents.result.v1', summary=clean_text('\n'.join(texts), secret, 20000),
-            findings=[], sources=sources,
-            warnings=['Análisis generado por IA; no implica verificación ni aprobación de los datos.'])
-        validate(RESULT, output)
-        return output
+        return '\n'.join(texts)
+
+    def _codex_analysis(self, row, analysis_instructions, inputs, budget, context):
+        from .codex_transport import CodexBridgeHTTP
+        bridge = CodexBridgeHTTP(self.service.config)
+        # The bridge parses the final assistant message as a JSON object.
+        prompt = (analysis_instructions + '\n\nDatos:\n' + json.dumps(inputs, ensure_ascii=False) +
+            '\n\nRespondé únicamente con un objeto JSON de la forma exacta {"summary": "<análisis>"}. '
+            'Sin texto adicional, sin markdown.')
+        context.mark_submitting(row['revision'])
+        response = bridge.request(prompt=prompt, objective='Worker analysis task',
+            model=row['config'].get('model', 'gpt-6.2-sol'), timeout=row['config']['timeout_seconds'])
+        parsed = response.get('output') if isinstance(response, dict) else None
+        if not isinstance(parsed, dict) or not isinstance(parsed.get('summary'), str) or not parsed['summary'].strip():
+            raise EngineError('provider_invalid_response', 502)
+        text = parsed['summary']
+        reference = 'codex_' + uuid4().hex[:24]
+        context.mark_submitted(reference)
+        # Codex Bridge does not report token usage; record a bounded,
+        # conservative byte-based estimate (never exceeding the authorized
+        # output budget) so internal budget tracking still bounds the job,
+        # but it is NEVER real provider-confirmed consumption: mark it
+        # unverified so it is excluded from billing/usage dashboards that
+        # filter on verified=True (see ReadRepository.metrics/admin_overview).
+        input_tokens = min(budget, max(len(json.dumps(inputs, ensure_ascii=False).encode()) // 4, 1))
+        output_tokens = min(budget, max(len(text.encode()) // 4, 1))
+        self.record_usage(context, 'openai.codex', reference, input_tokens=input_tokens, output_tokens=output_tokens,
+            verified=False, evidence_source='CODEX_ESTIMATED')
+        return text
 
 
 def provider_handlers(engine, config, *, http=None):
