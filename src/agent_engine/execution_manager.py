@@ -227,6 +227,7 @@ class ExecutionManager:
         service = IntegrationService(self.conn.engine, current_app.config)
         planner = Planner(self.conn, service=service, registry=self.registry)
         planner.reasoning_provider = reasoning_provider
+        planner.native_business = getattr(self.resolved_skill, 'id', None) == 'business-creation'
         from .skills import planning_catalog, planning_instructions
         planner.task_instructions = planning_instructions(body, self.resolved_skill)
         if self.resolved_skill is None and body.get('skill') is True:
