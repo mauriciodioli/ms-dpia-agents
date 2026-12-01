@@ -97,7 +97,7 @@ jobs:
             sudo -n bash "$stage/deployment/install-codex-bridge.sh"
             sudo -n systemctl start dpia-codex-bridge.service
             for attempt in $(seq 1 30); do
-              if test -S /run/dpia-codex/bridge.sock; then
+              if sudo -n test -S /run/dpia-codex/bridge.sock; then
                 sudo -n journalctl -u dpia-codex-bridge.service -n 10 --no-pager
                 exit 0
               fi
@@ -148,8 +148,8 @@ jobs:
             done
 
             # Integrations probes the Bridge; the web request path can also plan.
-            if test -S /run/dpia-codex/bridge.sock; then
-              set -- "$@" --group-add "$(stat -c %g /run/dpia-codex)" \
+            if sudo -n test -S /run/dpia-codex/bridge.sock; then
+              set -- "$@" --group-add "$(sudo -n stat -c %g /run/dpia-codex)" \
                 --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
             fi
 
@@ -263,8 +263,8 @@ jobs:
               # The dispatcher can plan/reason; the provider worker runs analysis.
               case "$name" in
                 ms202612agents-dispatcher|ms202612agents-worker-scraper)
-                  if test -S /run/dpia-codex/bridge.sock; then
-                    set -- "$@" --group-add "$(stat -c %g /run/dpia-codex)" \
+                  if sudo -n test -S /run/dpia-codex/bridge.sock; then
+                    set -- "$@" --group-add "$(sudo -n stat -c %g /run/dpia-codex)" \
                       --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
                   fi
                   ;;
