@@ -36,6 +36,9 @@ def activate_pwa():
     verify_hmac(PATH)
     arguments()
     body = json_body()
+    if body.get('operation') in ('start_business', 'business_progress'):
+        from .business_progress import business_progress
+        return business_progress(body), 200
     if body.get('operation') == 'billing_policy':
         if set(body) != {'operation','owner_id'} or type(body['owner_id']) is not int or body['owner_id'] < 1:
             raise EngineError('invalid_contract')

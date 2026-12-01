@@ -66,6 +66,8 @@ class ExecutionManager:
             if not output or re.search(r'producto|reventa|revender|emple|vacante|laboral|trabajo',objective.casefold()):
                 return ('CONTINUE','RESULT_REQUIRES_AUTHORIZED_STAGE') if following else ('REJECT','RESULT_OBJECTIVE_NOT_SATISFIED')
             return ('CONTINUE', 'NEXT_AUTHORIZED_STAGE_REQUIRED') if following else ('ACCEPT', 'PLAN_COMPLETED')
+        if job['request_snapshot'].get('skill_id') == 'business-creation' and following:
+            return 'CONTINUE', 'NEXT_AUTHORIZED_STAGE_REQUIRED'
         from .adaptive_steps import commercial_objective
         raw=task.get('output') or output
         empty_search=any(key in raw and raw[key]==[] for key in ('items','results'))
