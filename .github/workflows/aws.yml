@@ -140,6 +140,13 @@ jobs:
             done
 
             set -- --mount type=bind,src=/home/ubuntu/.env,dst=/src/.env,readonly
+            # Forward Codex settings from the persistent host configuration.
+            for key in DPIA_CODEX_ENABLED DPIA_CODEX_SOCKET DPIA_CODEX_MODEL DPIA_CODEX_TIMEOUT_SECONDS; do
+              value=$(sed -n "s/^${key}=//p" /home/ubuntu/.env | tr -d '\r' | tail -n 1)
+              if [ -n "$value" ]; then
+                set -- "$@" -e "$key=$value"
+              fi
+            done
             for file in client_secrets.json credentials_module.json upload_to_gcs.json pruebasheetpython.json google_oauth_credentials.json; do
               if test -f "/home/ubuntu/$file"; then
                 test -r "/home/ubuntu/$file"
@@ -263,6 +270,13 @@ jobs:
               # The dispatcher can plan/reason; the provider worker runs analysis.
               case "$name" in
                 ms202612agents-dispatcher|ms202612agents-worker-scraper)
+                  # Forward Codex settings from the persistent host configuration.
+                  for key in DPIA_CODEX_ENABLED DPIA_CODEX_SOCKET DPIA_CODEX_MODEL DPIA_CODEX_TIMEOUT_SECONDS; do
+                    value=$(sed -n "s/^${key}=//p" /home/ubuntu/.env | tr -d '\r' | tail -n 1)
+                    if [ -n "$value" ]; then
+                      set -- "$@" -e "$key=$value"
+                    fi
+                  done
                   if sudo -n test -S /run/dpia-codex/bridge.sock; then
                     set -- "$@" --group-add "$(sudo -n stat -c %g /run/dpia-codex)" \
                       --mount type=bind,src=/run/dpia-codex,dst=/run/dpia-codex,readonly
