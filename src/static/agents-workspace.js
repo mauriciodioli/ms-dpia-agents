@@ -2297,6 +2297,7 @@
   }
   let googleScript;
   async function loginPage() {
+    document.querySelector('#billing-nav').hidden = true;
     document.querySelector('#logout').hidden = true;
     document.querySelector('#account-label').textContent = 'Acceso seguro';
     const section = node('section', undefined, 'login'),
@@ -2412,6 +2413,7 @@
       const session = await api('/session');
       if (run !== version) return;
       context = session;
+      document.querySelector('#billing-nav').hidden = !context.session.admin;
       if (draftOwner !== context.session.owner_id) taskDraft = '';
       draftOwner = context.session.owner_id;
       document.querySelector('#sidebar-user').textContent = context.session.email || ('Usuario #'+context.session.owner_id);
@@ -2497,6 +2499,7 @@
   };
   document.querySelector('#close-result').onclick = () => document.querySelector('#result-dialog').close();
   document.querySelector('#logout').onclick = async () => {
+    document.querySelector('#billing-nav').hidden = true;
     taskDraft = '';
     abort?.abort();
     ++version;
