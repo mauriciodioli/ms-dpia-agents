@@ -1674,7 +1674,7 @@
         card.replaceChildren(); card.setAttribute('aria-busy', String(busy));
         const top = node('div', undefined, 'card-top');
         top.append(icon('integration', 'agent-icon'), badge(state.enabled ? 'ENABLED' : 'Desactivado'));
-        const diagnostic = initial.id === 'codex' 
+        const diagnostic = initial.id === 'codex'
           ? (!state.bridge_enabled ? 'Bridge no disponible' : !state.checked_at ? 'Bridge configurado' : state.authenticated === false ? 'Autenticación inválida' : state.healthy ? 'Conectado' : 'Error de conexión')
           : !state.credential_present ? 'Sin configurar' : !state.checked_at ? 'Configurado' :
           state.authenticated === false ? 'Credenciales inválidas' : state.last_error === 'insufficient_permissions' ?
@@ -1770,7 +1770,7 @@
             {base_url: url.value, timeout_seconds: Number(timeout.value)};
           const body = {expected_revision: state.revision, config};
           if (credential && credential.value) body.credential = credential.value;
-          if (credential) credential.value = ''; 
+          if (credential) credential.value = '';
           message.textContent = 'Guardando…';
           try {
             state = (await operation(state.id, '', body, 'PUT')).integration;

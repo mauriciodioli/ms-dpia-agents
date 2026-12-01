@@ -4,6 +4,7 @@ Revision CAS prevents a slow probe from overriding a later disable/configure.
 No SQL transaction/row lock is held during provider network diagnostics.
 """
 import re
+from collections import ChainMap
 from datetime import timedelta
 from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
@@ -11,6 +12,7 @@ from sqlalchemy import select, insert, update
 from sqlalchemy.exc import IntegrityError
 from . import models as m
 from .auth import now_utc
+from .codex_transport import codex_bridge_enabled
 from .contracts import iso
 from .errors import EngineError
 from .integration_models import integrations, audit
@@ -151,8 +153,10 @@ class IntegrationService:
         try:
             self.valid_config(provider, row['config'])
             if provider == 'codex':
-                # Codex authenticated via CLI on host, no API key needed
-                configured = True
+                # A host login needs no API key, but Agents must opt in.
+                configured = codex_bridge_enabled(self.config)
+                if not configured:
+                    error = 'codex_disabled'
             elif row['credential_ciphertext']:
                 self.cipher()  # Validate key availability; status reads never decrypt the token.
                 configured = True
@@ -257,7 +261,7 @@ class IntegrationService:
             try:
                 if provider == 'codex':
                     # Codex Bridge probe: no credential needed (authenticated via CLI)
-                    diag = probe(provider, row['config'], None, self.http)
+                    diag = probe(provider, ChainMap(row['config'], self.config), None, self.http)
                 else:
                     diag = probe(provider, row['config'], self.decrypt(row), self.http)
             except EngineError as error:

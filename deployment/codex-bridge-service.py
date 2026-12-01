@@ -147,6 +147,7 @@ class CodexBridgeService:
         self.socket_path = Path(config.socket_path)
         self.slots = threading.BoundedSemaphore(config.max_concurrent)
         self.server_socket = None
+        self.socket_identity = None
         self.running = False
         self.isolation_verified = False
         self.supported_models = set()
@@ -331,6 +332,8 @@ class CodexBridgeService:
             self.socket_path.unlink()
         self.server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server_socket.bind(str(self.socket_path))
+        bound = self.socket_path.lstat()
+        self.socket_identity = (bound.st_dev, bound.st_ino)
         self.socket_path.chmod(0o660)
         self.server_socket.listen(self.config.max_concurrent)
         self.server_socket.settimeout(1)
@@ -378,11 +381,13 @@ class CodexBridgeService:
     def start(self):
         self.config.validate()
         self.isolation_verified = self._verify_isolation()
-        self.supported_models = self._supported_models()
+        bundled_models = self._supported_models()
+        # The installed CLI may support an account model absent from its bundled catalog.
+        self.supported_models = bundled_models | {self.config.model}
         self._create_socket()
         self.running = not self.stopping.is_set()
-        logger.info('Codex Bridge started (enabled=%s, isolation_verified=%s, model_verified=%s)',
-                    self.config.enabled, self.isolation_verified, self.config.model in self.supported_models)
+        logger.info('Codex Bridge started (enabled=%s, isolation_verified=%s, model_in_bundled_catalog=%s)',
+                    self.config.enabled, self.isolation_verified, self.config.model in bundled_models)
         while self.running:
             try:
                 client, _ = self.server_socket.accept()
@@ -409,6 +414,13 @@ class CodexBridgeService:
         self.stopping.set()
         if self.server_socket:
             self.server_socket.close()
+        if self.socket_identity is not None:
+            try:
+                bound = self.socket_path.lstat()
+                if (bound.st_dev, bound.st_ino) == self.socket_identity:
+                    self.socket_path.unlink()
+            except FileNotFoundError:
+                pass
         with self.process_lock:
             for proc in self.active_processes:
                 self._kill_group(proc)

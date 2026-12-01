@@ -28,12 +28,12 @@ def codex_bridge_enabled(config):
     value = config.get('DPIA_CODEX_ENABLED', False)
     if isinstance(value, bool):
         return value
-    return str(value).lower() == 'true'
+    return str(value).strip().lower() == 'true'
 
 
 class CodexBridgeHTTP:
     """Communicates with Codex Bridge service via Unix domain socket.
-    
+
     Protocol:
     - Request: [4-byte length LE][JSON payload]
     - Response: [4-byte length LE][JSON payload]
@@ -116,7 +116,7 @@ class CodexBridgeHTTP:
                 length_data = self._read_exact(sock, 4, response_deadline)
                 if length_data is None:
                     raise EngineError('codex_bridge_disconnected', 503)
-                
+
                 response_len = struct.unpack('<I', length_data)[0]
                 if not 0 < response_len <= self.max_response_bytes:
                     raise EngineError('codex_response_limit', 502)
@@ -179,8 +179,8 @@ def probe_codex_bridge(config):
         response = bridge.request(
             prompt='Responde únicamente con un JSON válido que contenga {"status":"ok"}.',
             objective='Test connection to Codex Bridge.',
-            model=config.get('DPIA_CODEX_MODEL', 'gpt-6.2-sol'),
-            timeout=15
+            model=config.get('model') or config.get('DPIA_CODEX_MODEL', 'gpt-6.2-sol'),
+            timeout=min(config.get('timeout_seconds', 45), 45)
         )
         latency_ms = int((time.monotonic() - started) * 1000)
 
@@ -210,6 +210,6 @@ def probe_codex_bridge(config):
             healthy=False,
             permissions_ok=False,
             latency_ms=latency_ms,
-            bridge_available=False,
+            bridge_available=e.code != 'codex_bridge_unavailable',
             error=e.code
         )
