@@ -1546,10 +1546,26 @@
     const host = node('section', undefined, 'panel');
     root.append(host);
     let cursors = [null],
-      sequence = 0;
-    async function load() {
+      sequence = 0, pollTimer;
+    const activeStates = new Set(['CREATED','QUEUED','RUNNING','APPROVED','READY_FOR_DELIVERY']);
+    const pageSignal = abort.signal;
+    pageSignal.addEventListener('abort', () => clearTimeout(pollTimer), {once:true});
+    const agentNames = new Map();
+    function liveBadge(job) {
+      const status = badge(job.state);
+      if (!activeStates.has(job.state)) return status;
+      const wrap = node('span', undefined, 'execution-live-status');
+      const spinner = node('span', undefined, 'execution-spinner');
+      spinner.setAttribute('aria-hidden','true');
+      wrap.append(spinner,status);
+      return wrap;
+    }
+    let previous = '', hasActive = false;
+    async function load(background = false) {
+      clearTimeout(pollTimer);
+      if (pageSignal.aborted || !host.isConnected) return;
       const run = ++sequence;
-      host.replaceChildren(node('p', 'Cargando ejecuciones…', 'muted'));
+      if (!background) host.replaceChildren(node('p', 'Cargando ejecuciones…', 'muted'));
       try {
         const params = new URLSearchParams({
           limit: '25'
@@ -1558,20 +1574,25 @@
         if (agentFilter) params.set('agent_id', agentFilter);
         if (cursors.at(-1)) params.set('after', cursors.at(-1));
         const data = await api('/jobs?' + params);
-        const agentNames = new Map(await Promise.all(
-          [...new Set(data.items.map(job => job.agent_id).filter(Boolean))].map(async id => {
+        const signature = JSON.stringify(data.items);
+        hasActive = data.items.some(job => activeStates.has(job.state));
+        if (background && signature === previous) return;
+        const names = await Promise.all(
+          [...new Set(data.items.map(job => job.agent_id).filter(Boolean))].filter(id => !agentNames.has(id)).map(async id => {
             try {
               const {agent} = await api('/agents/' + encodeURIComponent(id));
               return [id, agent.name];
             } catch (_) { return [id, null]; }
           })
-        ));
-        if (run !== sequence || !host.isConnected) return;
+        );
+        if (run !== sequence || !host.isConnected || pageSignal.aborted) return;
+        for (const [id,name] of names) if (name) agentNames.set(id,name);
+        previous = signature;
         host.replaceChildren();
         if (!data.items.length) empty(host, 'Sin ejecuciones',
           'No hay trabajos registrados para esta selección.');
         else table(host, ['Ejecución', 'Estado', 'Fecha', 'Resultado'], data.items.map(
-          j => [executionLabel(j, agentNames.get(j.agent_id)), badge(j.state), date(j.started_at || j.created_at), j.state === 'FAILED' ? jobFailureCell(j) : j.state === 'DELIVERED' ? btn('Ver resultado', () => assessedResult(j.id),
+          j => [executionLabel(j, agentNames.get(j.agent_id)), liveBadge(j), date(j.started_at || j.created_at), j.state === 'FAILED' ? jobFailureCell(j) : j.state === 'DELIVERED' ? btn('Ver resultado', () => assessedResult(j.id),
               'quiet') : j.state === 'REVIEWING' ? btn('Revisar resultado', () => assessedResult(j.id), 'quiet') : j.state === 'CORRECTION_REQUIRED' ? btn('Ver corrección', () => correctionHistory(j.id), 'quiet') : j.error_code === 'no_sources_available' ? 'Ninguna fuente está disponible' : 'Todavía no disponible'
           ]));
         const rows=host.querySelectorAll('tbody tr');
@@ -1584,7 +1605,11 @@
           load();
         } : null);
       } catch (e) {
-        if (run === sequence) showError(e, host);
+        if (run === sequence && !pageSignal.aborted && !background) showError(e, host);
+      } finally {
+        if (run === sequence && !pageSignal.aborted && host.isConnected && hasActive) {
+          pollTimer = setTimeout(() => load(true), 5000);
+        }
       }
     }
     state.onchange = () => {
