@@ -16,7 +16,8 @@ REGISTRY = MappingProxyType({
     'business-creation': Skill(
         'business-creation', '1',
         'Prepare a business feasibility and launch plan for the requested sector and location. '
-        'Research local competitors, demand, suppliers and ingredient or product prices using authorized sources. '
+        'Research local competitors, demand, suppliers and ingredient or product prices using authorized native Agents tools. '
+        'Use native web search, product search and analysis; never delegate reasoning to the legacy B2B commercial generator. '
         'For prepared food, propose a small initial menu, ingredient quantities, packaging, labor and energy costs. '
         'Distinguish verified supplier prices from estimates and missing data; calculate indicative unit costs, '
         'selling prices and gross margins with explicit assumptions. Identify local food permits and hygiene requirements. '
