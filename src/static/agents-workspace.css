@@ -1254,3 +1254,8 @@ button.agent-delete:hover { background:#fce8ec; }
     font-size: .85em;
   }
 }
+
+.execution-live-status { display: inline-flex; align-items: center; gap: 6px; }
+.execution-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: execution-spin .8s linear infinite; }
+@keyframes execution-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .execution-spinner { animation: none; } }
