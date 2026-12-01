@@ -5,6 +5,8 @@ main_bp = Blueprint("main", __name__)
 
 
 @main_bp.get("/")
+@main_bp.get("/tasks")
+@main_bp.get("/settings")
 @main_bp.get("/agents")
 @main_bp.get("/agents/new")
 @main_bp.get("/agents/<agent_id>/edit")
