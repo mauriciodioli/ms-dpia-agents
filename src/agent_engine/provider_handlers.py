@@ -110,9 +110,10 @@ def effective_analysis_provider(default_provider, job):
     the global switch in /integrations. Pure function: no I/O, directly
     testable without database/transaction fixtures.
     """
-    if default_provider == 'openai' and job['configuration_snapshot'].get('reasoning_provider') == 'openai.codex':
-        return 'codex'
-    return default_provider
+    if default_provider != 'openai':
+        return default_provider
+    from .integrations import BY_PROVIDER, job_reasoning_provider
+    return BY_PROVIDER[job_reasoning_provider(job)]
 
 
 class ProviderHandlers:
@@ -128,6 +129,9 @@ class ProviderHandlers:
             # special case for 'openai.analysis'); do not repeat it here.
             context.box.authorized(conn, job, task)
             provider = effective_analysis_provider(provider, job)
+            if provider in ('openai', 'codex'):
+                from .integrations import PROVIDERS, require_reasoning_engine
+                require_reasoning_engine(conn, PROVIDERS[provider]['provider'], self.service.config)
             row = self.service.row(conn, provider, lock=True)
             self.service.valid_config(provider, row['config'])
             seconds = (job['deadline_at'] - context.box.now()).total_seconds() if job['deadline_at'] else 0
@@ -135,7 +139,7 @@ class ProviderHandlers:
                 raise EngineError('provider_deadline_insufficient', 409)
             used = conn.execute(select(func.coalesce(func.sum(m.usage.c.output_tokens), 0)).where(
                 m.usage.c.owner_id == job['owner_id'], m.usage.c.job_id == job['id'],
-                m.usage.c.verified.is_(True))).scalar_one()
+                (m.usage.c.verified.is_(True) | (m.usage.c.evidence_source == 'CODEX_ESTIMATED')))).scalar_one()
             remaining = job['request_snapshot']['limits']['max_output_tokens'] - token_count(used)
             # Codex is authenticated via CLI on the host, never via an OpenAI
             # API key; it has no credential to decrypt.

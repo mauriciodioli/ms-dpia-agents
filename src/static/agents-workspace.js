@@ -606,6 +606,9 @@
     ['Ejecutar ahora', 'Una vez más adelante', 'Todos los días', 'Todas las semanas'].forEach((label, index) => {
       mode.options[index].textContent = label;
     });
+    const skills = field(form, 'Usar Skills', 'task-skills', 'select', 'no', {values: ['no', 'yes']});
+    skills.options[0].textContent = 'No usar Skills';
+    skills.options[1].textContent = 'Sí, elegir según el objetivo';
     const timing = node('div', undefined, 'form-grid');
     const day = field(timing, 'Fecha', 'task-date', 'date', '');
     const time = field(timing, 'Hora', 'task-time', 'time', '09:00');
@@ -660,7 +663,7 @@
         try {
           const id = encodeURIComponent(agent.value);
           const selected = (await api('/agents/' + id)).agent;
-          const requestBody = {objective: text, limits: selected.limits};
+          const requestBody = {objective: text, limits: selected.limits, skill: skills.value === 'yes'};
           const schedule = mode.value !== 'now';
           const body = schedule ? {
             request: requestBody,
@@ -693,7 +696,9 @@
       const when = mode.value === 'now' ? '' : ' · ' + (mode.value === 'once' ? day.value + ' · ' :
         mode.value === 'weekly' ? weekday.selectedOptions[0].textContent + ' · ' : '') + time.value;
       confirmation.append(node('h2', 'Confirmar tarea'), node('p', text, 'task-objective-preview'),
-        node('p', mode.selectedOptions[0].textContent + when), node('p', selectedAgent.textContent, 'help'),
+        node('p', mode.selectedOptions[0].textContent + when),
+        node('p', skills.value === 'yes' ? 'Skills: selección automática' : 'Skills: desactivadas'),
+        node('p', selectedAgent.textContent, 'help'),
         feedback, confirmActions);
       panel.append(confirmation);
       confirmation.addEventListener('cancel', e => { if (send.disabled) e.preventDefault(); });

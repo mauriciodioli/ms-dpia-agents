@@ -8,7 +8,7 @@ from collections import ChainMap
 from datetime import timedelta
 from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import select, insert, update
+from sqlalchemy import inspect, select, insert, update
 from sqlalchemy.exc import IntegrityError
 from . import models as m
 from .auth import now_utc
@@ -60,14 +60,23 @@ def require_any_engine_enabled(conn):
 
 
 def active_reasoning_provider(conn):
-    """Return the globally selected reasoning engine's provider id.
+    """Prefer Responses if both settings are active. Legacy jobs default to Responses."""
+    if not inspect(conn).has_table(integrations.name):
+        # A deployment may run local/MCP jobs before integrations are provisioned.
+        return 'openai.responses'
+    rows = dict(conn.execute(select(integrations.c.id, integrations.c.enabled)
+                             .where(integrations.c.id.in_(ENGINE_PROVIDERS))).all())
+    return 'openai.codex' if rows.get('codex') and not rows.get('openai') else 'openai.responses'
 
-    Codex becomes the active engine only when an administrator explicitly
-    enabled it from /integrations (mutually exclusive with OpenAI Responses).
-    Otherwise OpenAI Responses remains the default, matching prior behavior.
-    """
-    row = conn.execute(select(integrations.c.enabled).where(integrations.c.id == 'codex')).first()
-    return 'openai.codex' if row is not None and row.enabled else 'openai.responses'
+
+def job_reasoning_provider(job):
+    return job['configuration_snapshot'].get('reasoning_provider', 'openai.responses')
+
+
+def require_reasoning_engine(conn, provider, config):
+    require_enabled(conn, provider)
+    if provider == 'openai.codex' and not codex_bridge_enabled(config):
+        raise EngineError('codex_disabled', 503)
 
 
 class IntegrationService:

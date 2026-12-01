@@ -53,7 +53,7 @@ REQUEST_CREATE = {
     '$id': 'urn:dpia:agents:v1:request-create', 'type': 'object', 'additionalProperties': False,
     'required': ['limits'], 'anyOf': [{'required':['pipeline','instructions']}, {'required':['objective']}],
     'allOf': [{'if': {'required': ['skill'], 'properties': {'skill': {'const': True}}},
-               'then': {'required': ['skill_id', 'objective']},
+               'then': {'required': ['objective']},
                'else': {'not': {'required': ['skill_id']}}}],
     'properties': {
         'instructions': {'type': 'string', 'maxLength': 8000},

@@ -25,12 +25,14 @@ REGISTRY = MappingProxyType({
 
 
 def resolve(body, conn=None, owner_id=None):
-    """Resolve only explicit opt-in requests; no I/O for legacy requests."""
+    """Resolve an explicitly selected skill. A bare opt-in lets the Planner choose."""
     if body.get('skill') is not True:
         return None
     if os.getenv('DPIA_SKILLS_ENABLED', 'true').lower() != 'true':
         raise EngineError('skills_disabled', 403)
-    skill = REGISTRY.get(body.get('skill_id'))
+    if 'skill_id' not in body:
+        return None
+    skill = REGISTRY.get(body['skill_id'])
     if skill is None and conn is not None and owner_id is not None:
         from .skill_repository import SkillRepository
         row = SkillRepository(conn, owner_id).get(body.get('skill_id'))
@@ -40,6 +42,20 @@ def resolve(body, conn=None, owner_id=None):
         raise EngineError('skill_not_found', 404)
     return skill
 
+
+
+def planning_catalog(conn, owner_id):
+    """Bounded owner-only catalog for objective planning."""
+    if os.getenv('DPIA_SKILLS_ENABLED', 'true').lower() != 'true':
+        return {}
+    from sqlalchemy import inspect
+    skills = dict(REGISTRY)
+    inspector = inspect(conn)
+    if inspector.has_table('ae_skills') and inspector.has_table('ae_skill_versions'):
+        from .skill_repository import SkillRepository
+        for row in SkillRepository(conn, owner_id).planning_candidates():
+            skills[row['slug']] = Skill(row['slug'], str(row['current_version']), row['instructions'])
+    return skills
 
 def planning_instructions(body, skill=None):
     original = body.get('instructions', '')

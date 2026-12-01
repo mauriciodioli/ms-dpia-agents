@@ -20,6 +20,12 @@ class SkillModeTests(unittest.TestCase):
             self.assertIsNone(resolve(body))
             self.assertEqual(planning_instructions(body), '')
 
+    def test_opt_in_without_an_id_allows_planner_selection(self):
+        body = {**self.body, 'skill': True}
+        validate(REQUEST_CREATE, body)
+        with patch.dict('os.environ', {'DPIA_SKILLS_ENABLED': 'true'}):
+            self.assertIsNone(resolve(body))
+
     def test_explicit_skill(self):
         body = {**self.body, 'skill': True, 'skill_id': 'commercial-search'}
         validate(REQUEST_CREATE, body)
@@ -27,7 +33,7 @@ class SkillModeTests(unittest.TestCase):
             self.assertIn('commercial-search@1', planning_instructions(body))
 
     def test_invalid_contract(self):
-        for fields in ({'skill': True}, {'skill': 'true'},
+        for fields in ({'skill': 'true'},
                        {'skill_id': 'commercial-search'},
                        {'skill': False, 'skill_id': 'commercial-search'}):
             with self.assertRaises(EngineError):

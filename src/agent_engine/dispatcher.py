@@ -2,6 +2,7 @@
 from datetime import timedelta
 from hashlib import sha256
 import json
+import logging
 import re
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from sqlalchemy import or_, select, insert, update, and_, func
@@ -29,17 +30,6 @@ def idempotency_key(value):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,128}', value):
         raise EngineError('idempotency_key_required')
     return value
-
-
-def codex_admin_test_authorized(principal, schedule_id):
-    """True only for an interactive administrator SESSION request that is not
-    part of a scheduled/automatic run. Pure, side-effect-free so it is
-    directly testable without database fixtures. Used to effectively
-    restrict Codex *execution* to administrative test requests, independent
-    of who can merely reach the /integrations screen that selects it as the
-    global engine.
-    """
-    return principal.kind == 'SESSION' and principal.admin and schedule_id is None
 
 
 def validate_request_budget(agent, body):
@@ -145,15 +135,6 @@ class Dispatcher:
     def submit(self, principal, agent_id, body, key, *, schedule_id=None, slot=None):
         principal.require('jobs:create')
         validate(REQUEST_CREATE, body)
-        from .integrations import active_reasoning_provider
-        reasoning_provider = active_reasoning_provider(self.conn)
-        # Effectively restricts Codex *execution* (not merely who can reach
-        # /integrations) to interactive administrative test requests, before
-        # any planning or job creation, so Codex can never be reached by
-        # production/commercial or scheduled traffic even while an
-        # administrator has it selected as the global engine.
-        if reasoning_provider == 'openai.codex' and not codex_admin_test_authorized(principal, schedule_id):
-            raise EngineError('codex_restricted_to_admin_tests', 403)
         key = idempotency_key(key)
         fingerprint = request_hash(body)
         agent = locked_agent(self.conn, principal, agent_id)
@@ -165,6 +146,8 @@ class Dispatcher:
             return previous, False
         if agent['configuration_state'] != 'ENABLED':
             raise EngineError('agent_disabled', 409)
+        from .integrations import active_reasoning_provider
+        reasoning_provider = active_reasoning_provider(self.conn)
         legacy_task_id=None
         if schedule_id is not None:
             schedule=self.conn.execute(select(m.schedules).where(m.schedules.c.id==schedule_id,
@@ -198,7 +181,8 @@ class Dispatcher:
         from .video_plan import is_plan
         if is_plan(effective_body):principal.require('rest:write')
         prepared, allowed = self._prepare(agent, effective_body, check_budget=schedule_id is None)
-        prepared = manager.finalize(agent, prepared, scheduled=schedule_id is not None, automatic=automatic)
+        prepared = manager.finalize(agent, prepared, scheduled=schedule_id is not None, automatic=automatic,
+                                    reasoning_provider=reasoning_provider)
         skipped, no_sources = manager.skipped, manager.no_sources
         if not no_sources:
             # Revalidate optimized parameters and authorization before persistence.
@@ -208,7 +192,7 @@ class Dispatcher:
         execution = utc(body['execute_at']) if 'execute_at' in body else self.now
         if schedule_id is None and 'execute_at' in body and execution < self.now:
             raise EngineError('execution_time_in_past')
-        deadline = utc(body['deadline_at']) if 'deadline_at' in body else execution+timedelta(seconds=body['limits']['max_duration_seconds'])
+        deadline = utc(body['deadline_at']) if 'deadline_at' in body else execution+timedelta(seconds=prepared['limits']['max_duration_seconds'])
         if deadline <= execution:
             raise EngineError('invalid_deadline')
         mcp_versions={}
@@ -226,6 +210,7 @@ class Dispatcher:
                 'prior_user_feedback':manager.prior_user_feedback,
                 'context_matching': {**context_match, 'tool_contexts': prepared['pipeline']},
                 'plan_omissions':getattr(manager,'plan_omissions',[]),
+                'planning_skill':manager.planning_skill,
                 'capabilities': sorted(allowed), 'revision': agent['revision'], 'mcp_tools':mcp_versions,
                 # Snapshotted once at creation from the global engine toggle in
                 # /integrations; in-flight jobs keep this value for their entire
@@ -246,10 +231,14 @@ class Dispatcher:
             audit_agent(self.conn, principal, agent, 'TASK_PLAN_OPTIMIZED', {
                 'job_id':job_id,'legacy_task_id':legacy_task_id,'schedule_id':schedule_id,
                 'planned_calls':len(prepared['pipeline'])}, self.now)
+        logging.getLogger(__name__).info('Execution plan job=%s engine=%s tools=%s skill=%s',
+            job_id, reasoning_provider, [step['tool'] for step in prepared['pipeline']] if not no_sources else [],
+            manager.planning_skill)
         if skipped:
             audit_agent(self.conn, principal, agent, 'SCHEDULE_CONNECTIONS_CHECKED', {
                 'schedule_id': schedule_id, 'job_id': job_id, 'skipped': skipped,
                 'reason_code': 'no_sources_available' if no_sources else 'connections_skipped',
+                'reasoning_provider': reasoning_provider,
                 'available_tools': [] if no_sources else [step['tool'] for step in prepared['pipeline']]}, self.now)
         for position, step in enumerate([] if no_sources else prepared['pipeline']):
             self.conn.execute(insert(m.tasks).values(id=str(uuid4()), owner_id=principal.owner_id,

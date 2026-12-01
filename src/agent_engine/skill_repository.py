@@ -25,6 +25,13 @@ class SkillRepository:
             dict(owner=self.owner_id)).mappings()
         return [dict(row) for row in rows]
 
+    def planning_candidates(self):
+        return self.conn.execute(text("""SELECT s.slug,s.current_version,v.instructions
+            FROM ae_skills s JOIN ae_skill_versions v
+              ON v.skill_id=s.id AND v.version=s.current_version
+            WHERE s.owner_id=:owner AND s.enabled=1 ORDER BY s.slug LIMIT 12"""),
+            dict(owner=self.owner_id)).mappings().all()
+
     def save(self, body, slug=None):
         required = {'slug','name','instructions'} if slug is None else {'name','instructions','expected_version'}
         if not required <= body.keys() or set(body) - required - {'description','enabled'}:

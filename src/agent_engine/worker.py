@@ -100,6 +100,8 @@ class Worker:
             self.streams.ack(capability, message_id)
             return 'INVALID'
         if handler is None:
+            logging.getLogger(__name__).warning('Task deferred reason=handler_unavailable job=%s task=%s tool=%s',
+                                                message.job_id, message.task_id, tool_id)
             return 'DEFER'
         decision, lease = self.box.claim(self.worker_id, capability, message,
                                         require_provider=handler.requires_provider_grant)
@@ -121,7 +123,8 @@ class Worker:
         except Exception as error:
             if isinstance(error, EngineError) and error.code in ('integration_disabled', 'revision_conflict'):
                 try:
-                    self.box.defer_integration(lease)
+                    self.box.defer_integration(lease, error.code)
+                    self.streams.ack(capability, message_id)
                     return 'DEFER'
                 except EngineError as deferred:
                     if deferred.code == 'lease_lost':
@@ -132,7 +135,7 @@ class Worker:
             try:
                 code=error.code if isinstance(error,EngineError) else 'HANDLER_FAILED'
                 frames=[f'{Path(frame.filename).name}:{frame.lineno}:{frame.name}' for frame in traceback.extract_tb(error.__traceback__)]
-                logging.getLogger(__name__).error('Task handler failed job=%s task=%s error_type=%s code=%s frames=%s',lease.job_id,lease.task_id,type(error).__name__,code,frames)
+                logging.getLogger(__name__).error('Task handler failed job=%s task=%s tool=%s error_type=%s code=%s frames=%s',lease.job_id,lease.task_id,lease.tool_id,type(error).__name__,code,frames)
                 self.box.failed(lease,error_code=code)  # Safe retries only before external submission.
             except EngineError as error:
                 if error.code == 'lease_lost':
@@ -146,6 +149,8 @@ class Worker:
                 ticker.join(timeout=4)
         # A lost ACK may redeliver, but COMPLETED tasks cannot be claimed again.
         self.streams.ack(capability, message_id)
+        logging.getLogger(__name__).info('Task completed job=%s task=%s tool=%s',
+                                        lease.job_id, lease.task_id, lease.tool_id)
         return 'COMPLETED'
 
     def work_once(self):

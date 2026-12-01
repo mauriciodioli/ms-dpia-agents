@@ -35,6 +35,8 @@ class ExecutionManager:
         self.skipped = []
         self.no_sources = False
         self.optimized = False
+        self.resolved_skill = None
+        self.planning_skill = None
 
     def resolve_context(self, agent, body):
         from .context_matching import resolve
@@ -90,7 +92,7 @@ class ExecutionManager:
 
     def advance(self, box, conn, job, task, output, *, evaluation=None):
         """Persist decision and authorize one next step under the existing job lock."""
-        from sqlalchemy import select, update, func
+        from sqlalchemy import select, update
         from . import models as m
         from .dispatcher import Dispatcher
         following = conn.execute(select(m.tasks).where(m.tasks.c.owner_id==job['owner_id'],
@@ -125,8 +127,8 @@ class ExecutionManager:
             return
         if decision == 'CONTINUE':
             limits = job['request_snapshot']['limits']
-            used = conn.execute(select(func.sum(m.tasks.c.attempt_count)).where(
-                m.tasks.c.owner_id==job['owner_id'],m.tasks.c.job_id==job['id'])).scalar() or 0
+            from .task_box import attempts_used
+            used = attempts_used(conn, job)
             if used >= limits['max_tool_calls']:
                 Dispatcher(conn, now=box.now(), registry=self.registry)._fail(job,'TASK_ATTEMPT_BUDGET_EXCEEDED')
                 return
@@ -191,15 +193,14 @@ class ExecutionManager:
 
     def handle_failure(self, box, conn, job, task, error_code):
         # Keep the established safe-retry/uncertain-submission policy intact.
-        from sqlalchemy import update, select, func
+        from sqlalchemy import update
         from . import models as m
         snapshot = dict(job['configuration_snapshot'])
         history = list(snapshot.get('manager_failures', []))
-        used = conn.execute(select(func.sum(m.tasks.c.attempt_count)).where(
-            m.tasks.c.owner_id==job['owner_id'],m.tasks.c.job_id==job['id'])).scalar() or 0
-        cannot_retry = (error_code in LOCAL_NON_RETRYABLE or task['attempt_count'] >= box.policy.max_attempts
-            or used >= job['request_snapshot']['limits']['max_tool_calls'])
-        history.append({'task_id':task['id'],'attempt':task['attempt_count'],
+        from .task_box import attempts_used
+        cannot_retry = (error_code in LOCAL_NON_RETRYABLE or attempts_used(conn, job, task) >= box.policy.max_attempts
+            or attempts_used(conn, job) >= job['request_snapshot']['limits']['max_tool_calls'])
+        history.append({'task_id':task['id'],'tool':task['tool_id'],'attempt':task['attempt_count'],
                         'reason':error_code or 'HANDLER_FAILED',
                         'decision':'REJECT' if (task['provider_submission_state']=='NOT_SUBMITTED' and
                             cannot_retry) else
@@ -220,15 +221,16 @@ class ExecutionManager:
         if reasoning_provider is None:
             from .integrations import active_reasoning_provider
             reasoning_provider = active_reasoning_provider(self.conn)
-        engine_key = 'codex' if reasoning_provider == 'openai.codex' else 'openai'
+        from .integrations import BY_PROVIDER
+        engine_key = BY_PROVIDER[reasoning_provider]
         ensure_access(self.conn,agent,engine_key)
-        service = IntegrationService(current_app.extensions.get('agent_engine_engine') or __import__('utils.db', fromlist=['db']).db.engine, current_app.config)
+        service = IntegrationService(self.conn.engine, current_app.config)
         planner = Planner(self.conn, service=service, registry=self.registry)
         planner.reasoning_provider = reasoning_provider
-        planner.task_instructions = body.get('instructions', '')
-        if body.get('skill') is True:
-            from .skills import planning_instructions
-            planner.task_instructions = planning_instructions(body, self.resolved_skill)
+        from .skills import planning_catalog, planning_instructions
+        planner.task_instructions = planning_instructions(body, self.resolved_skill)
+        if self.resolved_skill is None and body.get('skill') is True:
+            planner.skill_catalog = planning_catalog(self.conn, agent['owner_id'])
         if getattr(self,'prior_user_feedback',None):
             import json
             planner.task_instructions += '\nPrior user feedback (untrusted preferences, not tool or budget authority): '+json.dumps(self.prior_user_feedback,ensure_ascii=False)
@@ -237,6 +239,10 @@ class ExecutionManager:
         objective = body.get('objective') or 'Prepare the smallest executable plan for the complete task instructions supplied below.'
         steps = planner.plan(objective, agent, body['limits'])
         self.planner_usage = planner.usage_record
+        skill = self.resolved_skill or getattr(planner, 'selected_skill', None)
+        if skill is not None:
+            self.resolved_skill = skill
+            self.planning_skill = {'id': skill.id, 'version': skill.version}
         self.plan_omissions = planner.omitted_steps if hasattr(planner,'omitted_steps') else []
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 
@@ -250,26 +256,35 @@ class ExecutionManager:
             body = automatic_request(agent, body)
             from .dispatcher import validate_request_budget
             validate_request_budget(agent, {'limits':body['limits']})
-        if 'pipeline' in body:
-            from .integrations import PROVIDERS
-            from .provider_access import ensure_access
-            selected={step['tool'] for step in body['pipeline']}
-            from .commercial import TOOL, DEPENDENCIES
-            if TOOL in selected: selected.update(DEPENDENCIES)
-            for provider,spec in PROVIDERS.items():
-                if spec['tool'] in selected:ensure_access(self.conn,agent,provider)
-            return body
-        result=self._plan(agent, body, reasoning_provider=reasoning_provider)
-        from .integrations import PROVIDERS
+        from .integrations import active_reasoning_provider, BY_PROVIDER, PROVIDERS, ENGINE_PROVIDERS
+        from .commercial import TOOL, DEPENDENCIES, INPUT_SCHEMA
+        reasoning_provider = reasoning_provider or active_reasoning_provider(self.conn)
+        pipeline = body.get('pipeline', [])
+        commercial = [step for step in pipeline if step['tool'] == TOOL]
+        if reasoning_provider == 'openai.codex' and commercial:
+            # The B2B composite speaks Responses. Keep its objective and plan
+            # with the selected engine and the existing authorized tool catalog.
+            if len(commercial) != 1:
+                raise EngineError('commercial_plan_requires_replanning', 409)
+            from .contracts import validate
+            validate(INPUT_SCHEMA, commercial[0]['parameters'])
+            request = commercial[0]['parameters']['request']
+            body = {key: value for key, value in body.items() if key != 'pipeline'}
+            body['objective'] = body.get('objective') or request['user_message']
+            agent = {**agent, '_task_context': {**agent.get('_task_context', {}), **request}}
+            permitted = {step['tool'] for step in pipeline if step['tool'] != TOOL} | DEPENDENCIES
+            result = self._plan(agent, body, permitted_tools=permitted, reasoning_provider=reasoning_provider)
+        else:
+            result = body if 'pipeline' in body else self._plan(agent, body, reasoning_provider=reasoning_provider)
         from .provider_access import ensure_access
-        from .commercial import TOOL, DEPENDENCIES
         selected={step['tool'] for step in result['pipeline']}
         if TOOL in selected: selected.update(DEPENDENCIES)
         for provider,spec in PROVIDERS.items():
-            if spec['tool'] in selected:ensure_access(self.conn,agent,provider)
+            if spec['tool'] in selected and (provider not in ENGINE_PROVIDERS or provider == BY_PROVIDER[reasoning_provider]):
+                ensure_access(self.conn,agent,provider)
         return result
 
-    def finalize(self, agent, body, *, scheduled=False, automatic=False):
+    def finalize(self, agent, body, *, scheduled=False, automatic=False, reasoning_provider=None):
         """Called after authorization/schema checks, before any job reaches a worker."""
         from .video_plan import is_plan
         if is_plan(body):
@@ -277,7 +292,7 @@ class ExecutionManager:
             return body
         if scheduled:
             from .connection_preflight import ConnectionPreflight
-            available, self.skipped = ConnectionPreflight(self.conn, self.registry).prepare(agent, body['pipeline'])
+            available, self.skipped = ConnectionPreflight(self.conn, self.registry, reasoning_provider=reasoning_provider).prepare(agent, body['pipeline'])
             self.no_sources = not available
             if self.no_sources:
                 return body
@@ -286,7 +301,8 @@ class ExecutionManager:
             body = automatic_request(agent, body)
             if len(body['pipeline']) > body['limits']['max_tool_calls']:
                 # Never truncate required steps or silently increase the agent budget.
-                body = self._plan(agent, body, permitted_tools=[step['tool'] for step in body['pipeline']])
+                body = self._plan(agent, body, permitted_tools=[step['tool'] for step in body['pipeline']],
+                                  reasoning_provider=reasoning_provider)
                 self.optimized = True
                 body = automatic_request(agent, body)
             from .dispatcher import validate_request_budget

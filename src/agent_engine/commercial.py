@@ -61,8 +61,11 @@ class CommercialHandler:
         if not secret: raise EngineError('commercial_integration_unavailable',503)
         # Both standard integrations must pass their current checks. Credentials
         # stay in their respective services; no key is forwarded in the payload.
-        scraper, _, _, _ = self.providers.prepare(context, 'dpia-scraper')
-        ai, _, remaining, _ = self.providers.prepare(context, 'openai')
+        scraper, *_ = self.providers.prepare(context, 'dpia-scraper')
+        prepared = self.providers.prepare(context, 'openai')
+        ai, _, remaining = prepared[:3]
+        if len(prepared) == 5 and prepared[4] != 'openai':
+            raise EngineError('commercial_plan_requires_replanning', 409)
         budget = min(12000, remaining, ai['config']['max_output_tokens'])
         if budget < 16: raise EngineError('output_token_budget_exceeded',409)
         generation_timeout=min(ai['config']['timeout_seconds'],90)

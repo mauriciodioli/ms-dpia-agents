@@ -5,6 +5,7 @@ No DDL, provider calls or Redis connections. Construction performs no I/O.
 from dataclasses import dataclass
 from datetime import timedelta
 import json
+import logging
 import re
 from uuid import uuid4
 from sqlalchemy import select, insert, update, func, and_
@@ -15,6 +16,18 @@ from .dispatcher import Dispatcher
 from .errors import EngineError, LOCAL_NON_RETRYABLE
 from .state_store import transition_job
 from .tools import default_registry
+
+
+def attempts_used(conn, job, task=None):
+    """Count work attempts, keeping lease/attempt numbers monotonic across deferrals."""
+    scope = [m.tasks.c.owner_id == job['owner_id'], m.tasks.c.job_id == job['id']]
+    if task is not None:
+        scope.append(m.tasks.c.id == task['id'])
+    attempted = conn.execute(select(func.sum(m.tasks.c.attempt_count)).where(*scope)).scalar() or 0
+    deferred = conn.execute(select(func.count()).select_from(m.attempts.join(m.tasks, and_(
+        m.tasks.c.owner_id == m.attempts.c.owner_id, m.tasks.c.id == m.attempts.c.task_id)))
+        .where(*scope, m.attempts.c.state == 'DEFERRED')).scalar() or 0
+    return max(0, attempted - deferred)
 
 
 @dataclass(frozen=True)
@@ -131,32 +144,26 @@ class TaskBox:
             if expected is None:raise EngineError('mcp_catalog_changed',409)
             require_tool(conn,job['owner_id'],job['agent_id'],task['tool_id'],expected)
             return spec
-        from .integrations import BY_PROVIDER
-        if spec.provider in BY_PROVIDER:
+        from .integrations import BY_PROVIDER, job_reasoning_provider, require_enabled
+        shared_analysis = task['tool_id'] == 'openai.analysis'
+        provider = job_reasoning_provider(job) if shared_analysis else spec.provider
+        if provider in BY_PROVIDER:
             from .provider_access import revoked
-            if revoked(conn,agent,BY_PROVIDER[spec.provider]):raise EngineError('provider_access_revoked',403)
+            if revoked(conn, agent, BY_PROVIDER[provider]):
+                raise EngineError('provider_access_revoked', 403)
         if check_integration:
-            if task['tool_id'] == 'openai.analysis':
-                # The 'analysis' capability is shared by two mutually exclusive
-                # global reasoning engines (OpenAI Responses and Codex); it must
-                # stay available whichever one an admin has selected, not only
-                # when the tool's statically-registered 'openai.responses'
-                # provider happens to be the enabled one.
-                from .integrations import require_any_engine_enabled
-                require_any_engine_enabled(conn)
-            else:
-                from .integrations import require_enabled
-                require_enabled(conn, spec.provider)
+            require_enabled(conn, provider)
         if require_provider:
-            from .integrations import BY_PROVIDER
-            credential_filter = (m.connections.c.credential_ref == 'integration:' + BY_PROVIDER[spec.provider]
-                                 if spec.provider in BY_PROVIDER else True)
+            providers = ('openai.responses', 'openai.codex') if shared_analysis else (provider,)
+            credential_filter = (m.connections.c.credential_ref.in_(
+                ['integration:' + BY_PROVIDER[item] for item in providers])
+                if provider in BY_PROVIDER else True)
             permitted = conn.execute(select(m.connections.c.id).join(m.tool_grants, and_(
                 m.connections.c.owner_id == m.tool_grants.c.owner_id,
                 m.connections.c.id == m.tool_grants.c.connection_id)).where(
                     m.tool_grants.c.owner_id == job['owner_id'], m.tool_grants.c.agent_id == job['agent_id'],
                     m.tool_grants.c.tool_id == task['tool_id'], m.connections.c.enabled.is_(True),
-                    m.connections.c.provider_id == spec.provider, credential_filter).with_for_update()).first()
+                    m.connections.c.provider_id.in_(providers), credential_filter).with_for_update()).first()
             if permitted is None:
                 raise EngineError('provider_not_authorized', 403)
         return spec
@@ -169,7 +176,7 @@ class TaskBox:
         return conn.execute(select(m.tasks).where(m.tasks.c.owner_id == owner,
             m.tasks.c.id == task_id).with_for_update()).mappings().first()
 
-    def _event(self, conn, job, event_type, **changes):
+    def _event(self, conn, job, event_type, *, reason_code=None, **changes):
         revision = job['revision']+1
         count = conn.execute(update(m.jobs).where(m.jobs.c.owner_id == job['owner_id'],
             m.jobs.c.id == job['id'], m.jobs.c.revision == job['revision']).values(
@@ -177,7 +184,7 @@ class TaskBox:
         if count != 1:
             raise EngineError('revision_conflict', 409)
         conn.execute(insert(m.events).values(id=str(uuid4()), owner_id=job['owner_id'], job_id=job['id'],
-            sequence=revision, type=event_type, actor_type='SYSTEM', actor_id='task-box',
+            sequence=revision, type=event_type, actor_type='SYSTEM', actor_id='task-box', reason_code=reason_code,
             correlation_id=job['correlation_id'], created_at=self.now()))
 
     def _fail(self, conn, job, code):
@@ -211,65 +218,81 @@ class TaskBox:
 
     def claim(self, worker_id, capability, message, *, require_provider=True):
         """Return (LEASE|DEFER|ACK, lease). Redis supplies references, never input."""
+        def outcome(decision, reason, task=None, job=None):
+            from .integrations import job_reasoning_provider
+            logging.getLogger(__name__).info(
+                'Task claim status=%s reason=%s job=%s task=%s tool=%s engine=%s',
+                'SKIPPED' if decision == 'ACK' else decision, reason, message.job_id, message.task_id,
+                task['tool_id'] if task else None,
+                job_reasoning_provider(job) if job else None)
+            return decision, None
+
         with self.engine.begin() as conn:
             job = self._job(conn, message.owner_id, message.job_id)
             if job is None or job['state'] not in ('QUEUED', 'RUNNING'):
-                return 'ACK', None
+                return outcome('ACK', 'job_not_runnable', job=job)
             task = self._task(conn, job['owner_id'], message.task_id)
             source = conn.execute(select(m.outbox).where(m.outbox.c.owner_id == job['owner_id'],
                 m.outbox.c.id == message.outbox_id, m.outbox.c.job_id == job['id'],
                 m.outbox.c.task_id == message.task_id).with_for_update()).mappings().first()
             if task is None or task['job_id'] != job['id'] or source is None or source['capability'] != capability:
-                return 'ACK', None
+                return outcome('ACK', 'invalid_outbox_reference', task, job)
             if task['state'] in ('COMPLETED', 'FAILED', 'CANCELLED'):
-                return 'ACK', None
-            if (task['state'] != 'PENDING' or (task['next_attempt_at'] and task['next_attempt_at'] > self.now())
-                    or (task['provider_submission_state'] != 'NOT_SUBMITTED' and not
-                        (task['tool_id']=='dpia.video.produce' and task['provider_job_id']))):
-                return 'DEFER', None
+                return outcome('ACK', 'task_already_terminal', task, job)
             if job['deadline_at'] and job['deadline_at'] <= self.now():
                 self._fail(conn, job, 'JOB_DEADLINE_EXCEEDED')
-                return 'ACK', None
+                return outcome('ACK', 'JOB_DEADLINE_EXCEEDED', task, job)
+            if task['state'] != 'PENDING':
+                return outcome('DEFER', 'task_' + task['state'].lower(), task, job)
+            if task['next_attempt_at'] and task['next_attempt_at'] > self.now():
+                return outcome('DEFER', 'retry_not_due', task, job)
+            if (task['provider_submission_state'] != 'NOT_SUBMITTED' and not
+                    (task['tool_id'] == 'dpia.video.produce' and task['provider_job_id'])):
+                return outcome('DEFER', 'provider_submission_already_recorded', task, job)
             try:
                 spec = self.authorized(conn, job, task, require_provider=require_provider)
             except EngineError as error:
                 if error.code in ('agent_paused', 'integration_disabled'):
-                    return 'DEFER', None
+                    return outcome('DEFER', error.code, task, job)
                 self._fail(conn, job, error.code)
-                return 'ACK', None
+                return outcome('ACK', error.code, task, job)
             if spec.capability != capability:
-                return 'ACK', None
+                return outcome('ACK', 'capability_mismatch', task, job)
             previous = conn.execute(select(m.tasks).where(m.tasks.c.owner_id == job['owner_id'],
                 m.tasks.c.job_id == job['id'], m.tasks.c.position < task['position'])
                 .order_by(m.tasks.c.position).with_for_update()).mappings().all()
             skipped=job['configuration_snapshot'].get('dependency_bindings',{})
             if any(row['state'] != 'COMPLETED' and not (row['state']=='CANCELLED' and skipped.get(row['id'],{}).get('skipped')) for row in previous):
-                return 'DEFER', None
+                return outcome('DEFER', 'dependencies_not_ready', task, job)
             worker = conn.execute(select(m.workers).where(m.workers.c.id == worker_id).with_for_update()).mappings().first()
             if worker is None or capability not in worker['capabilities'] or worker['current_task_id'] is not None:
-                return 'DEFER', None
-            used = conn.execute(select(func.sum(m.tasks.c.attempt_count)).where(
-                m.tasks.c.owner_id == job['owner_id'], m.tasks.c.job_id == job['id'])).scalar() or 0
+                return outcome('DEFER', 'worker_not_available', task, job)
+            used = attempts_used(conn, job)
             budget = job['request_snapshot'].get('limits', {}).get('max_tool_calls', 0)
             if task['tool_id'] == 'dpia.test.echo':
                 budget *= (1 + min(job['correction_count'],
                     job['request_snapshot'].get('limits', {}).get('max_corrections', 0)))
-            if task['attempt_count'] >= self.policy.max_attempts or used >= budget:
+            if attempts_used(conn, job, task) >= self.policy.max_attempts or used >= budget:
                 self._fail(conn, job, 'TASK_ATTEMPT_BUDGET_EXCEEDED')
-                return 'ACK', None
+                return outcome('ACK', 'TASK_ATTEMPT_BUDGET_EXCEEDED', task, job)
             token, attempt_id = str(uuid4()), str(uuid4())
             version, number = task['lease_version']+1, task['attempt_count']+1
             conn.execute(update(m.tasks).where(m.tasks.c.owner_id == job['owner_id'], m.tasks.c.id == task['id'])
                 .values(state='RUNNING', lease_token=token, lease_version=version, attempt_count=number,
                         lease_until=self.now()+timedelta(seconds=self.policy.lease_seconds), next_attempt_at=None))
+            from .integrations import job_reasoning_provider
+            provider = (job_reasoning_provider(job) if task['tool_id'] == 'openai.analysis'
+                        else spec.provider)
             conn.execute(insert(m.attempts).values(id=attempt_id, owner_id=job['owner_id'], task_id=task['id'],
-                number=number, worker_id=worker_id, lease_token=token, provider_id=spec.provider,
+                number=number, worker_id=worker_id, lease_token=token, provider_id=provider,
                 state='RUNNING', started_at=self.now()))
             conn.execute(update(m.workers).where(m.workers.c.id == worker_id).values(
                 reported_state='BUSY', heartbeat_at=self.now(), current_task_id=task['id']))
             if job['state'] == 'QUEUED':
                 transition_job(conn, owner_id=job['owner_id'], job_id=job['id'], expected_revision=job['revision'],
                     target='RUNNING', actor_id=worker_id, now=self.now())
+            logging.getLogger(__name__).info('Task leased job=%s task=%s tool=%s provider=%s engine=%s',
+                job['id'], task['id'], task['tool_id'], provider, job_reasoning_provider(job))
             return 'LEASE', Lease(job['owner_id'], job['id'], task['id'], worker_id, token, version,
                 attempt_id, task['tool_id'], task['input_snapshot'].get('parameters', {}),
                 tuple(row['output'] for row in previous if row['state']=='COMPLETED'))
@@ -311,12 +334,18 @@ class TaskBox:
                      ((m.tasks.c.state=='RUNNING') & m.tasks.c.output.is_not(None)))).limit(1)).first()
                 if other:raise EngineError('VIDEO_PREVIOUS_OPERATION_UNRESOLVED',409)
             if expected_integration_revision is not None:
-                from .integrations import BY_PROVIDER
+                from .integrations import BY_PROVIDER, job_reasoning_provider
                 from .integration_models import integrations
+                from .video_plan import SCRIPT
+                provider = (job_reasoning_provider(job) if task['tool_id'] in ('openai.analysis', SCRIPT)
+                            else spec.provider)
                 current = conn.execute(select(integrations.c.revision).where(
-                    integrations.c.id == BY_PROVIDER.get(spec.provider)).with_for_update()).scalar()
+                    integrations.c.id == BY_PROVIDER.get(provider)).with_for_update()).scalar()
                 if current != expected_integration_revision:
                     raise EngineError('revision_conflict', 409)
+                if task['tool_id'] == SCRIPT:
+                    conn.execute(update(m.attempts).where(m.attempts.c.owner_id == lease.owner_id,
+                        m.attempts.c.id == lease.attempt_id).values(provider_id=provider))
             if task['provider_submission_state'] != 'NOT_SUBMITTED':
                 raise EngineError('provider_already_submitted', 409)
             conn.execute(update(m.tasks).where(m.tasks.c.owner_id == lease.owner_id,
@@ -372,10 +401,9 @@ class TaskBox:
             self._fail(conn,job,error_code);return
         if uncertain and task['tool_id']=='dpia.video.produce' and task['provider_job_id']:
             # A confirmed remote ID permits GET-only monitoring, never another POST.
-            used=conn.execute(select(func.sum(m.tasks.c.attempt_count)).where(
-                m.tasks.c.owner_id==job['owner_id'],m.tasks.c.job_id==job['id'])).scalar() or 0
+            used = attempts_used(conn, job)
             if (error_code in ('VIDEO_PROVIDER_GENERATION_FAILED','VIDEO_PROVIDER_INVALID_RESPONSE','VIDEO_CONFIGURATION_CHANGED')
-                    or task['attempt_count']>=self.policy.max_attempts or used>=job['request_snapshot']['limits']['max_tool_calls']):
+                    or attempts_used(conn, job, task)>=self.policy.max_attempts or used>=job['request_snapshot']['limits']['max_tool_calls']):
                 self._fail(conn,job,error_code or 'TASK_ATTEMPT_BUDGET_EXCEEDED');return
             due=self.now()+timedelta(seconds=2)
             conn.execute(update(m.tasks).where(m.tasks.c.id==task['id'],m.tasks.c.owner_id==job['owner_id']).values(
@@ -385,13 +413,13 @@ class TaskBox:
                 m.attempts.c.state=='RUNNING').values(state='RETRYABLE_ERROR',error_code=error_code or 'LEASE_EXPIRED',finished_at=self.now()))
             conn.execute(update(m.workers).where(m.workers.c.current_task_id==task['id']).values(current_task_id=None,reported_state='AVAILABLE'))
             self._rearm(conn,job,task,due)
-            self._event(conn,job,'TASK_RETRY_SCHEDULED')
+            self._event(conn,job,'TASK_RETRY_SCHEDULED',reason_code=error_code or 'LEASE_EXPIRED')
             return
         if not uncertain and error_code in LOCAL_NON_RETRYABLE:
             self._fail(conn,job,error_code)
             return
-        if not uncertain and task['attempt_count'] >= self.policy.max_attempts:
-            self._fail(conn, job, 'TASK_ATTEMPTS_EXHAUSTED')
+        if not uncertain and attempts_used(conn, job, task) >= self.policy.max_attempts:
+            self._fail(conn, job, error_code or 'TASK_ATTEMPTS_EXHAUSTED')
             return
         if not uncertain:
             used = conn.execute(select(func.sum(m.tasks.c.attempt_count)).where(
@@ -410,27 +438,31 @@ class TaskBox:
         conn.execute(update(m.attempts).where(m.attempts.c.owner_id == task['owner_id'],
             m.attempts.c.task_id == task['id'], m.attempts.c.state == 'RUNNING').values(
                 state='UNCERTAIN' if uncertain else 'RETRYABLE_ERROR',
-                error_code='PROVIDER_CONFIRMATION_REQUIRED' if uncertain else 'LEASE_EXPIRED' if recovery else error_code or 'HANDLER_FAILED',
+                error_code=error_code or ('PROVIDER_CONFIRMATION_REQUIRED' if uncertain else
+                                          'LEASE_EXPIRED' if recovery else 'HANDLER_FAILED'),
                 finished_at=self.now()))
         conn.execute(update(m.workers).where(m.workers.c.current_task_id == task['id']).values(
             current_task_id=None, reported_state='AVAILABLE'))
         if not uncertain:
             self._rearm(conn, job, task, due)
-        self._event(conn, job, 'TASK_UNCERTAIN' if uncertain else 'TASK_RECOVERED' if recovery else 'TASK_RETRY_SCHEDULED')
+        self._event(conn, job, 'TASK_UNCERTAIN' if uncertain else 'TASK_RECOVERED' if recovery else 'TASK_RETRY_SCHEDULED',
+                    reason_code=error_code or ('LEASE_EXPIRED' if recovery else 'HANDLER_FAILED'))
 
-    def defer_integration(self, lease):
+    def defer_integration(self, lease, reason_code='integration_disabled'):
         with self.engine.begin() as conn:
             job, task = self._owned(conn, lease)
             if task['provider_submission_state'] != 'NOT_SUBMITTED':
                 raise EngineError('provider_already_submitted', 409)
+            due = self.now() + timedelta(seconds=2)
             conn.execute(update(m.tasks).where(m.tasks.c.id == lease.task_id,
                 m.tasks.c.owner_id == lease.owner_id).values(state='PENDING', lease_token=None,
-                    lease_until=None, lease_version=m.tasks.c.lease_version + 1))
+                    lease_until=None, lease_version=m.tasks.c.lease_version + 1, next_attempt_at=due))
             conn.execute(update(m.attempts).where(m.attempts.c.id == lease.attempt_id,
-                m.attempts.c.owner_id == lease.owner_id).values(state='DEFERRED', finished_at=self.now()))
+                m.attempts.c.owner_id == lease.owner_id).values(state='DEFERRED', error_code=reason_code, finished_at=self.now()))
             conn.execute(update(m.workers).where(m.workers.c.id == lease.worker_id,
                 m.workers.c.current_task_id == lease.task_id).values(current_task_id=None, reported_state='AVAILABLE'))
-            self._event(conn, job, 'TASK_INTEGRATION_DEFERRED')
+            self._rearm(conn, job, task, due)
+            self._event(conn, job, 'TASK_INTEGRATION_DEFERRED', reason_code=reason_code)
 
     def failed(self, lease, *, error_code=None):
         if error_code is not None and (not isinstance(error_code,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,79}',error_code)):

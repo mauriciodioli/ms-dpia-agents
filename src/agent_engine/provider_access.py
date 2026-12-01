@@ -17,6 +17,10 @@ def connection_id(agent, provider):
 
 
 def revoked(conn, agent, provider):
+    # Existing owner opt-outs for the shared analysis capability still apply
+    # after changing its implementation to the private Codex Bridge.
+    if provider == 'codex' and revoked(conn, agent, 'openai'):
+        return True
     marker=conn.execute(select(m.connections.c.enabled).where(m.connections.c.id==connection_id(agent,provider),m.connections.c.owner_id==agent['owner_id'])).first()
     if marker is not None:return not marker.enabled
     spec=PROVIDERS[provider]

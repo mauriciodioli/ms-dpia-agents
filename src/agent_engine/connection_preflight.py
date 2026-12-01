@@ -1,7 +1,7 @@
 """Read-only connectivity checks for scheduled pipelines; never invokes tools."""
 from flask import current_app
 from .errors import EngineError
-from .integrations import IntegrationService, BY_PROVIDER
+from .integrations import IntegrationService, BY_PROVIDER, active_reasoning_provider, require_reasoning_engine
 from .provider_transport import probe
 from .mcp_catalog import require_tool
 from .mcp_service import MCPService
@@ -9,10 +9,11 @@ from .mcp_transport import MCPClient
 
 
 class ConnectionPreflight:
-    def __init__(self, conn, registry):
+    def __init__(self, conn, registry, *, reasoning_provider=None):
         self.conn, self.registry = conn, registry
         self.service = IntegrationService(conn.engine, current_app.config)
         self.mcp_discovery = {}
+        self.reasoning_provider = reasoning_provider
 
     def check(self, agent, step):
         identifier = step['tool']
@@ -37,6 +38,15 @@ class ConnectionPreflight:
                 raise EngineError('mcp_tool_unavailable', 502)
             return ('mcp', server['id'])
         provider = self.registry.tools[identifier].provider
+        if identifier == 'openai.analysis':
+            provider = self.reasoning_provider or active_reasoning_provider(self.conn)
+        if provider == 'openai.codex':
+            from .codex_transport import CodexBridgeHTTP
+            require_reasoning_engine(self.conn, provider, self.service.config)
+            self.service.valid_config('codex', self.service.row(self.conn, 'codex')['config'])
+            if not CodexBridgeHTTP(self.service.config).available():
+                raise EngineError('codex_bridge_unavailable', 503)
+            return ('provider', 'codex')
         key = BY_PROVIDER.get(provider)
         if key is None:
             if provider == 'local.test':
@@ -58,8 +68,7 @@ class ConnectionPreflight:
             # Probe a provider once per trigger, retaining every available step in order.
             spec = self.registry.tools[identifier]
             if identifier.startswith('mcp.'):
-                server, _, _ = require_tool(self.conn, agent['owner_id'], agent['id'], identifier)
-                key = ('mcp', server['id'], identifier)
+                key = ('mcp', identifier)
             else:
                 from .commercial import TOOL
                 key = ('composite',TOOL) if identifier==TOOL else ('provider',spec.provider)

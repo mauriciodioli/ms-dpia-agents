@@ -449,38 +449,52 @@ class CodexIntegrationTests(unittest.TestCase):
             self.assertIn('capability', spec)
 
 
-class CodexAdminTestRestrictionTests(unittest.TestCase):
-    """Codex *execution* must be restricted to interactive administrative
-    test requests -- a distinct, backend-enforced gate from merely being
-    able to reach the admin-only /integrations screen that selects the
-    global engine."""
+class CodexEnginePolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine('sqlite:///:memory:')
+        m.metadata.create_all(self.engine)
+        metadata.create_all(self.engine)
+        self.service = IntegrationService(self.engine, {'DPIA_CODEX_ENABLED': True})
+        self.addCleanup(self.engine.dispose)
 
-    def test_admin_session_non_scheduled_is_authorized(self):
-        from agent_engine.dispatcher import codex_admin_test_authorized
-        from agent_engine.auth import Principal, SCOPES
-        principal = Principal(1, 'SESSION', '1', SCOPES, True, frozenset(), True)
-        self.assertTrue(codex_admin_test_authorized(principal, None))
+    def test_responses_has_priority_when_both_engines_are_enabled(self):
+        from agent_engine.integrations import active_reasoning_provider
+        for provider in ('openai', 'codex'):
+            with self.engine.begin() as conn:
+                revision = self.service.row(conn, provider)['revision']
+            self.service.mutate(provider, revision, {'enabled': True}, 'admin-test', 'ENABLED')
+        with self.engine.connect() as conn:
+            self.assertEqual(active_reasoning_provider(conn), 'openai.responses')
 
-    def test_non_admin_session_is_rejected(self):
-        from agent_engine.dispatcher import codex_admin_test_authorized
-        from agent_engine.auth import Principal, SCOPES
-        principal = Principal(1, 'SESSION', '1', SCOPES, True, frozenset(), False)
-        self.assertFalse(codex_admin_test_authorized(principal, None))
-
-    def test_admin_scheduled_run_is_rejected(self):
-        """Scheduled/automatic runs must never qualify, even if somehow
-        marked admin: schedule_id alone defensively blocks it (in addition to
-        _scheduled_author never actually setting admin=True in practice)."""
-        from agent_engine.dispatcher import codex_admin_test_authorized
-        from agent_engine.auth import Principal, SCOPES
-        principal = Principal(1, 'SESSION', '1', SCOPES, True, frozenset(), True)
-        self.assertFalse(codex_admin_test_authorized(principal, 'schedule-1'))
-
-    def test_api_client_is_rejected_even_if_marked_admin(self):
-        from agent_engine.dispatcher import codex_admin_test_authorized
-        from agent_engine.auth import Principal, SCOPES
-        principal = Principal(1, 'API_CLIENT', 'client-1', SCOPES, True, frozenset(), True)
-        self.assertFalse(codex_admin_test_authorized(principal, None))
+    def test_codex_still_requires_a_server_opt_in(self):
+        from agent_engine.integrations import require_reasoning_engine
+        with self.engine.begin() as conn:
+            revision = self.service.row(conn, 'codex')['revision']
+        self.service.mutate('codex', revision, {'enabled': True}, 'admin-test', 'ENABLED')
+        with self.engine.connect() as conn:
+            with self.assertRaises(EngineError) as raised:
+                require_reasoning_engine(conn, 'openai.codex', {})
+            self.assertEqual(raised.exception.code, 'codex_disabled')
+            require_reasoning_engine(conn, 'openai.codex', self.service.config)
+    def test_scheduled_preflight_uses_bridge_without_inference_or_openai_credentials(self):
+        from flask import Flask
+        from agent_engine.connection_preflight import ConnectionPreflight
+        app = Flask(__name__)
+        app.config.update(DPIA_CODEX_ENABLED=True)
+        with self.engine.begin() as conn:
+            revision = self.service.row(conn, 'codex')['revision']
+        self.service.mutate('codex', revision, {'enabled': True}, 'admin-test', 'ENABLED')
+        spec = Mock(provider='openai.responses')
+        with self.engine.connect() as conn, app.app_context(), patch(
+            'agent_engine.connection_preflight.probe'
+        ) as probe, patch.object(CodexBridgeHTTP, 'available', return_value=True), patch.object(
+            CodexBridgeHTTP, 'request'
+        ) as inference:
+            preflight = ConnectionPreflight(conn, Mock(tools={'openai.analysis': spec}),
+                                            reasoning_provider='openai.codex')
+            self.assertEqual(preflight.check({}, {'tool': 'openai.analysis'}), ('provider', 'codex'))
+        probe.assert_not_called()
+        inference.assert_not_called()
 
 
 class PlannerEngineSelectionTests(unittest.TestCase):
@@ -494,8 +508,11 @@ class PlannerEngineSelectionTests(unittest.TestCase):
 
     def test_engine_key_defaults_to_openai(self):
         from agent_engine.planner import Planner
-        planner = Planner(Mock(), service=self.service, registry=Mock())
-        self.assertEqual(planner.engine_key, 'openai')
+        engine = create_engine('sqlite:///:memory:')
+        self.addCleanup(engine.dispose)
+        with engine.connect() as conn:
+            planner = Planner(conn, service=self.service, registry=Mock())
+            self.assertEqual(planner.engine_key, 'openai')
 
     def test_engine_key_switches_to_codex(self):
         from agent_engine.planner import Planner

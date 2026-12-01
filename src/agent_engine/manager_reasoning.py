@@ -186,8 +186,9 @@ def resume(box, owner, job_id):
                 # re-read from the live global toggle afterwards, so in-flight
                 # jobs keep their original engine even if an admin later flips
                 # the global OpenAI/Codex switch in /integrations.
-                reasoning_provider = job['configuration_snapshot'].get('reasoning_provider', 'openai.responses')
-                provider_key = 'codex' if reasoning_provider == 'openai.codex' else 'openai'
+                from .integrations import BY_PROVIDER, job_reasoning_provider
+                reasoning_provider = job_reasoning_provider(job)
+                provider_key = BY_PROVIDER[reasoning_provider]
                 row=service.row(conn,provider_key,lock=True)
                 service.valid_config(provider_key,row['config'])
                 # Codex is authenticated via CLI on the host, never via an
@@ -195,7 +196,7 @@ def resume(box, owner, job_id):
                 # OpenAI Responses being configured, credentialed or in quota.
                 secret=None if provider_key=='codex' else service.decrypt(row)
                 used=conn.execute(select(func.coalesce(func.sum(m.usage.c.output_tokens),0)).where(
-                    m.usage.c.job_id==job_id,m.usage.c.owner_id==owner,m.usage.c.verified.is_(True))).scalar_one()
+                    m.usage.c.job_id==job_id,m.usage.c.owner_id==owner,(m.usage.c.verified.is_(True) | (m.usage.c.evidence_source == 'CODEX_ESTIMATED')))).scalar_one()
                 budget=min(row['config']['max_output_tokens'],job['request_snapshot']['limits']['max_output_tokens']-token_count(used))
                 if budget<16:raise EngineError('MANAGER_REASONING_BUDGET_EXCEEDED',409)
                 if (job['deadline_at']-box.now()).total_seconds()<row['config']['timeout_seconds']+5:
@@ -203,8 +204,9 @@ def resume(box, owner, job_id):
                 count=len(job['configuration_snapshot'].get('manager_reasoning',{}))
                 ceiling=len(job['request_snapshot']['pipeline'])*(1+job['request_snapshot']['limits']['max_corrections'])
                 if count>=ceiling:raise EngineError('MANAGER_REASONING_BUDGET_EXCEEDED',409)
+                registry = box.registry.using(conn) if hasattr(box.registry, 'using') else box.registry
                 plan=[{'tool':t['tool_id'],'parameters':t['input_snapshot']['parameters'],
-                    'schema':box.registry.tools[t['tool_id']].input_schema} for t in following]
+                    'schema':registry.tools[t['tool_id']].input_schema} for t in following]
                 objective=job['request_snapshot'].get('objective') or job['request_snapshot'].get('instructions','')
                 original={'objective':objective,'instructions':job['request_snapshot'].get('instructions',''),
                     'authorized_next_steps':plan,
@@ -214,6 +216,8 @@ def resume(box, owner, job_id):
                     raise EngineError('MANAGER_REASONING_INPUT_BUDGET_EXCEEDED',409)
                 inputs,stats=compact(original,[t['output'] for t in completed],max_bytes=min(24000,token_bound-6000))
                 fingerprint=hashlib.sha256(encoded({'context':inputs,'state':[(t['id'],t['attempt_count']) for t in completed]})).hexdigest()
+                current_app.logger.info('Manager reasoning job=%s task=%s engine=%s tool=%s',
+                                        job_id, task['id'], reasoning_provider, task['tool_id'])
                 pending={**pending,'state':'STARTED','fingerprint':fingerprint,'provider':reasoning_provider,
                     'model':row['config']['model'],'output_budget':budget,'compaction':stats,
                     'uncertain_after':(box.now()+timedelta(seconds=row['config']['timeout_seconds']+5)).isoformat()}
@@ -251,6 +255,7 @@ def resume(box, owner, job_id):
                     .values(configuration_snapshot={**job['configuration_snapshot'],'manager_pending':pending}))
         apply(box,owner,job_id)
     except EngineError as error:
+        current_app.logger.warning('Manager reasoning failed job=%s code=%s', job_id, error.code)
         fail(box,owner,job_id,error.code)
     except Exception:
         # Never log external response/exception text. A durable STARTED intent
