@@ -8,7 +8,7 @@
   <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='images/LOGOS IA/favicon.ico') }}">
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/LOGOS IA/SVG/LOGO AZUL.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='agents-workspace.css') }}?v=10">
-  <script src="{{ url_for('static', filename='agents-workspace.js') }}?v=40" defer></script>
+  <script src="{{ url_for('static', filename='agents-workspace.js') }}?v=41" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#content">Saltar al contenido</a>
@@ -20,7 +20,7 @@
       <a href="/tasks" data-nav><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>Mis tareas</a>
       <a href="/settings" data-nav><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"/></svg></span>Configuración</a>
     </nav>
-    <div class="sidebar-bottom"><span class="small-dot"></span> <span id="sidebar-user">Tu cuenta</span></div>
+    <div class="sidebar-bottom"><span class="small-dot"></span> <span id="sidebar-user">Tu cuenta</span><p><a href="/billing" data-nav id="billing-nav" hidden>Billing &amp; Analytics</a></p></div>
   </aside>
   <div class="workspace">
     <header class="topbar">
