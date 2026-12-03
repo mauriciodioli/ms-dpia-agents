@@ -255,12 +255,23 @@ def _project(conn, schedule):
                     entry['content'] = content
                     entry['task_id'] = last['tasks'][-1]['id'] if last['tasks'] else None
 
+    # Commercial operation completion is distinct from verification of the
+    # whole business report. Preserve the underlying job and assessment.
+    for entry in operations.values():
+        assessment = entry.get('assessment') or {}
+        entry['execution_state'] = entry.get('state')
+        if (entry.get('state') in ('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY')
+                and entry.get('text') and assessment.get('manager_decision') == 'ACCEPT'
+                and assessment.get('review_status') != 'REJECTED'):
+            entry['state'] = 'COMPLETED'
+            entry['completion_basis'] = 'MANAGER_ACCEPTED'
     for operation in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS):
         entry = operations.setdefault(str(operation), {})
         dependencies = (tuple(map(int, DEPENDENCIES)) if operation == CONTENT
                         else (CONTENT,) if operation == IMAGES else (CONTENT, IMAGES) if operation == PUBLICATION else FOLLOWUPS[operation][0])
         missing = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
         registered = bool(entry.get('schedule_id')) and entry.get('schedule_id') != root
+        entry['continuation_supported'] = True
         entry['dependencies'] = list(dependencies)
         entry['waiting_for'] = missing
         entry['can_continue'] = (not missing and not entry.get('text') and not entry.get('submission_uncertain') and
@@ -270,6 +281,7 @@ def _project(conn, schedule):
             if not configured():
                 entry['can_continue'] = False
                 entry.setdefault('state', 'PENDING_INTEGRATION')
+                entry.setdefault('error', 'business_image_disabled')
             elif not missing and not (operations[str(CONTENT)].get('content') or {}).get('visual_direction'):
                 entry['can_continue'] = False
                 entry.setdefault('state', 'WAITING_DEPENDENCY')
@@ -300,7 +312,9 @@ def _dependency_ready(entry, operation):
         return False
     if operation in (CONTENT, 23):
         assessment = entry.get('assessment') or {}
-        return assessment.get('review_status') == 'ACCEPTED' or entry.get('state') == 'APPROVED'
+        return (assessment.get('review_status') != 'REJECTED' and
+                (assessment.get('manager_decision') == 'ACCEPT' or
+                 assessment.get('review_status') == 'ACCEPTED' or entry.get('state') == 'APPROVED'))
     return True
 
 
