@@ -245,3 +245,11 @@ jobs:
               test "$(docker inspect --format '{{.RestartCount}}' "$name")" = 0
               echo "RUNNING: $name"
             done
+            sleep 8
+            for name in ms202612agents-dispatcher ms202612agents-outbox ms202612agents-worker-local ms202612agents-worker-scraper ms202612agents-worker-video; do
+              test "$(docker inspect --format '{{.State.Running}}' "$name")" = true
+              test "$(docker inspect --format '{{.RestartCount}}' "$name")" = 0
+              echo "RUNNING: $name"
+            done
+
+            docker image prune -a -f --filter "until=1h"
