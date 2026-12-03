@@ -142,6 +142,12 @@ class TaskBox:
         spec = registry.tools.get(task['tool_id'])
         if spec is None:
             raise EngineError('unknown_tool', 403)
+        business_codex = (task['tool_id'] == 'openai.analysis'
+                          and job['configuration_snapshot'].get('business_author')
+                          and job['configuration_snapshot'].get('reasoning_provider') == 'openai.codex')
+        if business_codex:
+            from dataclasses import replace
+            spec = replace(spec, provider='openai.codex')
         if task['tool_id'].startswith('mcp.'):
             principal.require('mcp:execute')
             from .mcp_catalog import require_tool
@@ -154,7 +160,7 @@ class TaskBox:
             from .provider_access import revoked
             if revoked(conn,agent,BY_PROVIDER[spec.provider]):raise EngineError('provider_access_revoked',403)
         if check_integration:
-            if task['tool_id'] == 'openai.analysis':
+            if task['tool_id'] == 'openai.analysis' and not business_codex:
                 # The 'analysis' capability is shared by two mutually exclusive
                 # global reasoning engines (OpenAI Responses and Codex); it must
                 # stay available whichever one an admin has selected, not only

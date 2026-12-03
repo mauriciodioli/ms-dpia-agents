@@ -9,10 +9,11 @@ from .mcp_transport import MCPClient
 
 
 class ConnectionPreflight:
-    def __init__(self, conn, registry):
+    def __init__(self, conn, registry, *, business_codex=False):
         self.conn, self.registry = conn, registry
         self.service = IntegrationService(conn.engine, current_app.config)
         self.mcp_discovery = {}
+        self.business_codex = business_codex
 
     def check(self, agent, step):
         identifier = step['tool']
@@ -36,6 +37,15 @@ class ConnectionPreflight:
             if not any(row.get('name') == tool['tool_name'] for row in tools):
                 raise EngineError('mcp_tool_unavailable', 502)
             return ('mcp', server['id'])
+        if identifier == 'openai.analysis' and self.business_codex:
+            from .codex_transport import CodexBridgeHTTP
+            row = self.service.row(self.conn, 'codex')
+            if not row['enabled']:
+                raise EngineError('integration_disabled', 409)
+            self.service.valid_config('codex', row['config'])
+            if not CodexBridgeHTTP(self.service.config).available():
+                raise EngineError('codex_bridge_unavailable', 503)
+            return ('provider', 'codex')
         provider = self.registry.tools[identifier].provider
         key = BY_PROVIDER.get(provider)
         if key is None:

@@ -33,6 +33,7 @@ class Planner:
         # before calling plan()); defaults to OpenAI Responses for any other
         # direct caller that doesn't set it explicitly.
         self.reasoning_provider = 'openai.responses'
+        self.business_author = None
 
     @property
     def engine_key(self):
@@ -90,6 +91,13 @@ class Planner:
             tools = [tool for tool in tools if tool['id'] in selected]
         if hasattr(self, 'permitted_tools'):
             tools = [tool for tool in tools if tool['id'] in self.permitted_tools]
+        if self.business_author:
+            from .business_progress import ACTOR, PREPARATION
+            kinds = {'analysis'} if self.business_author == PREPARATION else {'analysis', 'web_search', 'web_fetch', 'product_search'}
+            tools = [tool for tool in tools if tool['kind'] in kinds]
+            search_ids = {tool['id'] for tool in tools if tool['kind'] in ('web_search', 'product_search')}
+            if self.business_author == ACTOR and not search_ids:
+                raise EngineError('business_sources_unavailable', 409)
         if not tools:
             raise EngineError('planner_no_available_tools', 409)
         config = self.service.row(self.conn, self.engine_key)
@@ -127,6 +135,9 @@ class Planner:
             payload['execution_sources'] = agent['_execution_sources']
         if hasattr(self, 'task_instructions'):
             payload['task_instructions'] = self.task_instructions
+        if self.business_author:
+            instructions += (' End with one native openai.analysis step. Use only the authorized sources supplied. '
+                             'If analysis is the only available tool, do not request new research.')
         max_output_tokens = min(1800, config['config']['max_output_tokens'], limits['max_output_tokens'])
         if max_output_tokens < 250:
             raise EngineError('planner_insufficient_token_budget', 409)
@@ -134,6 +145,11 @@ class Planner:
             parsed = self._plan_via_codex(config, instructions, payload, schema)
         else:
             parsed = self._plan_via_openai(config, secret, instructions, payload, schema, max_output_tokens)
+        if self.business_author:
+            steps = parsed['steps']
+            if (not steps or steps[-1]['tool'] != 'openai.analysis'
+                    or (self.business_author == ACTOR and not any(step['tool'] in search_ids for step in steps[:-1]))):
+                raise EngineError('business_report_plan_incomplete', 409)
         # Validate against real schemas and reject hallucinated parameters.
         validated = []
         self.omitted_steps = []
@@ -144,6 +160,15 @@ class Planner:
                 raise EngineError('planner_invalid_response', 502) from None
             if not isinstance(parameters, dict):
                 raise EngineError('planner_invalid_response', 502)
+            if self.business_author and step['tool'] == 'openai.analysis':
+                from .business_progress import ACTOR, CONTENT_INSTRUCTIONS, OPERATIONS
+                if self.business_author == ACTOR:
+                    instructions = ('Entregá una línea por sección con el marcador exacto [op-NN], '
+                                    'con evidencia o estimaciones identificadas. Si falta evidencia, escribí SIN EVIDENCIA. '
+                                    'Secciones: ' + json.dumps(OPERATIONS, ensure_ascii=False))
+                else:
+                    instructions = CONTENT_INSTRUCTIONS
+                parameters['instructions'] = instructions
             normalized = {'tool':step['tool'], 'parameters':parameters}
             from .adaptive_steps import real_reference, references
             if any(not real_reference(url) for url in references(parameters)):

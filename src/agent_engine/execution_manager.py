@@ -35,6 +35,7 @@ class ExecutionManager:
         self.skipped = []
         self.no_sources = False
         self.optimized = False
+        self.business_author = None
 
     def resolve_context(self, agent, body):
         from .context_matching import resolve
@@ -43,6 +44,11 @@ class ExecutionManager:
     def evaluate_step(self, job, task, output, following):
         """Authorize advancement; sufficiency never implies factual verification."""
         from .contracts import RESULT, validate
+        from .business_progress import PREPARATION, content_from_summary
+        if job['configuration_snapshot'].get('business_author') == PREPARATION:
+            if task['tool_id'] == 'openai.analysis' and not following and content_from_summary(output.get('summary')):
+                return 'ACCEPT', 'BUSINESS_CONTENT_PREPARED'
+            return 'REJECT', 'BUSINESS_CONTENT_INVALID'
         from .script_adjustment import TOOL, output_valid
         if task['tool_id'] == TOOL:
             params = task['input_snapshot']['parameters']
@@ -70,6 +76,8 @@ class ExecutionManager:
             if not output or re.search(r'producto|reventa|revender|emple|vacante|laboral|trabajo',objective.casefold()):
                 return ('CONTINUE','RESULT_REQUIRES_AUTHORIZED_STAGE') if following else ('REJECT','RESULT_OBJECTIVE_NOT_SATISFIED')
             return ('CONTINUE', 'NEXT_AUTHORIZED_STAGE_REQUIRED') if following else ('ACCEPT', 'PLAN_COMPLETED')
+        if job['request_snapshot'].get('skill_id') == 'business-creation' and following:
+            return 'CONTINUE', 'NEXT_AUTHORIZED_STAGE_REQUIRED'
         from .adaptive_steps import commercial_objective
         raw=task.get('output') or output
         empty_search=any(key in raw and raw[key]==[] for key in ('items','results'))
@@ -231,6 +239,7 @@ class ExecutionManager:
         service = IntegrationService(current_app.extensions.get('agent_engine_engine') or __import__('utils.db', fromlist=['db']).db.engine, current_app.config)
         planner = Planner(self.conn, service=service, registry=self.registry)
         planner.reasoning_provider = reasoning_provider
+        planner.business_author = self.business_author
         planner.task_instructions = body.get('instructions', '')
         if body.get('skill') is True:
             from .skills import planning_instructions
@@ -275,6 +284,8 @@ class ExecutionManager:
         selected={step['tool'] for step in result['pipeline']}
         if TOOL in selected: selected.update(DEPENDENCIES)
         for provider,spec in PROVIDERS.items():
+            if self.business_author and provider == 'openai':
+                continue
             if spec['tool'] in selected:ensure_access(self.conn,agent,provider)
         return result
 
@@ -286,7 +297,7 @@ class ExecutionManager:
             return body
         if scheduled:
             from .connection_preflight import ConnectionPreflight
-            available, self.skipped = ConnectionPreflight(self.conn, self.registry).prepare(agent, body['pipeline'])
+            available, self.skipped = ConnectionPreflight(self.conn, self.registry, business_codex=bool(self.business_author)).prepare(agent, body['pipeline'])
             self.no_sources = not available
             if self.no_sources:
                 return body

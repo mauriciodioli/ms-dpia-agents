@@ -166,13 +166,18 @@ class Dispatcher:
                     adjustment = definition
             if adjustment is None:
                 raise EngineError('tool_not_authorized', 403)
-        reasoning_provider = 'openai.codex' if adjustment else active_reasoning_provider(self.conn)
-        # Effectively restricts Codex *execution* (not merely who can reach
-        # /integrations) to interactive administrative test requests, before
-        # any planning or job creation, so Codex can never be reached by
-        # production/commercial or scheduled traffic even while an
-        # administrator has it selected as the global engine.
-        if reasoning_provider == 'openai.codex' and not adjustment and not codex_admin_test_authorized(principal, schedule_id):
+        business_author = None
+        if schedule_id is not None and body.get('skill_id') == 'business-creation':
+            from .business_progress import ACTOR, PREPARATION
+            definition = self.conn.execute(select(m.schedules.c.definition).where(
+                m.schedules.c.id == schedule_id, m.schedules.c.owner_id == principal.owner_id,
+                m.schedules.c.agent_id == agent_id)).scalar()
+            author = (definition or {}).get('author', {})
+            if author.get('kind') == 'PWA_SERVICE' and author.get('actor_id') in (ACTOR, PREPARATION):
+                business_author = author['actor_id']
+        reasoning_provider = 'openai.codex' if adjustment or business_author else active_reasoning_provider(self.conn)
+        if (reasoning_provider == 'openai.codex' and not adjustment and not business_author
+                and not codex_admin_test_authorized(principal, schedule_id)):
             raise EngineError('codex_restricted_to_admin_tests', 403)
         key = idempotency_key(key)
         fingerprint = request_hash(body)
@@ -208,6 +213,7 @@ class Dispatcher:
         # Generate job_id early for planner token tracking
         job_id = str(uuid4())
         manager = ExecutionManager(self.conn, self.registry)
+        manager.business_author = business_author
         from .result_assessment import previous_feedback
         manager.prior_user_feedback = previous_feedback(self.conn, dict(id=job_id,owner_id=principal.owner_id,agent_id=agent_id,legacy_task_id=legacy_task_id,schedule_id=schedule_id,created_at=self.now))
         if adjustment:
@@ -259,7 +265,8 @@ class Dispatcher:
                 # Snapshotted once at creation from the global engine toggle in
                 # /integrations; in-flight jobs keep this value for their entire
                 # lifecycle even if an admin later flips the global switch.
-                'reasoning_provider': reasoning_provider},
+                'reasoning_provider': reasoning_provider,
+                **({'business_author': business_author} if business_author else {})},
             priority=body.get('priority', 0), progress=None, execute_at=execution,
             deliver_not_before=utc(body['deliver_not_before']) if 'deliver_not_before' in body else execution,
             deadline_at=deadline, created_at=self.now, updated_at=self.now)
