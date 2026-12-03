@@ -15,6 +15,7 @@ def init_app(app):
     from .mcp_oauth import api as mcp_oauth_api
     from . import video_cost_api
     from . import integration_api  # Register routes before blueprint registration.
+    from . import script_adjustment
     app.register_blueprint(api)
     app.register_blueprint(admin)
     from .developer_portal import portal

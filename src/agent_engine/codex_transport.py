@@ -66,7 +66,7 @@ class CodexBridgeHTTP:
             data.extend(chunk)
         return data
 
-    def request(self, prompt, objective, model, timeout=None):
+    def request(self, prompt, objective, model, timeout=None, *, text_only=False):
         """Send a request to the Codex Bridge and return the response.
 
         Args:
@@ -92,6 +92,9 @@ class CodexBridgeHTTP:
             'model': model,
             'timeout_seconds': timeout,
         }
+
+        if text_only:
+            body['text_only'] = True
 
         try:
             serialized = json.dumps(body, allow_nan=False, ensure_ascii=False).encode('utf-8')
@@ -148,6 +151,8 @@ class CodexBridgeHTTP:
                 if not isinstance(response_data.get('output'), dict) or response_data.get('model') != model:
                     raise EngineError('codex_invalid_response', 502)
 
+                if text_only and response_data.get('text_only_verified') is not True:
+                    raise EngineError('isolation_unavailable', 503)
                 return response_data
 
         except socket.timeout:

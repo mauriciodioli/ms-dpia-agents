@@ -36,7 +36,7 @@ def activate_pwa():
     verify_hmac(PATH)
     arguments()
     body = json_body()
-    if body.get('operation') in ('start_business', 'business_progress'):
+    if body.get('operation') in ('start_business', 'business_progress', 'continue_business'):
         from .business_progress import business_progress
         return business_progress(body), 200
     if body.get('operation') == 'billing_policy':

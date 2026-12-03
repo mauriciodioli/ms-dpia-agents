@@ -27,6 +27,12 @@ python3() {
 }
 sleep() { return 0; }
 stat() { echo 612; }
+sudo() {
+  case "$1 $2" in
+    '-n test'|'-n stat') shift; "$@" ;;
+    *) return 99 ;;
+  esac
+}
 docker() {
   printf 'DOCKER %s\n' "$*" >&2
   case "$1 $2" in
@@ -47,7 +53,7 @@ docker() {
         *) return 99 ;;
       esac ;;
     'pull '*) builtin test "$SCENARIO" != pull_failure ;;
-    'stop '*|'rm '*|'run '*|'exec '*) return 0 ;;
+    'stop '*|'rm '*|'run '*|'exec '*|'image prune') return 0 ;;
     *) return 99 ;;
   esac
 }

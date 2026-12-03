@@ -31,6 +31,7 @@ class Planner:
         self.reasoning_provider = None
         self.selected_skill = None
         self.skill_catalog = {}
+        self.business_author = None
 
     @property
     def engine_key(self):
@@ -66,6 +67,13 @@ class Planner:
                 'schema': self.registry.tools[TOOL].input_schema})
         return result
 
+    @staticmethod
+    def plan_script_adjustment(body, parameters):
+        from .script_adjustment import TOOL, input_valid
+        if not input_valid(parameters):
+            raise EngineError('invalid_script_adjustment_input', 422)
+        return {**body, 'pipeline': [{'tool': TOOL, 'parameters': parameters}]}
+
     def plan(self, objective, agent, limits, job_id=None):
         if not isinstance(objective, str) or not 1 <= len(objective.strip()) <= 4000:
             raise EngineError('invalid_objective')
@@ -82,7 +90,11 @@ class Planner:
             tools = [tool for tool in tools if tool['id'] in self.permitted_tools]
         # Business creation uses native Agents tools, never the legacy B2B generator.
         from .commercial import TOOL
-        if getattr(self, 'native_business', False):
+        from .business_progress import PREPARATION
+        content_preparation = self.business_author == PREPARATION
+        if content_preparation:
+            tools = [tool for tool in tools if tool['kind'] == 'analysis']
+        elif getattr(self, 'native_business', False):
             tools = [tool for tool in tools if tool['kind'] in ('web_search', 'web_fetch', 'analysis')]
         if not tools:
             raise EngineError('planner_no_available_tools', 409)
@@ -139,7 +151,10 @@ class Planner:
                              'Never select dpia.commercial.search for business creation; it delegates reasoning to B2B. '
                              'Keep all reasoning in Agents and distinguish estimates from verified evidence.')
         business_report = None
-        if getattr(self, 'native_business', False):
+        if content_preparation:
+            instructions += (' Return one native openai.analysis step using only the supplied results. '
+                             'Do not request new research.')
+        elif getattr(self, 'native_business', False):
             from .business_progress import OPERATIONS
             if not any(tool['kind'] in ('web_search', 'product_search') for tool in tools):
                 raise EngineError('business_sources_unavailable', 409)
@@ -166,7 +181,9 @@ class Planner:
         if (getattr(self, 'native_business', False) or getattr(self.selected_skill, 'id', None) == 'business-creation') and any(step['tool'] == TOOL for step in parsed['steps']):
             raise EngineError('business_external_reasoning_not_allowed', 409)
         steps = parsed['steps']
-        if business_report and (steps[-1]['tool'] != 'openai.analysis' or not any(
+        if content_preparation and [step['tool'] for step in steps] != ['openai.analysis']:
+            raise EngineError('business_report_plan_incomplete', 409)
+        if business_report and (not steps or steps[-1]['tool'] != 'openai.analysis' or not any(
                 any(tool['id'] == step['tool'] and tool['kind'] in ('web_search', 'product_search') for tool in tools)
                 for step in steps[:-1])):
             raise EngineError('business_report_plan_incomplete', 409)
@@ -180,7 +197,10 @@ class Planner:
                 raise EngineError('planner_invalid_response', 502) from None
             if not isinstance(parameters, dict):
                 raise EngineError('planner_invalid_response', 502)
-            if business_report and index == len(steps) - 1:
+            if content_preparation:
+                from .business_progress import CONTENT_INSTRUCTIONS
+                parameters['instructions'] = CONTENT_INSTRUCTIONS
+            elif business_report and index == len(steps) - 1:
                 previous = parameters.get('instructions', '')
                 if not isinstance(previous, str):
                     raise EngineError('planner_invalid_response', 502)

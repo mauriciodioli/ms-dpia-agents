@@ -37,6 +37,7 @@ class ExecutionManager:
         self.optimized = False
         self.resolved_skill = None
         self.planning_skill = None
+        self.business_author = None
 
     def resolve_context(self, agent, body):
         from .context_matching import resolve
@@ -45,6 +46,17 @@ class ExecutionManager:
     def evaluate_step(self, job, task, output, following):
         """Authorize advancement; sufficiency never implies factual verification."""
         from .contracts import RESULT, validate
+        from .business_progress import PREPARATION, content_from_summary
+        if (job.get('configuration_snapshot') or {}).get('business_author') == PREPARATION:
+            if task['tool_id'] == 'openai.analysis' and not following and content_from_summary(output.get('summary')):
+                return 'ACCEPT', 'BUSINESS_CONTENT_PREPARED'
+            return 'REJECT', 'BUSINESS_CONTENT_INVALID'
+        from .script_adjustment import TOOL, output_valid
+        if task['tool_id'] == TOOL:
+            params = task['input_snapshot']['parameters']
+            if not following and output_valid(output.get('summary'), params['duration_seconds']):
+                return 'ACCEPT', 'SCRIPT_ADJUSTED'
+            return 'REJECT', 'SCRIPT_ADJUSTMENT_INVALID'
         from .video_plan import SCRIPT,PRODUCE
         if task['tool_id']==SCRIPT:
             from .video_worker import prior_script
@@ -230,6 +242,7 @@ class ExecutionManager:
         planner = Planner(self.conn, service=service, registry=self.registry)
         planner.reasoning_provider = reasoning_provider
         planner.native_business = getattr(self.resolved_skill, 'id', None) == 'business-creation'
+        planner.business_author = self.business_author
         from .skills import planning_catalog, planning_instructions
         planner.task_instructions = planning_instructions(body, self.resolved_skill)
         if self.resolved_skill is None and body.get('skill') is True:
@@ -249,7 +262,10 @@ class ExecutionManager:
         self.plan_omissions = planner.omitted_steps if hasattr(planner,'omitted_steps') else []
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 
-    def prepare(self, agent, body, job_id=None, *, automatic=False, reasoning_provider=None):
+    def prepare(self, agent, body, job_id=None, *, automatic=False, reasoning_provider=None,
+                script_adjustment=None):
+        if script_adjustment is not None:
+            return Planner.plan_script_adjustment(body, script_adjustment['parameters'])
         if body.get('skill') is True:
             from .skills import resolve
             self.resolved_skill = resolve(body, self.conn, agent['owner_id'])
