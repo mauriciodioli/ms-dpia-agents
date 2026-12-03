@@ -47,7 +47,7 @@ class Dispatcher:
         self.now = now or now_utc()
         self.registry = registry or default_registry(conn=conn)
 
-    def _prepare(self, agent, body, *, check_budget=True, script_adjustment=False):
+    def _prepare(self, agent, body, *, check_budget=True, script_adjustment=False, business_tool=None):
         from .pause_control import require_unpaused
         require_unpaused(self.conn, agent)
         validate(REQUEST_CREATE, body)
@@ -58,7 +58,14 @@ class Dispatcher:
                 raise EngineError('invalid_script_adjustment_plan', 403)
             self.registry.validate_step(body['pipeline'][0], {ADJUST})
             return body, {ADJUST}
-        if any(step['tool'] == ADJUST for step in body['pipeline']):
+        from .image_worker import TOOL as IMAGE
+        from .publication_worker import TOOL as PUBLICATION
+        if business_tool:
+            validate_request_budget(agent, body)
+            for step in body['pipeline']:
+                self.registry.validate_step(step, {business_tool})
+            return body, {business_tool}
+        if any(step['tool'] in (ADJUST, IMAGE, PUBLICATION) for step in body['pipeline']):
             raise EngineError('tool_not_authorized', 403)
         allowed = set(self.conn.execute(select(m.agent_capabilities.c.tool_id).where(
             m.agent_capabilities.c.owner_id == agent['owner_id'],
@@ -200,6 +207,12 @@ class Dispatcher:
                 and author.get('actor_id') == PREPARATION and definition.get('business_content_parent')):
             business_author = PREPARATION
             business_operation = definition.get('business_operation_id', CONTENT)
+        from .image_worker import OPERATION as IMAGES, TOOL as IMAGE_TOOL
+        from .publication_worker import OPERATION as PUBLICATION, TOOL as PUBLICATION_TOOL
+        business_images = definition.get('business_image_direction') if business_operation == IMAGES else None
+        business_publication = definition.get('business_publication') if business_operation == PUBLICATION else None
+        business_tool = IMAGE_TOOL if business_images is not None else PUBLICATION_TOOL if business_publication is not None else None
+
         reasoning_provider = ('openai.codex' if adjustment or business_author
                               else active_reasoning_provider(self.conn))
         from .execution_manager import ExecutionManager
@@ -216,7 +229,11 @@ class Dispatcher:
                 raise EngineError('provider_not_authorized', 403)
         agent, context_match = (agent, {}) if adjustment else manager.resolve_context(agent, body)
         automatic = legacy_task_id is not None
-        if adjustment:
+        if business_publication is not None:
+            effective_body = manager.prepare(agent, body, business_publication=business_publication)
+        elif business_images is not None:
+            effective_body = manager.prepare(agent, body, business_images=business_images)
+        elif adjustment:
             effective_body = manager.prepare(agent, body, script_adjustment=adjustment)
         else:
             effective_body = manager.prepare(agent, body, job_id=job_id, automatic=automatic,
@@ -225,14 +242,14 @@ class Dispatcher:
         from .video_plan import is_plan
         if is_plan(effective_body):principal.require('rest:write')
         prepared, allowed = self._prepare(agent, effective_body, check_budget=schedule_id is None,
-                                          script_adjustment=bool(adjustment))
-        if not adjustment:
+                                          script_adjustment=bool(adjustment), business_tool=business_tool)
+        if not adjustment and not business_tool:
             prepared = manager.finalize(agent, prepared, scheduled=schedule_id is not None, automatic=automatic,
                                         reasoning_provider=reasoning_provider)
         skipped, no_sources = manager.skipped, manager.no_sources
         if not no_sources:
             # Revalidate optimized parameters and authorization before persistence.
-            prepared, allowed = self._prepare(agent, prepared, script_adjustment=bool(adjustment))
+            prepared, allowed = self._prepare(agent, prepared, script_adjustment=bool(adjustment), business_tool=business_tool)
         else:
             validate_request_budget(agent, {**prepared, 'pipeline': []})
         execution = utc(body['execute_at']) if 'execute_at' in body else self.now

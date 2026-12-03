@@ -49,6 +49,16 @@ class ExecutionManager:
         from .contracts import RESULT, validate
         from .business_progress import CONTENT, PREPARATION, content_from_summary
         snapshot = job.get('configuration_snapshot') or {}
+        from .image_worker import OPERATION as IMAGES, TOOL as IMAGE, image_finding
+        if snapshot.get('business_operation_id') == IMAGES:
+            if task['tool_id'] != IMAGE or not any(image_finding(finding['text']) for finding in output.get('findings', ())):
+                return 'REJECT', 'BUSINESS_IMAGE_INVALID'
+            return ('CONTINUE', 'BUSINESS_IMAGE_READY') if following else ('ACCEPT', 'BUSINESS_GALLERY_READY')
+        from .publication_worker import OPERATION as PUBLICATION, TOOL as PUBLISH, publication_finding
+        if snapshot.get('business_operation_id') == PUBLICATION:
+            accepted = task['tool_id'] == PUBLISH and not following and any(
+                publication_finding(finding['text']) for finding in output.get('findings', ()))
+            return ('ACCEPT', 'BUSINESS_PUBLICATION_READY') if accepted else ('REJECT', 'BUSINESS_PUBLICATION_INVALID')
         if snapshot.get('business_author') == PREPARATION:
             summary = output.get('summary')
             if task['tool_id'] != 'openai.analysis' or following:
@@ -272,7 +282,11 @@ class ExecutionManager:
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 
     def prepare(self, agent, body, job_id=None, *, automatic=False, reasoning_provider=None,
-                script_adjustment=None):
+                script_adjustment=None, business_images=None, business_publication=None):
+        if business_publication is not None:
+            return Planner.plan_business_publication(body, business_publication)
+        if business_images is not None:
+            return Planner.plan_business_images(body, business_images)
         if script_adjustment is not None:
             return Planner.plan_script_adjustment(body, script_adjustment['parameters'])
         if body.get('skill') is True:

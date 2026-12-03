@@ -701,6 +701,23 @@ class CodexBridgeService:
                 except (ValueError, UnicodeError, RecursionError):
                     self._send(client, error('invalid_json'))
                     return
+                if isinstance(request, dict) and request.get('operation') == 'read_image':
+                    reference = request.get('reference')
+                    if (set(request) != {'operation', 'reference'} or not self.config.enabled
+                            or not self.config.image_enabled or not self.isolation_verified
+                            or not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{32}', reference)):
+                        self._send(client, error('image_artifact_unavailable'))
+                        return
+                    try:
+                        home = Path(self._cli_environment()['HOME']).resolve(strict=True)
+                        directory = home / 'bridge-image-artifacts'
+                        data = read_image_path(str(directory / (reference + '.png')), (directory,))
+                    except (OSError, KeyError, ValueError):
+                        self._send(client, error('image_artifact_unavailable'))
+                        return
+                    client.settimeout(8)
+                    client.sendall(FRAME.pack(len(data)) + data)
+                    return
                 self._send(client, self._execute_codex(request))
         except (EOFError, OSError):
             pass

@@ -88,6 +88,18 @@ def default_registry(*, conn=None, engine=None, owner=None) -> ToolRegistry:
                       'properties': {'script': {'type': 'string', 'minLength': 1, 'maxLength': 20000},
                                      'duration_seconds': {'enum': [15, 30, 60]},
                                      'language': {'enum': ['es', 'en', 'it']}}}))
+    from .image_worker import TOOL as IMAGE
+    registry.register(ToolSpec(id=IMAGE, provider='openai.codex', capability='image',
+        implementation_status='IMPLEMENTED', contract_reference='Codex business gallery',
+        input_schema={'type': 'object', 'additionalProperties': False, 'required': ['position','direction'],
+            'properties': {'position': {'enum': [0,1,2]},
+                           'direction': {'type': 'string', 'minLength': 1, 'maxLength': 8000}}}))
+    from .publication_worker import TOOL as PUBLICATION
+    registry.register(ToolSpec(id=PUBLICATION, provider='dpia.b2b', capability='publication',
+        implementation_status='IMPLEMENTED', contract_reference='B2B business publication',
+        input_schema={'type': 'object', 'additionalProperties': False, 'required': ['business_id','content','photos'],
+            'properties': {'business_id': {'type': 'string', 'format': 'uuid'}, 'content': {'type': 'object'},
+                           'photos': {'type': 'array', 'minItems': 3, 'maxItems': 3, 'items': {'type': 'string'}}}}))
     from .video_plan import SCRIPT,PRODUCE,INPUT
     for identifier,provider in ((SCRIPT,'openai.responses'),(PRODUCE,'heygen.rest')):
         registry.register(ToolSpec(id=identifier,provider=provider,capability='video',

@@ -69,6 +69,17 @@ class Planner:
         return result
 
     @staticmethod
+    def plan_business_publication(body, parameters):
+        from .publication_worker import TOOL
+        return {**body, 'pipeline': [{'tool': TOOL, 'parameters': parameters}]}
+
+    @staticmethod
+    def plan_business_images(body, direction):
+        from .image_worker import TOOL, VIEWS
+        return {**body, 'pipeline': [{'tool': TOOL, 'parameters': {'position': index, 'direction': direction}}
+                                    for index in range(len(VIEWS))]}
+
+    @staticmethod
     def plan_script_adjustment(body, parameters):
         from .script_adjustment import TOOL, input_valid
         if not input_valid(parameters):

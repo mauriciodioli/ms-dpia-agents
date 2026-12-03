@@ -66,7 +66,7 @@ class CodexBridgeHTTP:
             data.extend(chunk)
         return data
 
-    def request(self, prompt, objective, model, timeout=None, *, text_only=False):
+    def request(self, prompt, objective, model, timeout=None, *, text_only=False, image=False):
         """Send a request to the Codex Bridge and return the response.
 
         Args:
@@ -93,6 +93,8 @@ class CodexBridgeHTTP:
             'timeout_seconds': timeout,
         }
 
+        if image:
+            body['operation'] = 'generate_image'
         if text_only:
             body['text_only'] = True
 
@@ -160,6 +162,28 @@ class CodexBridgeHTTP:
         except OSError:
             logger.warning('Codex bridge socket operation failed')
             raise EngineError('codex_bridge_unavailable', 503) from None
+
+
+    def image_bytes(self, reference):
+        if not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{32}', reference):
+            raise EngineError('codex_invalid_response', 502)
+        request = json.dumps({'operation': 'read_image', 'reference': reference}).encode()
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(CODEX_BRIDGE_TIMEOUT)
+                sock.connect(self.socket_path)
+                sock.sendall(struct.pack('<I', len(request)) + request)
+                sock.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + 10
+                header = self._read_exact(sock, 4, deadline)
+                size = struct.unpack('<I', header)[0] if header else 0
+                if 0 < size <= 8 * 1024 * 1024:
+                    data = self._read_exact(sock, size, deadline)
+                    if data and data.startswith(b'\x89PNG\r\n\x1a\n'):
+                        return bytes(data)
+        except OSError:
+            pass
+        raise EngineError('image_artifact_unavailable', 502)
 
 
 def probe_codex_bridge(config):

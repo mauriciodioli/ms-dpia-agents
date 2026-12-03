@@ -76,6 +76,7 @@ OPENAI_API_KEY = os.environ.get('OPENAI_API_KEY', '')
 OPENAI_MODEL = os.environ.get('OPENAI_MODEL', 'gpt-4o-mini')
 
 # OpenAI Codex provider (experimental, internal use only)
+DPIA_BUSINESS_IMAGE_ENABLED = os.getenv('DPIA_BUSINESS_IMAGE_ENABLED', '').lower() == 'true'
 DPIA_CODEX_ENABLED = os.environ.get('DPIA_CODEX_ENABLED', 'false').lower() == 'true'
 DPIA_CODEX_SOCKET = os.environ.get('DPIA_CODEX_SOCKET', '/run/dpia-codex/bridge.sock')
 DPIA_CODEX_TIMEOUT_SECONDS = int(os.environ.get('DPIA_CODEX_TIMEOUT_SECONDS', '120'))

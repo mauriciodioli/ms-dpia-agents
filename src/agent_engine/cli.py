@@ -92,10 +92,20 @@ def worker_command(capability, watch, interval, local_test, providers):
     from .streams import RedisStreams
     handlers = current_app.extensions.get('agent_engine_handlers')
     if providers:
-        if local_test or not set(capability).issubset({'search', 'analysis', 'mcp', 'commercial', 'video'}):
+        if local_test or not set(capability).issubset({'search', 'analysis', 'mcp', 'commercial', 'video', 'image', 'publication'}):
             raise click.ClickException('invalid_provider_worker_capability')
         from .provider_handlers import provider_handlers
         handlers = provider_handlers(engine(), current_app.config)
+        if 'publication' in capability:
+            if set(capability) != {'publication'}:
+                raise click.ClickException('publication_requires_dedicated_worker')
+            from .publication_worker import publication_handlers
+            handlers = publication_handlers(current_app.config)
+        if 'image' in capability:
+            if set(capability) != {'image'}:
+                raise click.ClickException('image_requires_dedicated_worker')
+            from .image_worker import image_handlers
+            handlers = image_handlers(engine(), current_app.config)
         if 'video' in capability:
             if set(capability)!={'video'}:raise click.ClickException('video_requires_dedicated_worker')
             from .video_worker import video_handlers

@@ -17,6 +17,8 @@ from .management import locked_agent
 ACTOR = 'business-creation'
 PREPARATION = 'business-content-preparation'
 CONTENT = 34
+IMAGES = 35
+PUBLICATION = 10
 DEPENDENCIES = ('7', '8', '9')
 FOLLOWUPS = {
     23: ((34,), 'Prepará un borrador de campaña con mensajes y canales. No actives campañas.'),
@@ -231,6 +233,19 @@ def _project(conn, schedule):
                                 'job_id': last['id'], 'schedule_id': root, 'state': last['state'],
                                 'assessment': row_assessment, 'text': text[:1800],
                             }
+        elif operation == IMAGES:
+            from .image_worker import image_finding
+            result = assessment.get('result') or {}
+            pictures = [image_finding(finding['text']) for finding in result.get('findings', [])]
+            if decision == 'ACCEPT' and len(pictures) == 3 and all(pictures):
+                entry.update(images=pictures, text='Tres imágenes comerciales ilustrativas.')
+        elif operation == PUBLICATION:
+            from .publication_worker import publication_finding
+            result = assessment.get('result') or {}
+            published = next((publication_finding(finding['text']) for finding in result.get('findings', [])
+                              if publication_finding(finding['text'])), None)
+            if decision == 'ACCEPT' and published:
+                entry.update(publication=published, text=published['url'])
         elif not registration['definition'].get('business_monitor'):
             summary = (assessment.get('result') or {}).get('summary')
             if decision == 'ACCEPT' and isinstance(summary, str) and summary.strip():
@@ -240,17 +255,41 @@ def _project(conn, schedule):
                     entry['content'] = content
                     entry['task_id'] = last['tasks'][-1]['id'] if last['tasks'] else None
 
-    for operation in (CONTENT, *FOLLOWUPS):
+    for operation in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS):
         entry = operations.setdefault(str(operation), {})
-        dependencies = tuple(map(int, DEPENDENCIES)) if operation == CONTENT else FOLLOWUPS[operation][0]
+        dependencies = (tuple(map(int, DEPENDENCIES)) if operation == CONTENT
+                        else (CONTENT,) if operation == IMAGES else (CONTENT, IMAGES) if operation == PUBLICATION else FOLLOWUPS[operation][0])
         missing = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
         registered = bool(entry.get('schedule_id')) and entry.get('schedule_id') != root
         entry['dependencies'] = list(dependencies)
         entry['waiting_for'] = missing
         entry['can_continue'] = (not missing and not entry.get('text') and not entry.get('submission_uncertain') and
             (not registered or entry.get('state') in ('FAILED', 'CANCELLED')))
+        if operation == IMAGES:
+            from .image_worker import configured
+            if not configured():
+                entry['can_continue'] = False
+                entry.setdefault('state', 'PENDING_INTEGRATION')
+            elif not missing and not (operations[str(CONTENT)].get('content') or {}).get('visual_direction'):
+                entry['can_continue'] = False
+                entry.setdefault('state', 'WAITING_DEPENDENCY')
+        if operation == PUBLICATION:
+            from .commercial import configured as publication_configured
+            if not publication_configured():
+                entry['can_continue'] = False
+                entry.setdefault('state', 'PENDING_INTEGRATION')
+            content = operations[str(CONTENT)].get('content') or {}
+            if not missing and not all(content.get(key) for key in
+                    ('country','city','postal_code','scope','category','language','title','description')):
+                entry['can_continue'] = False
+                entry.setdefault('state', 'WAITING_DEPENDENCY')
+                entry.setdefault('error','business_publication_context_missing')
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
+    operations['36'] = {'state': 'PENDING_INTEGRATION', 'dependencies': [CONTENT, PUBLICATION],
+        'waiting_for': [operation for operation in (CONTENT, PUBLICATION)
+                        if not _dependency_ready(operations.get(str(operation), {}), operation)],
+        'can_continue': False, 'error': 'business_video_sponsorship_unavailable'}
     content = operations[str(CONTENT)]
     plan['content'] = {'available': not content['waiting_for'], 'state': content['state'], 'error': content.get('error')}
     return plan
@@ -279,7 +318,7 @@ def _continue_operation(conn, schedule, plan, operation):
     from .pause_control import require_unpaused
     from .provider_access import can_use
     require_unpaused(conn, agent)
-    if not can_use(conn, agent, 'codex'):
+    if operation != PUBLICATION and not can_use(conn, agent, 'codex'):
         raise EngineError('business_codex_unavailable', 409)
     root = schedule['id']
     attempts = conn.execute(select(m.schedules.c.id).where(
@@ -294,16 +333,31 @@ def _continue_operation(conn, schedule, plan, operation):
     now = now_utc()
     when = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
     definition = _definition(objective, {**agent['limits'], 'max_tool_calls': 1, 'max_corrections': 0}, when)
-    instruction = CONTENT_INSTRUCTIONS if operation == CONTENT else FOLLOWUPS[operation][1]
+    if operation == IMAGES:
+        if agent['limits']['max_tool_calls'] < 3:
+            raise EngineError('business_budget_insufficient', 409)
+        definition['request']['limits']['max_tool_calls'] = 3
+        instruction = 'Generar tres imágenes ilustrativas usando la dirección visual aprobada.'
+    elif operation == PUBLICATION:
+        instruction = 'Publicar el micrositio con la galería ilustrativa verificada.'
+    else:
+        instruction = CONTENT_INSTRUCTIONS if operation == CONTENT else FOLLOWUPS[operation][1]
     definition['request']['instructions'] = (instruction + '\nLa ubicación explícita del objetivo pertenece al negocio. '
         'Distinguila de la ubicación de proveedores y de una ubicación verificada.\n'
         + 'Objetivo original: ' + objective + '\n' + evidence)[:8000]
     child, created = Dispatcher(conn, now=now).create_schedule(principal, agent['id'], definition,
         f'business-content:{root}:{operation}:{len(attempts)}')
     if created:
+        metadata = {**child['definition'], 'business_content_parent': root, 'business_operation_id': operation,
+                    'business_input_results': {key: value.get('result_id') for key, value in dependencies.items()}}
+        if operation == IMAGES:
+            content = dependencies[str(CONTENT)]['content']
+            metadata['business_image_direction'] = json.dumps(content, ensure_ascii=False)[:8000]
+        if operation == PUBLICATION:
+            metadata['business_publication'] = {'business_id': root, 'content': dependencies[str(CONTENT)]['content'],
+                'photos': [image['url'] for image in dependencies[str(IMAGES)]['images']]}
         conn.execute(update(m.schedules).where(m.schedules.c.owner_id == owner, m.schedules.c.id == child['id'])
-            .values(definition={**child['definition'], 'business_content_parent': root, 'business_operation_id': operation,
-                'business_input_results': {key: value.get('result_id') for key, value in dependencies.items()}}))
+            .values(definition=metadata))
 
 
 def business_progress(body):
@@ -316,7 +370,7 @@ def business_progress(body):
     fields = {'operation', 'owner_id'}
     if resume and 'operation_id' in body:
         fields.add('operation_id')
-        if type(operation) is not int or operation not in (CONTENT, *FOLLOWUPS):
+        if type(operation) is not int or operation not in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS):
             raise EngineError('business_operation_continuation_unavailable', 409)
     if start:
         fields.add('objective')
