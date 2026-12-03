@@ -5,12 +5,12 @@ from hashlib import sha256
 import re
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from . import models as m
 from .api import engine
 from .auth import Principal, SCOPES, active_user, now_utc
 from .dispatcher import Dispatcher, public_schedule
-from .contracts import SCHEDULE_CREATE
+from .contracts import SCHEDULE_CREATE, iso
 from .errors import EngineError
 from .management import locked_agent
 
@@ -18,6 +18,11 @@ ACTOR = 'business-creation'
 PREPARATION = 'business-content-preparation'
 CONTENT = 34
 DEPENDENCIES = ('7', '8', '9')
+FOLLOWUPS = {
+    23: ((34,), 'Prepará un borrador de campaña con mensajes y canales. No actives campañas.'),
+    24: ((34, 23), 'Prepará un calendario basado en la campaña existente. No programes publicaciones.'),
+    25: ((34,), 'Identificá segmentos y oportunidades usando la evidencia. No recopiles datos personales.'),
+}
 BUSY = ('CREATED', 'SCHEDULED', 'QUEUED', 'RUNNING', 'REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY')
 CONTENT_FIELDS = {
     'identity', 'title', 'description', 'country', 'city', 'postal_code', 'scope',
@@ -99,117 +104,206 @@ def _business_reference(owner, reference):
         select(m.jobs.c.id).where(m.jobs.c.id == reference, m.jobs.c.owner_id == owner,
             m.jobs.c.schedule_id == m.schedules.c.id).exists())
 
+def operation_for_schedule(schedule):
+    definition = schedule['definition']
+    monitor = definition.get('business_monitor')
+    if monitor:
+        return monitor['operation']
+    if definition.get('business_content_parent'):
+        return definition.get('business_operation_id', CONTENT)
+    if definition.get('author', {}).get('actor_id') == ACTOR:
+        return 1
+    return None
+
+
+def _schedule_error(conn, schedule):
+    failure = conn.execute(select(m.agent_events.c.details).where(
+        m.agent_events.c.owner_id == schedule['owner_id'], m.agent_events.c.agent_id == schedule['agent_id'],
+        m.agent_events.c.action == 'SCHEDULE_RUN_FAILED',
+        m.agent_events.c.details['schedule_id'].as_string() == schedule['id'])
+        .order_by(m.agent_events.c.created_at.desc()).limit(1)).scalar()
+    return (failure or {}).get('reason_code')
+
+
+def execution_details(conn, job, operation_id=None):
+    from .repository import public_job
+    from .result_assessment import inspect
+    owner, job_id = job['owner_id'], job['id']
+    tasks = conn.execute(select(m.tasks).where(m.tasks.c.owner_id == owner,
+        m.tasks.c.job_id == job_id).order_by(m.tasks.c.position)).mappings().all()
+    attempts = {}
+    if tasks:
+        for attempt in conn.execute(select(m.attempts).where(m.attempts.c.owner_id == owner,
+                m.attempts.c.task_id.in_([task['id'] for task in tasks]))
+                .order_by(m.attempts.c.number)).mappings():
+            elapsed = ((attempt['finished_at'] - attempt['started_at']).total_seconds()
+                       if attempt['finished_at'] is not None else None)
+            attempts.setdefault(attempt['task_id'], []).append({
+                **{key: attempt[key] for key in ('id', 'number', 'worker_id', 'provider_id', 'state', 'error_code')},
+                'started_at': iso(attempt['started_at']), 'finished_at': iso(attempt['finished_at']),
+                'duration_seconds': elapsed,
+            })
+    projected = []
+    for task in tasks:
+        history = attempts.get(task['id'], [])
+        projected.append({
+            'id': task['id'], 'job_id': job_id, 'schedule_id': job['schedule_id'],
+            'operation_id': operation_id, 'tool': task['tool_id'], 'state': task['state'],
+            'attempts': history, 'worker_id': history[-1]['worker_id'] if history else None,
+            'error': history[-1]['error_code'] if history else None, 'output': task['output'],
+            'provider_submission_state': task['provider_submission_state'],
+        })
+    usage = select(m.usage.c.provider_id, m.usage.c.calls, m.usage.c.input_tokens, m.usage.c.output_tokens,
+        m.usage.c.verified, m.usage.c.cost, m.usage.c.currency).where(
+        m.usage.c.owner_id == owner, m.usage.c.job_id == job_id)
+    assessment = inspect(conn, job)
+    results = conn.execute(select(m.results).where(m.results.c.owner_id == owner,
+        m.results.c.job_id == job_id).order_by(m.results.c.version)).mappings()
+    duration = ((job['finished_at'] - job['started_at']).total_seconds()
+                if job['started_at'] and job['finished_at'] else None)
+    return {
+        **public_job(job), 'schedule_id': job['schedule_id'], 'operation_id': operation_id,
+        'error': job['error_code'], 'engine': job['configuration_snapshot'].get('reasoning_provider'),
+        'result_id': assessment['result_id'], 'assessment': assessment, 'tasks': projected,
+        'duration_seconds': duration,
+        'results': [{**{key: result[key] for key in ('id', 'version', 'evidence_status')},
+                     'created_at': iso(result['created_at']), 'payload': result['payload']} for result in results],
+        'consumption': [dict(row) for row in conn.execute(usage).mappings()],
+    }
+
+
 def _project(conn, schedule):
     owner = schedule['owner_id']
-    job = conn.execute(select(m.jobs).where(m.jobs.c.owner_id == owner,
-        m.jobs.c.schedule_id == schedule['id']).order_by(m.jobs.c.created_at.desc()).limit(1)).mappings().first()
-    plan = {'schedule': public_schedule(schedule), 'job': None, 'tasks': [], 'operations': {},
-            'consumption': [], 'monitors': {}, 'error': None}
-    if not job:
-        failure = conn.execute(select(m.agent_events.c.details).where(
-            m.agent_events.c.owner_id == owner, m.agent_events.c.agent_id == schedule['agent_id'],
-            m.agent_events.c.action == 'SCHEDULE_RUN_FAILED',
-            m.agent_events.c.details['schedule_id'].as_string() == schedule['id'])
-            .order_by(m.agent_events.c.created_at.desc()).limit(1)).scalar()
-        plan['error'] = (failure or {}).get('reason_code')
-        return plan
-    result = conn.execute(select(m.results.c.id).where(m.results.c.owner_id == owner,
-        m.results.c.job_id == job['id']).order_by(m.results.c.version.desc()).limit(1)).scalar()
-    tasks = conn.execute(select(m.tasks).where(m.tasks.c.owner_id == owner,
-        m.tasks.c.job_id == job['id']).order_by(m.tasks.c.position)).mappings().all()
-    plan['job'] = {'id': job['id'], 'state': job['state'], 'error': job['error_code'],
-                   'engine': job['configuration_snapshot'].get('reasoning_provider'), 'result_id': result}
-    plan['tasks'] = [{'id': task['id'], 'tool': task['tool_id'], 'state': task['state']} for task in tasks]
-    if tasks:
-        plan['operations']['1'] = {'task_id': tasks[0]['id'], 'text': 'Objetivo planificado por Agents.'}
-    decision = job['configuration_snapshot'].get('manager_latest_decision') or {}
-    if result and decision.get('decision') != 'REJECT' and job['state'] not in (
-            'FAILED', 'CANCELLED', 'CORRECTION_REQUIRED'):
-        for task in tasks:
-            if task['tool_id'] != 'openai.analysis' or task['state'] != 'COMPLETED':
-                continue
-            summary = (task['output'] or {}).get('summary', '')
-            if isinstance(summary, str):
-                for code, text in TAG.findall(summary):
-                    if int(code) in OPERATIONS and text.strip() and text.strip() != 'SIN EVIDENCIA':
-                        plan['operations'][str(int(code))] = {
-                            'task_id': task['id'], 'result_id': result, 'text': text[:1800]}
-    monitors = conn.execute(select(m.schedules).where(m.schedules.c.owner_id == owner,
-        m.schedules.c.agent_id == schedule['agent_id'],
-        m.schedules.c.definition['business_monitor']['parent'].as_string() == schedule['id'])).mappings()
-    for monitor in monitors:
-        code = str(monitor['definition']['business_monitor']['operation'])
-        plan['monitors'][code] = public_schedule(monitor)
+    root = schedule['id']
     children = conn.execute(select(m.schedules).where(
         m.schedules.c.owner_id == owner, m.schedules.c.agent_id == schedule['agent_id'],
-        m.schedules.c.definition['business_content_parent'].as_string() == schedule['id'])
+        or_(m.schedules.c.definition['business_content_parent'].as_string() == root,
+            m.schedules.c.definition['business_monitor']['parent'].as_string() == root))
         .order_by(m.schedules.c.created_at, m.schedules.c.id)).mappings().all()
-    plan['content'] = {'available': all(key in plan['operations'] for key in DEPENDENCIES)}
-    if children:
-        child = children[-1]
-        child_job = conn.execute(select(m.jobs).where(
-            m.jobs.c.owner_id == owner, m.jobs.c.schedule_id == child['id'])
-            .order_by(m.jobs.c.created_at.desc()).limit(1)).mappings().first()
-        if child_job:
-            plan['content']['state'] = child_job['state']
-            plan['content']['error'] = child_job['error_code']
-            stored = conn.execute(select(m.results).where(
-                m.results.c.owner_id == owner, m.results.c.job_id == child_job['id'])
-                .order_by(m.results.c.version.desc()).limit(1)).mappings().first()
-            decision = child_job['configuration_snapshot'].get('manager_latest_decision') or {}
-            content = content_from_summary(stored['payload'].get('summary')) if stored else None
-            if (content is not None and child_job['state'] in ('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY', 'DELIVERED')
-                    and decision.get('decision') == 'ACCEPT'):
-                plan['operations'][str(CONTENT)] = {
-                    'task_id': decision.get('task_id'), 'result_id': stored['id'],
-                    'text': stored['payload']['summary'], 'content': content}
-        else:
-            plan['content']['state'] = 'SCHEDULED' if child['enabled'] else 'FAILED'
-    return _with_usage(conn, job, plan)
+    plan = {'schedule': public_schedule(schedule), 'job': None, 'tasks': [], 'operations': {},
+            'consumption': [], 'monitors': {}, 'executions': [], 'error': None}
+    operations = plan['operations']
+    for registration in [schedule, *children]:
+        operation = operation_for_schedule(registration)
+        is_root = registration['id'] == root
+        # The root pipeline serves several report sections, with links added
+        # below only where the persisted output identifies the section.
+        jobs = conn.execute(select(m.jobs).where(m.jobs.c.owner_id == owner,
+            m.jobs.c.schedule_id == registration['id'])
+            .order_by(m.jobs.c.created_at, m.jobs.c.id)).mappings()
+        runs = [execution_details(conn, job, None if is_root else operation) for job in jobs]
+        last = runs[-1] if runs else None
+        failure = _schedule_error(conn, registration) if not last else None
+        state = last['state'] if last else 'FAILED' if failure else 'SCHEDULED' if registration['enabled'] else 'CANCELLED'
+        entry = operations.setdefault(str(operation), {})
+        entry.update(state=state, schedule_id=registration['id'], job_id=last['id'] if last else None,
+                     error=last['error'] if last else failure)
+        if registration['definition'].get('business_monitor'):
+            plan['monitors'][str(operation)] = public_schedule(registration)
+        for run in runs:
+            plan['executions'].append(run)
+            plan['tasks'].extend(run['tasks'])
+            plan['consumption'].extend(dict(usage, job_id=run['id']) for usage in run['consumption'])
+        if is_root:
+            plan['job'], plan['error'] = last, failure
+        if not last:
+            continue
+        assessment = last['assessment']
+        row_assessment = {key: assessment.get(key) for key in (
+            'manager_decision', 'result_classification', 'classification_reason',
+            'review_status', 'review_required', 'review_reason', 'evidence_status')}
+        entry.update(assessment=row_assessment, result_id=last['result_id'],
+            submission_uncertain=any(task['provider_submission_state'] == 'SUBMISSION_UNCERTAIN'
+                                     for task in last['tasks']))
+        decision = assessment.get('manager_decision')
+        if is_root:
+            if last['tasks']:
+                entry['text'] = 'Objetivo planificado por Agents.'
+            if last['result_id'] and decision != 'REJECT':
+                for task in last['tasks']:
+                    if task['tool'] != 'openai.analysis' or task['state'] != 'COMPLETED':
+                        continue
+                    summary = (task['output'] or {}).get('summary', '')
+                    for code, text in TAG.findall(summary) if isinstance(summary, str) else ():
+                        if int(code) in OPERATIONS and text.strip() and text.strip() != 'SIN EVIDENCIA':
+                            operations[str(int(code))] = {
+                                'task_id': task['id'], 'result_id': last['result_id'],
+                                'job_id': last['id'], 'schedule_id': root, 'state': last['state'],
+                                'assessment': row_assessment, 'text': text[:1800],
+                            }
+        elif not registration['definition'].get('business_monitor'):
+            summary = (assessment.get('result') or {}).get('summary')
+            if decision == 'ACCEPT' and isinstance(summary, str) and summary.strip():
+                content = content_from_summary(summary) if operation == CONTENT else None
+                if operation != CONTENT or content is not None:
+                    entry['text'] = summary
+                    entry['content'] = content
+                    entry['task_id'] = last['tasks'][-1]['id'] if last['tasks'] else None
 
-
-def _with_usage(conn, job, plan):
-    owner = job['owner_id']
-    usage = select(m.usage.c.provider_id, m.usage.c.calls, m.usage.c.input_tokens, m.usage.c.output_tokens,
-                   m.usage.c.verified, m.usage.c.cost, m.usage.c.currency).where(
-                   m.usage.c.owner_id == owner, m.usage.c.job_id == job['id'])
-    plan['consumption'] = [dict(row) for row in conn.execute(usage).mappings()]
+    for operation in (CONTENT, *FOLLOWUPS):
+        entry = operations.setdefault(str(operation), {})
+        dependencies = tuple(map(int, DEPENDENCIES)) if operation == CONTENT else FOLLOWUPS[operation][0]
+        missing = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
+        registered = bool(entry.get('schedule_id')) and entry.get('schedule_id') != root
+        entry['dependencies'] = list(dependencies)
+        entry['waiting_for'] = missing
+        entry['can_continue'] = (not missing and not entry.get('text') and not entry.get('submission_uncertain') and
+            (not registered or entry.get('state') in ('FAILED', 'CANCELLED')))
+        if not entry.get('state'):
+            entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
+    content = operations[str(CONTENT)]
+    plan['content'] = {'available': not content['waiting_for'], 'state': content['state'], 'error': content.get('error')}
     return plan
 
 
-def _continue_content(conn, schedule, plan):
-    if (str(CONTENT) in plan['operations'] or plan.get('content', {}).get('state') in BUSY):
-        return
-    if not plan.get('content', {}).get('available'):
+def _dependency_ready(entry, operation):
+    if not entry.get('text'):
+        return False
+    if operation in (CONTENT, 23):
+        assessment = entry.get('assessment') or {}
+        return assessment.get('review_status') == 'ACCEPTED' or entry.get('state') == 'APPROVED'
+    return True
+
+
+def _continue_operation(conn, schedule, plan, operation):
+    entry = plan['operations'][str(operation)]
+    if not entry['can_continue']:
+        if entry.get('submission_uncertain'):
+            raise EngineError('business_operation_not_ready', 409)
+        if entry.get('text') or entry.get('state') in BUSY:
+            return
         raise EngineError('business_dependencies_pending', 409)
     owner = schedule['owner_id']
     principal = Principal(owner, 'PWA_SERVICE', PREPARATION, SCOPES, True, frozenset())
     agent = locked_agent(conn, principal, schedule['agent_id'])
     from .pause_control import require_unpaused
-    require_unpaused(conn, agent)
     from .provider_access import can_use
+    require_unpaused(conn, agent)
     if not can_use(conn, agent, 'codex'):
         raise EngineError('business_codex_unavailable', 409)
-    # This row lock serializes continuation and preserves all previous attempts.
-    plan = _project(conn, schedule)
-    if str(CONTENT) in plan['operations'] or plan.get('content', {}).get('state') in BUSY:
-        return
+    root = schedule['id']
     attempts = conn.execute(select(m.schedules.c.id).where(
         m.schedules.c.owner_id == owner,
-        m.schedules.c.definition['business_content_parent'].as_string() == schedule['id'])
+        m.schedules.c.definition['business_content_parent'].as_string() == root,
+        or_(m.schedules.c.definition['business_operation_id'].as_integer() == operation,
+            m.schedules.c.definition['business_operation_id'].as_integer().is_(None) if operation == CONTENT else False))
         .with_for_update()).scalars().all()
-    evidence = '\n'.join(f'{OPERATIONS[int(key)]}: {plan["operations"][key]["text"][:1500]}'
-                         for key in DEPENDENCIES)
+    dependencies = {str(key): plan['operations'][str(key)] for key in entry['dependencies']}
+    evidence = '\n'.join(f'Operación {key}: {value["text"][:1500]}' for key, value in dependencies.items())
+    objective = schedule['definition']['request']['objective']
     now = now_utc()
     when = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    definition = _definition('Preparar contenido comercial a partir de resultados existentes.', agent['limits'], when)
-    definition['request'].update(instructions=CONTENT_INSTRUCTIONS + '\n' + evidence)
-    definition['request']['limits'] = {**agent['limits'], 'max_tool_calls': 1, 'max_corrections': 0}
+    definition = _definition(objective, {**agent['limits'], 'max_tool_calls': 1, 'max_corrections': 0}, when)
+    instruction = CONTENT_INSTRUCTIONS if operation == CONTENT else FOLLOWUPS[operation][1]
+    definition['request']['instructions'] = (instruction + '\nLa ubicación explícita del objetivo pertenece al negocio. '
+        'Distinguila de la ubicación de proveedores y de una ubicación verificada.\n'
+        + 'Objetivo original: ' + objective + '\n' + evidence)[:8000]
     child, created = Dispatcher(conn, now=now).create_schedule(principal, agent['id'], definition,
-        f'business-content:{schedule["id"]}:{len(attempts)}')
+        f'business-content:{root}:{operation}:{len(attempts)}')
     if created:
         conn.execute(update(m.schedules).where(m.schedules.c.owner_id == owner, m.schedules.c.id == child['id'])
-            .values(definition={**child['definition'], 'business_content_parent': schedule['id']}))
+            .values(definition={**child['definition'], 'business_content_parent': root, 'business_operation_id': operation,
+                'business_input_results': {key: value.get('result_id') for key, value in dependencies.items()}}))
 
 
 def business_progress(body):
@@ -218,7 +312,12 @@ def business_progress(body):
     resume = body.get('operation') == 'continue_business'
     if resume and 'schedule_id' not in body:
         raise EngineError('invalid_contract')
+    operation = body.get('operation_id', CONTENT)
     fields = {'operation', 'owner_id'}
+    if resume and 'operation_id' in body:
+        fields.add('operation_id')
+        if type(operation) is not int or operation not in (CONTENT, *FOLLOWUPS):
+            raise EngineError('business_operation_continuation_unavailable', 409)
     if start:
         fields.add('objective')
     elif 'schedule_id' in body:
@@ -238,7 +337,7 @@ def business_progress(body):
             active_user(conn, owner)
             if schedule is None:
                 raise EngineError('schedule_not_found', 404)
-            _continue_content(conn, schedule, _project(conn, schedule))
+            _continue_operation(conn, schedule, _project(conn, schedule), operation)
             return {'owner_id': owner, 'business': _project(conn, schedule)}
         active_user(conn, owner)
         if not start:

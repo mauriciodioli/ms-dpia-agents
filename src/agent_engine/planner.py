@@ -32,6 +32,7 @@ class Planner:
         self.selected_skill = None
         self.skill_catalog = {}
         self.business_author = None
+        self.business_operation = None
 
     @property
     def engine_key(self):
@@ -198,8 +199,9 @@ class Planner:
             if not isinstance(parameters, dict):
                 raise EngineError('planner_invalid_response', 502)
             if content_preparation:
-                from .business_progress import CONTENT_INSTRUCTIONS
-                parameters['instructions'] = CONTENT_INSTRUCTIONS
+                from .business_progress import CONTENT, CONTENT_INSTRUCTIONS, FOLLOWUPS
+                parameters['instructions'] = (CONTENT_INSTRUCTIONS if self.business_operation in (None, CONTENT)
+                    else FOLLOWUPS[self.business_operation][1])
             elif business_report and index == len(steps) - 1:
                 previous = parameters.get('instructions', '')
                 if not isinstance(previous, str):

@@ -166,9 +166,10 @@ class Dispatcher:
             raise EngineError('agent_disabled', 409)
         from .integrations import active_reasoning_provider
         from .script_adjustment import OPERATION, authorize_subject, enabled
-        from .business_progress import PREPARATION
+        from .business_progress import CONTENT, PREPARATION
         adjustment = None
         business_author = None
+        business_operation = None
         legacy_task_id=None
         if schedule_id is not None:
             schedule=self.conn.execute(select(m.schedules).where(m.schedules.c.id==schedule_id,
@@ -198,6 +199,7 @@ class Dispatcher:
         if (body.get('skill_id') == 'business-creation' and author.get('kind') == 'PWA_SERVICE'
                 and author.get('actor_id') == PREPARATION and definition.get('business_content_parent')):
             business_author = PREPARATION
+            business_operation = definition.get('business_operation_id', CONTENT)
         reasoning_provider = ('openai.codex' if adjustment or business_author
                               else active_reasoning_provider(self.conn))
         from .execution_manager import ExecutionManager
@@ -205,6 +207,7 @@ class Dispatcher:
         job_id = str(uuid4())
         manager = ExecutionManager(self.conn, self.registry)
         manager.business_author = business_author
+        manager.business_operation = business_operation
         from .result_assessment import previous_feedback
         manager.prior_user_feedback = previous_feedback(self.conn, dict(id=job_id,owner_id=principal.owner_id,agent_id=agent_id,legacy_task_id=legacy_task_id,schedule_id=schedule_id,created_at=self.now))
         if adjustment:
@@ -259,7 +262,7 @@ class Dispatcher:
                 # /integrations; in-flight jobs keep this value for their entire
                 # lifecycle even if an admin later flips the global switch.
                 'reasoning_provider': reasoning_provider,
-                **({'business_author': business_author} if business_author else {})},
+                **({'business_author': business_author, 'business_operation_id': business_operation} if business_author else {})},
             priority=body.get('priority', 0), progress=None, execute_at=execution,
             deliver_not_before=utc(body['deliver_not_before']) if 'deliver_not_before' in body else execution,
             deadline_at=deadline, created_at=self.now, updated_at=self.now)

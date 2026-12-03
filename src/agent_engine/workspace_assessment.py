@@ -20,6 +20,30 @@ def execution_assessment(conn,principal,repo,job_id):
     data=inspect(conn,job)
     from .video_result_url import refresh
     data=refresh(conn,job,data)
+    from sqlalchemy import select
+    from . import models as m
+    from .business_progress import _project, _schedules, operation_for_schedule
+    if job['schedule_id']:
+        registration = conn.execute(select(m.schedules).where(
+            m.schedules.c.owner_id == job['owner_id'], m.schedules.c.agent_id == job['agent_id'],
+            m.schedules.c.id == job['schedule_id'])).mappings().first()
+        if registration:
+            operation = operation_for_schedule(registration)
+            definition = registration['definition']
+            parent = (definition.get('business_content_parent')
+                or (definition.get('business_monitor') or {}).get('parent') or registration['id'])
+            if operation is not None:
+                root = conn.execute(_schedules(job['owner_id']).where(
+                    m.schedules.c.id == parent, m.schedules.c.agent_id == job['agent_id'])).mappings().first()
+                if root:
+                    plan = _project(conn, root)
+                    data['business'] = {
+                        'operation_id': operation, 'schedule_id': parent,
+                        'objective': root['definition']['request']['objective'],
+                        'operations': {key: {field: value.get(field) for field in ('state','job_id','waiting_for')}
+                                       for key, value in plan['operations'].items()},
+                    }
+                    data['tasks'] = [task for task in plan['tasks'] if task['job_id'] == job['id']]
     data['agent_id']=job['agent_id'];data['task_id']=job['legacy_task_id']
     return {'assessment':data}
 

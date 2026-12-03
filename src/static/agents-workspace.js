@@ -1670,9 +1670,57 @@
     const dialog=document.querySelector('#result-dialog'),host=document.querySelector('#result-content');
     const sequence=++assessmentSerial;
     if(!dialog.open)dialog.showModal();host.replaceChildren(node('p','Cargando resultado…'));
+    let pollTimer, pollInFlight=false, reviewWriting=false, lastData=null;
+    dialog.addEventListener('close',()=>clearTimeout(pollTimer),{once:true});
+    function scheduleAssessment(){
+      clearTimeout(pollTimer);
+      if(!lastData?.business||!dialog.open||sequence!==assessmentSerial)return;
+      pollTimer=setTimeout(async()=>{
+        if(sequence!==assessmentSerial||!dialog.open)return;
+        if(pollInFlight||reviewWriting){scheduleAssessment();return;}
+        pollInFlight=true;
+        try{
+          const fresh=await request(assessmentPath(id));
+          if(sequence===assessmentSerial&&dialog.open&&!reviewWriting&&
+             JSON.stringify(fresh.assessment)!==JSON.stringify(lastData))await draw(fresh.assessment);
+        }catch(_){/* Keep the last confirmed assessment until the next read. */}
+        finally{pollInFlight=false;scheduleAssessment();}
+      },6000);
+    }
     async function draw(data){
       if(sequence!==assessmentSerial||!dialog.open)return;
+      const previousReviewReason=host.querySelector('#result-feedback-reason')?.value;
+      const scroll=host.scrollTop;
+      const openTasks=new Set(Array.from(host.querySelectorAll('details[open][data-business-task]'),
+        detail=>detail.dataset.businessTask));
+      lastData=data;
       host.replaceChildren(node('h3',outcomeLabels[data.result_classification]||'Resultado'));
+      if(data.business){
+        host.append(node('p','Negocio · '+data.business.objective));
+        host.append(node('h4','Operación '+data.business.operation_id));
+        const overview=node('details');overview.dataset.businessTask='operations';overview.open=openTasks.has('operations');
+        overview.append(node('summary','Operaciones del negocio'));
+        for(const [operation,entry] of Object.entries(data.business.operations||{})){
+          overview.append(node('p',operation+' · '+(states[entry.state]||entry.state||'Pendiente')));
+        }
+        host.append(overview);
+        for(const task of data.tasks||[]){
+          const detail=node('details');detail.dataset.businessTask=task.id;detail.open=openTasks.has(task.id);
+          detail.append(node('summary',task.tool+' · '+(states[task.state]||task.state)));
+          for(const attempt of task.attempts||[]){
+            detail.append(node('p',[
+              'Worker '+attempt.worker_id, attempt.provider_id,
+              attempt.started_at&&'Inicio '+date(attempt.started_at),
+              attempt.finished_at&&'Fin '+date(attempt.finished_at),
+              attempt.duration_seconds!=null&&attempt.duration_seconds+' s',
+              attempt.error_code
+            ].filter(Boolean).join(' · ')));
+          }
+          if(task.output?.summary)detail.append(node('p',task.output.summary));
+          host.append(detail);
+        }
+      }
+      scheduleAssessment();
       const details=node('dl');for(const [label,value] of [['Estado técnico',states[data.job_status]||data.job_status],['Clasificación',outcomeLabels[data.result_classification]||'Sin evaluación final'],['Motivo',data.classification_reason],['Decisión del Manager',data.manager_decision||'Sin decisión final'],['Objetivo original',data.objective],['Revisión humana',reviewLabels[data.review_status]],['Revisado por',data.reviewed_by],['Fecha de revisión',data.reviewed_at?date(data.reviewed_at):null],['Motivo de revisión',data.review_reason]])if(value)details.append(node('dt',label),node('dd',value));host.append(details);
       if(data.result_classification==='TECHNICAL_ERROR'){host.append(node('p',data.error_message,'error'),node('p',data.error_code||''),node('p','Esta corrida no se completó. No hay una respuesta final entregada.'));return;}
       if(data.evidence_status==='UNVERIFIED'||data.evidence_status==='SOURCE_REFERENCED')host.append(banner('Resultado informativo no verificado. No implica aprobación ni autorización de publicación.'));
@@ -1698,12 +1746,15 @@
       if(['PARTIAL','DIVERGENT','INSUFFICIENT_EVIDENCE'].includes(data.result_classification))host.append(btn('Actualizar revisión',async()=>{try{const fresh=await request(assessmentPath(id));await draw(fresh.assessment);}catch(e){notify(e.message);}},'quiet'));
       if(data.review_required&&data.review_status==='PENDING_REVIEW'){
         const reason=field(host,'Motivo del rechazo (opcional)','result-feedback-reason','text','',{maxLength:1000}),actions=node('div',undefined,'review-actions'),error=node('p',undefined,'error');error.setAttribute('role','status');
-        async function submit(decision){actions.querySelectorAll('button').forEach(b=>b.disabled=true);
+        if(previousReviewReason!=null)reason.value=previousReviewReason;
+        async function submit(decision){reviewWriting=true;actions.querySelectorAll('button').forEach(b=>b.disabled=true);
           try{const response=await request(assessmentPath(id),{method:'POST',body:JSON.stringify({result_id:data.result_id,decision,reason:decision==='REJECTED'?reason.value:''})});await draw({...data,...response.assessment});for(const row of root.querySelectorAll('tbody tr'))if(row.firstElementChild?.textContent===id){const label=row.lastElementChild?.querySelector('small');if(label)label.textContent=reviewLabels[response.assessment.review_status]||'';}notify('Revisión guardada.');}
           catch(e){error.textContent=e.data?.error==='result_feedback_conflict'?'Este resultado ya fue revisado desde otra sesión. Actualizá el estado.':e.message;actions.querySelectorAll('button').forEach(b=>b.disabled=false);}
+          finally{reviewWriting=false;scheduleAssessment();}
         }
         actions.append(btn('Aceptar resultado',()=>submit('ACCEPTED'),'primary'),btn('Rechazar resultado',()=>submit('REJECTED'),'secondary'));host.append(actions,error);
       }
+      host.scrollTop=scroll;
     }
     try{const data=await request(assessmentPath(id));await draw(data.assessment);}catch(e){if(sequence===assessmentSerial&&dialog.open)showError(e,host);}
   }

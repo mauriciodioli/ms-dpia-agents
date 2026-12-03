@@ -12,7 +12,9 @@ REVIEWABLE = frozenset({'PARTIAL', 'DIVERGENT', 'INSUFFICIENT_EVIDENCE'})
 LABELS = {'SATISFIED':'Objetivo satisfecho', 'PARTIAL':'Resultado parcial',
           'DIVERGENT':'Resultado divergente', 'INSUFFICIENT_EVIDENCE':'Evidencia insuficiente',
           'NO_MATCH':'Sin coincidencias', 'TECHNICAL_ERROR':'Error técnico'}
-REASONS = {'SCRIPT_ADJUSTED':'Se completó la transformación de texto solicitada.',
+REASONS = {'BUSINESS_CONTENT_PREPARED':'El borrador cumple el formato de preparación comercial y queda pendiente de revisión.',
+           'BUSINESS_DRAFT_PREPARED':'El borrador comercial está disponible para revisión.',
+           'SCRIPT_ADJUSTED':'Se completó la transformación de texto solicitada.',
            'VIDEO_COMPLETED':'El proveedor completó el video solicitado; el contenido conserva su estado de verificación.','STRUCTURED_JOB_OBJECTIVE_SATISFIED':'Los resultados satisfacen los criterios laborales solicitados.',
            'STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED':'Los resultados satisfacen los criterios comerciales solicitados.',
            'PARTIAL_JOB_RESULTS':'Hay resultados útiles, pero no cumplen todos los requisitos solicitados.',

@@ -38,6 +38,7 @@ class ExecutionManager:
         self.resolved_skill = None
         self.planning_skill = None
         self.business_author = None
+        self.business_operation = None
 
     def resolve_context(self, agent, body):
         from .context_matching import resolve
@@ -46,10 +47,17 @@ class ExecutionManager:
     def evaluate_step(self, job, task, output, following):
         """Authorize advancement; sufficiency never implies factual verification."""
         from .contracts import RESULT, validate
-        from .business_progress import PREPARATION, content_from_summary
-        if (job.get('configuration_snapshot') or {}).get('business_author') == PREPARATION:
-            if task['tool_id'] == 'openai.analysis' and not following and content_from_summary(output.get('summary')):
-                return 'ACCEPT', 'BUSINESS_CONTENT_PREPARED'
+        from .business_progress import CONTENT, PREPARATION, content_from_summary
+        snapshot = job.get('configuration_snapshot') or {}
+        if snapshot.get('business_author') == PREPARATION:
+            summary = output.get('summary')
+            if task['tool_id'] != 'openai.analysis' or following:
+                return 'REJECT', 'BUSINESS_CONTENT_INVALID'
+            if snapshot.get('business_operation_id', CONTENT) == CONTENT:
+                return ('ACCEPT', 'BUSINESS_CONTENT_PREPARED') if content_from_summary(summary) else (
+                    'REJECT', 'BUSINESS_CONTENT_INVALID')
+            if isinstance(summary, str) and summary.strip():
+                return 'ACCEPT', 'BUSINESS_DRAFT_PREPARED'
             return 'REJECT', 'BUSINESS_CONTENT_INVALID'
         from .script_adjustment import TOOL, output_valid
         if task['tool_id'] == TOOL:
@@ -243,6 +251,7 @@ class ExecutionManager:
         planner.reasoning_provider = reasoning_provider
         planner.native_business = getattr(self.resolved_skill, 'id', None) == 'business-creation'
         planner.business_author = self.business_author
+        planner.business_operation = self.business_operation
         from .skills import planning_catalog, planning_instructions
         planner.task_instructions = planning_instructions(body, self.resolved_skill)
         if self.resolved_skill is None and body.get('skill') is True:

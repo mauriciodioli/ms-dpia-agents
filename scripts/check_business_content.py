@@ -4,7 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from flask import Flask
-from sqlalchemy import create_engine, insert, select, text
+from sqlalchemy import create_engine, insert, select, text, update
 
 from agent_engine import models as m
 from agent_engine.auth import now_utc
@@ -54,7 +54,7 @@ def test_preparation_preserves_historical_job_and_reuses_one_child_registration(
     app.config['DPIA_CODEX_ENABLED'] = True
     app.extensions['agent_engine_engine'] = database
     historical_lookup = {'operation': 'business_progress', 'owner_id': owner, 'schedule_id': job_id}
-    resume = {**historical_lookup, 'operation': 'continue_business'}
+    resume = {**historical_lookup, 'operation': 'continue_business', 'operation_id': 34}
     with app.app_context(), patch('agent_engine.provider_access.can_use', return_value=True):
         assert business_progress({**historical_lookup, 'owner_id': 43})['business'] is None
         before = business_progress(historical_lookup)['business']
@@ -63,7 +63,8 @@ def test_preparation_preserves_historical_job_and_reuses_one_child_registration(
         first = business_progress(resume)['business']
         second = business_progress(resume)['business']
         assert first['content']['state'] == 'SCHEDULED'
-        assert second['operations'] == before['operations']
+        assert second['operations']['34'] == first['operations']['34']
+        assert all(second['operations'][key] == before['operations'][key] for key in ('7', '8', '9'))
     with database.connect() as conn:
         registrations = conn.execute(select(m.schedules.c.definition)).scalars().all()
         assert len(registrations) == 2
@@ -72,6 +73,7 @@ def test_preparation_preserves_historical_job_and_reuses_one_child_registration(
         assert child['frequency'] == 'ONCE'
         assert child['request']['limits']['max_tool_calls'] == 1
         assert 'Proveedores existentes en Guadalajara' in child['request']['instructions']
+        assert child['request']['objective'] == definition['request']['objective']
         assert conn.execute(select(m.results.c.payload)).scalar_one() == historical_evidence
         assert conn.execute(select(m.jobs.c.id)).scalar_one() == job_id
 
@@ -87,6 +89,48 @@ def test_preparation_preserves_historical_job_and_reuses_one_child_registration(
             assert job['configuration_snapshot']['reasoning_provider'] == 'openai.codex'
             assert box.authorized(conn, job, task).provider == 'openai.codex'
             assert conn.execute(select(m.outbox.c.job_id)).scalar_one() == child_id
+
+    import json
+    from agent_engine.business_progress import CONTENT_FIELDS
+
+    with app.app_context():
+        pending = business_progress(historical_lookup)['business']
+        assert pending['operations']['34']['state'] == 'QUEUED'
+        assert {task['job_id'] for task in pending['tasks']} == {job_id, child_id}
+        assert pending['operations']['23']['waiting_for'] == [34]
+    child_result = str(uuid4())
+    content = dict.fromkeys(CONTENT_FIELDS)
+    content.update(title='Empanadas', offers=[], city='Guadalajara', country='México')
+    draft = {**historical_evidence, 'summary': json.dumps(content)}
+    decision = {'decision': 'ACCEPT', 'reason': 'BUSINESS_CONTENT_PREPARED', 'task_id': task['id']}
+    with database.begin() as conn:
+        conn.execute(insert(m.results).values(id=child_result, owner_id=owner, job_id=child_id, version=1,
+            schema_version='agents.result.v1', payload=draft, evidence_status='UNVERIFIED', created_at=now))
+        conn.execute(update(m.jobs).where(m.jobs.c.id == child_id).values(state='REVIEWING',
+            configuration_snapshot={**job['configuration_snapshot'],
+                'manager_latest_decision': decision, 'manager_decisions': {task['id']: decision},
+                'result_reviews': {child_result: {'decision': 'ACCEPTED', 'result_id': child_result}}}))
+        conn.execute(insert(m.attempts).values(id=str(uuid4()), owner_id=owner, task_id=task['id'], number=1,
+            worker_id='worker-fixture', lease_token=str(uuid4()), provider_id='openai.codex',
+            state='COMPLETED', started_at=now, finished_at=now + timedelta(seconds=12)))
+    with app.app_context():
+        reviewed = business_progress(historical_lookup)['business']
+        assert reviewed['operations']['34']['state'] == 'REVIEWING'
+        assert reviewed['operations']['34']['assessment']['review_status'] == 'ACCEPTED'
+        assert reviewed['operations']['23']['can_continue'] is True
+        assert reviewed['operations']['25']['can_continue'] is True
+        assert reviewed['operations']['24']['waiting_for'] == [23]
+        child_task, = [item for item in reviewed['tasks'] if item['operation_id'] == 34]
+        assert child_task['attempts'][0]['duration_seconds'] == 12
+        assert child_task['worker_id'] == 'worker-fixture'
+        business_progress({**resume, 'operation_id': 23})
+        business_progress({**resume, 'operation_id': 23})
+        parallel = business_progress({**resume, 'operation_id': 25})['business']
+        assert parallel['operations']['23']['state'] == parallel['operations']['25']['state'] == 'SCHEDULED'
+        assert parallel['operations']['24']['state'] == 'WAITING_DEPENDENCY'
+    with database.connect() as conn:
+        assert len(conn.execute(select(m.schedules.c.id)).all()) == 4
+        assert conn.execute(select(m.results.c.payload).where(m.results.c.id == result_id)).scalar_one() == historical_evidence
 
 
 def test_content_validation_keeps_missing_facts_and_checks_video_duration():
