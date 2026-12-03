@@ -27,9 +27,12 @@ def eligible_result(conn, job, result=None):
     automatic=automatic_task(conn,job)
     early=any(value.get('reason') in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','PARTIAL_JOB_RESULTS','SEARCH_NO_MATCH','MANAGER_SEMANTIC_REJECT','RESULT_OBJECTIVE_NOT_SATISFIED') for value in job['configuration_snapshot'].get('manager_decisions',{}).values())
     if early:tasks=[task for task in tasks if task['state']!='CANCELLED']
+    from .script_adjustment import TOOL
+    script_adjusted = (len(tasks) == 1 and tasks[0]['tool_id'] == TOOL
+                       and (job['configuration_snapshot'].get('manager_latest_decision') or {}).get('reason') == 'SCRIPT_ADJUSTED')
     # Unscheduled/mixed pipelines retain the existing review requirements.
     if (not tasks or any(t['state']!='COMPLETED' for t in tasks)
-            or (not automatic and not early and (latest['evidence_status']!='UNVERIFIED' or any(t['tool_id']!='dpia.amazon.search' for t in tasks)))):
+            or (not automatic and not early and not script_adjusted and (latest['evidence_status']!='UNVERIFIED' or any(t['tool_id']!='dpia.amazon.search' for t in tasks)))):
         return None
     if (automatic or early) and validation_reasons(conn,job,latest):return None
     from .result_consolidation import persisted_matches

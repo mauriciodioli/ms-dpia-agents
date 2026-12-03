@@ -43,6 +43,12 @@ class ExecutionManager:
     def evaluate_step(self, job, task, output, following):
         """Authorize advancement; sufficiency never implies factual verification."""
         from .contracts import RESULT, validate
+        from .script_adjustment import TOOL, output_valid
+        if task['tool_id'] == TOOL:
+            params = task['input_snapshot']['parameters']
+            if not following and output_valid(output.get('summary'), params['duration_seconds']):
+                return 'ACCEPT', 'SCRIPT_ADJUSTED'
+            return 'REJECT', 'SCRIPT_ADJUSTMENT_INVALID'
         from .video_plan import SCRIPT,PRODUCE
         if task['tool_id']==SCRIPT:
             from .video_worker import prior_script
@@ -240,7 +246,10 @@ class ExecutionManager:
         self.plan_omissions = planner.omitted_steps if hasattr(planner,'omitted_steps') else []
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 
-    def prepare(self, agent, body, job_id=None, *, automatic=False, reasoning_provider=None):
+    def prepare(self, agent, body, job_id=None, *, automatic=False, reasoning_provider=None,
+                script_adjustment=None):
+        if script_adjustment is not None:
+            return Planner.plan_script_adjustment(body, script_adjustment['parameters'])
         if body.get('skill') is True:
             from .skills import resolve
             self.resolved_skill = resolve(body, self.conn, agent['owner_id'])

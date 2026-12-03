@@ -38,7 +38,8 @@ class ToolRegistry:
         from .contracts import AGENT_CREATE
         validate(AGENT_CREATE, definition)
         allowed = set(definition['capabilities'])
-        if not allowed.issubset(self._tools):
+        from .script_adjustment import TOOL as ADJUST
+        if ADJUST in allowed or not allowed.issubset(self._tools):
             raise EngineError('unknown_capability')
         for tool_id, parameters in definition.get('tool_parameters', {}).items():
             self.validate_step({'tool': tool_id, 'parameters': parameters}, allowed)
@@ -79,6 +80,14 @@ def default_registry(*, conn=None, engine=None, owner=None) -> ToolRegistry:
         input_schema={'type': 'object', 'additionalProperties': False,
                       'properties': {'instructions': {'type': 'string', 'maxLength': 8000}}},
     ))
+    from .script_adjustment import TOOL
+    registry.register(ToolSpec(id=TOOL, provider='openai.codex', capability='analysis',
+        implementation_status='IMPLEMENTED', contract_reference='Bot421 script adjustment',
+        input_schema={'type': 'object', 'additionalProperties': False,
+                      'required': ['script', 'duration_seconds', 'language'],
+                      'properties': {'script': {'type': 'string', 'minLength': 1, 'maxLength': 20000},
+                                     'duration_seconds': {'enum': [15, 30, 60]},
+                                     'language': {'enum': ['es', 'en', 'it']}}}))
     from .video_plan import SCRIPT,PRODUCE,INPUT
     for identifier,provider in ((SCRIPT,'openai.responses'),(PRODUCE,'heygen.rest')):
         registry.register(ToolSpec(id=identifier,provider=provider,capability='video',

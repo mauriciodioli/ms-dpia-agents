@@ -71,6 +71,13 @@ class Planner:
                 'schema': self.registry.tools[TOOL].input_schema})
         return result
 
+    @staticmethod
+    def plan_script_adjustment(body, parameters):
+        from .script_adjustment import TOOL, input_valid
+        if not input_valid(parameters):
+            raise EngineError('invalid_script_adjustment_input', 422)
+        return {**body, 'pipeline': [{'tool': TOOL, 'parameters': parameters}]}
+
     def plan(self, objective, agent, limits, job_id=None):
         if not isinstance(objective, str) or not 1 <= len(objective.strip()) <= 4000:
             raise EngineError('invalid_objective')

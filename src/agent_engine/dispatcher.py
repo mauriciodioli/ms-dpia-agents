@@ -57,10 +57,19 @@ class Dispatcher:
         self.now = now or now_utc()
         self.registry = registry or default_registry(conn=conn)
 
-    def _prepare(self, agent, body, *, check_budget=True):
+    def _prepare(self, agent, body, *, check_budget=True, script_adjustment=False):
         from .pause_control import require_unpaused
         require_unpaused(self.conn, agent)
         validate(REQUEST_CREATE, body)
+        from .script_adjustment import TOOL as ADJUST
+        if script_adjustment:
+            validate_request_budget(agent, body)
+            if len(body['pipeline']) != 1 or body['pipeline'][0]['tool'] != ADJUST:
+                raise EngineError('invalid_script_adjustment_plan', 403)
+            self.registry.validate_step(body['pipeline'][0], {ADJUST})
+            return body, {ADJUST}
+        if any(step['tool'] == ADJUST for step in body['pipeline']):
+            raise EngineError('tool_not_authorized', 403)
         allowed = set(self.conn.execute(select(m.agent_capabilities.c.tool_id).where(
             m.agent_capabilities.c.owner_id == agent['owner_id'],
             m.agent_capabilities.c.agent_id == agent['id'])).scalars())
@@ -146,13 +155,24 @@ class Dispatcher:
         principal.require('jobs:create')
         validate(REQUEST_CREATE, body)
         from .integrations import active_reasoning_provider
-        reasoning_provider = active_reasoning_provider(self.conn)
+        from .script_adjustment import OPERATION, authorize_subject, enabled
+        adjustment = None
+        if principal.kind == 'BOT421_SERVICE' and schedule_id is not None:
+            definition = self.conn.execute(select(m.schedules.c.definition).where(
+                m.schedules.c.id == schedule_id, m.schedules.c.owner_id == principal.owner_id,
+                m.schedules.c.agent_id == agent_id)).scalar()
+            if enabled() and definition and definition.get('operation') == OPERATION:
+                if authorize_subject(self.conn, definition['subject'], self.now) == principal.owner_id:
+                    adjustment = definition
+            if adjustment is None:
+                raise EngineError('tool_not_authorized', 403)
+        reasoning_provider = 'openai.codex' if adjustment else active_reasoning_provider(self.conn)
         # Effectively restricts Codex *execution* (not merely who can reach
         # /integrations) to interactive administrative test requests, before
         # any planning or job creation, so Codex can never be reached by
         # production/commercial or scheduled traffic even while an
         # administrator has it selected as the global engine.
-        if reasoning_provider == 'openai.codex' and not codex_admin_test_authorized(principal, schedule_id):
+        if reasoning_provider == 'openai.codex' and not adjustment and not codex_admin_test_authorized(principal, schedule_id):
             raise EngineError('codex_restricted_to_admin_tests', 403)
         key = idempotency_key(key)
         fingerprint = request_hash(body)
@@ -190,19 +210,28 @@ class Dispatcher:
         manager = ExecutionManager(self.conn, self.registry)
         from .result_assessment import previous_feedback
         manager.prior_user_feedback = previous_feedback(self.conn, dict(id=job_id,owner_id=principal.owner_id,agent_id=agent_id,legacy_task_id=legacy_task_id,schedule_id=schedule_id,created_at=self.now))
-        agent, context_match = manager.resolve_context(agent, body)
+        if adjustment:
+            from .provider_access import can_use
+            if not can_use(self.conn, agent, 'codex'):
+                raise EngineError('provider_not_authorized', 403)
+        agent, context_match = (agent, {}) if adjustment else manager.resolve_context(agent, body)
         automatic = legacy_task_id is not None
-        effective_body = manager.prepare(agent, body, job_id=job_id, automatic=automatic,
-                                          reasoning_provider=reasoning_provider)
+        if adjustment:
+            effective_body = manager.prepare(agent, body, script_adjustment=adjustment)
+        else:
+            effective_body = manager.prepare(agent, body, job_id=job_id, automatic=automatic,
+                                             reasoning_provider=reasoning_provider)
         if any(step['tool'].startswith('mcp.') for step in effective_body['pipeline']):principal.require('mcp:execute')
         from .video_plan import is_plan
         if is_plan(effective_body):principal.require('rest:write')
-        prepared, allowed = self._prepare(agent, effective_body, check_budget=schedule_id is None)
-        prepared = manager.finalize(agent, prepared, scheduled=schedule_id is not None, automatic=automatic)
+        prepared, allowed = self._prepare(agent, effective_body, check_budget=schedule_id is None,
+                                          script_adjustment=bool(adjustment))
+        if not adjustment:
+            prepared = manager.finalize(agent, prepared, scheduled=schedule_id is not None, automatic=automatic)
         skipped, no_sources = manager.skipped, manager.no_sources
         if not no_sources:
             # Revalidate optimized parameters and authorization before persistence.
-            prepared, allowed = self._prepare(agent, prepared)
+            prepared, allowed = self._prepare(agent, prepared, script_adjustment=bool(adjustment))
         else:
             validate_request_budget(agent, {**prepared, 'pipeline': []})
         execution = utc(body['execute_at']) if 'execute_at' in body else self.now
@@ -224,7 +253,7 @@ class Dispatcher:
                 'name': agent['name'], 'instructions': agent['instructions'], 'limits': agent['limits'],
                 'execution_sources': agent.get('_execution_sources'),
                 'prior_user_feedback':manager.prior_user_feedback,
-                'context_matching': {**context_match, 'tool_contexts': prepared['pipeline']},
+                'context_matching': {**context_match, 'tool_contexts': [] if adjustment else prepared['pipeline']},
                 'plan_omissions':getattr(manager,'plan_omissions',[]),
                 'capabilities': sorted(allowed), 'revision': agent['revision'], 'mcp_tools':mcp_versions,
                 # Snapshotted once at creation from the global engine toggle in
@@ -332,6 +361,9 @@ class Dispatcher:
     def _scheduled_author(self, schedule):
         owner = schedule['owner_id']
         author = schedule['definition']['author']
+        if author['kind'] == 'BOT421_SERVICE':
+            from .script_adjustment import adjust_principal
+            return adjust_principal(owner, schedule['agent_id'])
         if author['kind'] == 'API_CLIENT':
             client = self.conn.execute(select(m.clients).where(m.clients.c.owner_id == owner,
                 m.clients.c.id == author['actor_id']).with_for_update()).mappings().first()

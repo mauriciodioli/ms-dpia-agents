@@ -274,6 +274,11 @@ class CodexBridgeService:
             return error('codex_disabled')
         if not self.isolation_verified:
             return error('isolation_unavailable')
+        # The installed CLI profile verifies read-only access and shell-network
+        # isolation. It cannot certify tool-free execution or deny file reads.
+        # Fail before launching a subprocess whenever the worker requires it.
+        if isinstance(request, dict) and request.get('text_only') is True:
+            return error('isolation_unavailable')
         if not isinstance(request, dict) or request.keys() - {'prompt', 'model', 'timeout_seconds'}:
             return error('invalid_request')
         prompt = request.get('prompt')

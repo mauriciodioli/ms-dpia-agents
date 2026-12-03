@@ -84,6 +84,24 @@ class TaskBox:
         require_unpaused(conn,agent)
         if agent['configuration_state'] != 'ENABLED':
             raise EngineError('agent_paused', 409)
+        from .script_adjustment import OPERATION, TOOL as ADJUST, authorize_subject, enabled
+        if task['tool_id'] == ADJUST:
+            schedule = conn.execute(select(m.schedules.c.definition).where(
+                m.schedules.c.owner_id == job['owner_id'], m.schedules.c.agent_id == job['agent_id'],
+                m.schedules.c.id == job['schedule_id'])).scalar()
+            if (not enabled() or not schedule or schedule.get('operation') != OPERATION
+                    or authorize_subject(conn, schedule['subject'], self.now()) != job['owner_id']
+                    or job['configuration_snapshot'].get('reasoning_provider') != 'openai.codex'
+                    or job['configuration_snapshot'].get('capabilities') != [ADJUST]
+                    or task['input_snapshot'].get('parameters') != schedule['parameters']):
+                raise EngineError('tool_not_authorized', 403)
+            from .provider_access import revoked
+            from .integrations import require_enabled
+            if revoked(conn, agent, 'codex'):
+                raise EngineError('provider_access_revoked', 403)
+            if check_integration:
+                require_enabled(conn, 'openai.codex')
+            return self.registry.tools[ADJUST]
         from .video_plan import TOOLS,SCRIPT,authorize
         if task['tool_id'] in TOOLS:
             if task['tool_id'] not in job['configuration_snapshot'].get('capabilities',[]):raise EngineError('tool_authorization_revoked',403)
