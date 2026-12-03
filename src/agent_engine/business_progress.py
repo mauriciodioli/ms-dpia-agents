@@ -214,9 +214,22 @@ def _project(conn, schedule):
         row_assessment = {key: assessment.get(key) for key in (
             'manager_decision', 'result_classification', 'classification_reason',
             'review_status', 'review_required', 'review_reason', 'evidence_status')}
+        # A bridge invalid_request rejects the request before launching Codex.
+        # Only allow a fresh image run when no image task has produced output
+        # and every uncertain submission was explicitly rejected.
+        uncertain = [task for task in last['tasks']
+                     if task['provider_submission_state'] == 'SUBMISSION_UNCERTAIN']
+        rejected_before_execution = (
+            operation == IMAGES and state == 'FAILED' and bool(uncertain)
+            and all(task['error'] == 'invalid_request' and task['attempts']
+                    and all(attempt['error_code'] == 'invalid_request'
+                            and attempt['finished_at'] is not None
+                            for attempt in task['attempts']) for task in uncertain)
+            and all(not task['output'] and task['state'] != 'COMPLETED'
+                    and (not task['attempts'] or task in uncertain)
+                    for task in last['tasks']))
         entry.update(assessment=row_assessment, result_id=last['result_id'],
-            submission_uncertain=any(task['provider_submission_state'] == 'SUBMISSION_UNCERTAIN'
-                                     for task in last['tasks']))
+            submission_uncertain=bool(uncertain) and not rejected_before_execution)
         decision = assessment.get('manager_decision')
         if is_root:
             if last['tasks']:
