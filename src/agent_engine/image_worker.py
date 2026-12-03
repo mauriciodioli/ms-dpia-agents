@@ -1,4 +1,4 @@
-"""One image per leased task. The result is a DPIA gallery reference."""
+"""Generate one image per leased task and persist its private artifact reference."""
 import hashlib
 import hmac
 import json
@@ -25,14 +25,20 @@ VIEWS = ('portada comercial del negocio', 'detalle de los productos o servicios'
 
 def configured():
     return (has_app_context() and current_app.config.get('DPIA_BUSINESS_IMAGE_ENABLED') is True
-            and bool(current_app.config.get('B2B_INTERNAL_URL') and current_app.config.get('PWA_ACTIVATION_SECRET')))
+            and current_app.config.get('DPIA_CODEX_ENABLED') is True)
 
 
 def image_finding(value):
     try:
         picture = json.loads(value)
-        url = picture['url']
         digest = picture['sha256']
+        reference = picture.get('reference')
+        if (picture.get('illustrative') is True and isinstance(reference, str)
+                and re.fullmatch(r'[0-9a-f]{32}', reference) and re.fullmatch(r'[0-9a-f]{64}', digest)
+                and type(picture.get('size_bytes')) is int and 0 < picture['size_bytes'] <= 8 * 1024 * 1024
+                and isinstance(picture.get('task_id'), str) and re.fullmatch(r'[0-9a-f-]{36}', picture['task_id'])):
+            return picture
+        url = picture['url']
         if (picture.get('illustrative') is True and re.fullmatch(r'[0-9a-f]{64}', digest)
                 and isinstance(url, str)
                 and re.fullmatch(r'https://storage\.googleapis\.com/bucket_202404/business/[1-9][0-9]*/'
@@ -115,7 +121,8 @@ def image_handlers(engine, config):
         digest = hashlib.sha256(data).hexdigest()
         if artifact.get('sha256') != digest or artifact.get('size_bytes') != len(data):
             raise EngineError('codex_invalid_response', 502)
-        result = transfer(config, context.lease.owner_id, context.lease.task_id, digest, data)
+        result = {'reference': reference, 'sha256': digest, 'size_bytes': len(data),
+                  'task_id': context.lease.task_id, 'illustrative': True}
         return {'schema_version': 'agents.result.v1', 'summary': 'Imagen comercial ilustrativa',
                 'findings': [{'text': json.dumps(result), 'source_ids': []}], 'sources': [], 'warnings': []}
 

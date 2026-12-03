@@ -269,7 +269,7 @@ jobs:
               fi
               # The dispatcher can plan/reason; the provider worker runs analysis.
               case "$name" in
-                ms202612agents-dispatcher|ms202612agents-worker-scraper|ms202612agents-worker-image)
+                ms202612agents-dispatcher|ms202612agents-worker-scraper|ms202612agents-worker-image|ms202612agents-worker-publication)
                   # Forward Codex settings from the persistent host configuration.
                   for key in DPIA_CODEX_ENABLED DPIA_CODEX_SOCKET DPIA_CODEX_MODEL DPIA_CODEX_TIMEOUT_SECONDS; do
                     value=$(sed -n "s/^${key}=//p" /home/ubuntu/.env | tr -d '\r' | tail -n 1)

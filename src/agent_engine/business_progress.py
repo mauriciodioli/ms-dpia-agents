@@ -355,7 +355,7 @@ def _continue_operation(conn, schedule, plan, operation):
             metadata['business_image_direction'] = json.dumps(content, ensure_ascii=False)[:8000]
         if operation == PUBLICATION:
             metadata['business_publication'] = {'business_id': root, 'content': dependencies[str(CONTENT)]['content'],
-                'photos': [image['url'] for image in dependencies[str(IMAGES)]['images']]}
+                'photos': [image.get('url') or json.dumps(image) for image in dependencies[str(IMAGES)]['images']]}
         conn.execute(update(m.schedules).where(m.schedules.c.owner_id == owner, m.schedules.c.id == child['id'])
             .values(definition=metadata))
 
