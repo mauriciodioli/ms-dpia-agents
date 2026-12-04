@@ -214,9 +214,22 @@ def _project(conn, schedule):
         row_assessment = {key: assessment.get(key) for key in (
             'manager_decision', 'result_classification', 'classification_reason',
             'review_status', 'review_required', 'review_reason', 'evidence_status')}
+        # A bridge invalid_request rejects the request before launching Codex.
+        # Only allow a fresh image run when no image task has produced output
+        # and every uncertain submission was explicitly rejected.
+        uncertain = [task for task in last['tasks']
+                     if task['provider_submission_state'] == 'SUBMISSION_UNCERTAIN']
+        rejected_before_execution = (
+            operation == IMAGES and state == 'FAILED' and bool(uncertain)
+            and all(task['error'] == 'invalid_request' and task['attempts']
+                    and all(attempt['error_code'] == 'invalid_request'
+                            and attempt['finished_at'] is not None
+                            for attempt in task['attempts']) for task in uncertain)
+            and all(not task['output'] and task['state'] != 'COMPLETED'
+                    and (not task['attempts'] or task in uncertain)
+                    for task in last['tasks']))
         entry.update(assessment=row_assessment, result_id=last['result_id'],
-            submission_uncertain=any(task['provider_submission_state'] == 'SUBMISSION_UNCERTAIN'
-                                     for task in last['tasks']))
+            submission_uncertain=bool(uncertain) and not rejected_before_execution)
         decision = assessment.get('manager_decision')
         if is_root:
             if last['tasks']:
@@ -237,9 +250,11 @@ def _project(conn, schedule):
             from .image_worker import image_finding
             result = assessment.get('result') or {}
             pictures = [image_finding(finding['text']) for finding in result.get('findings', [])]
-            if (decision == 'ACCEPT' and len(pictures) == 3 and all(picture and
-                    picture['url'].startswith(f'https://storage.googleapis.com/bucket_202404/business/{owner}/')
-                    for picture in pictures)):
+            task_ids = {task['id'] for task in last['tasks'] if task['state'] == 'COMPLETED'}
+            owner_prefix = f'https://storage.googleapis.com/bucket_202404/business/{owner}/'
+            if (decision == 'ACCEPT' and len(pictures) == 3 and all(picture and (
+                    picture.get('task_id') in task_ids if picture.get('reference')
+                    else picture['url'].startswith(owner_prefix)) for picture in pictures)):
                 entry.update(images=pictures, text='Tres imágenes comerciales ilustrativas.')
         elif operation == PUBLICATION:
             from .publication_worker import publication_finding
@@ -257,12 +272,23 @@ def _project(conn, schedule):
                     entry['content'] = content
                     entry['task_id'] = last['tasks'][-1]['id'] if last['tasks'] else None
 
+    # Commercial operation completion is distinct from verification of the
+    # whole business report. Preserve the underlying job and assessment.
+    for entry in operations.values():
+        assessment = entry.get('assessment') or {}
+        entry['execution_state'] = entry.get('state')
+        if (entry.get('state') in ('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY')
+                and entry.get('text') and assessment.get('manager_decision') == 'ACCEPT'
+                and assessment.get('review_status') != 'REJECTED'):
+            entry['state'] = 'COMPLETED'
+            entry['completion_basis'] = 'MANAGER_ACCEPTED'
     for operation in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS):
         entry = operations.setdefault(str(operation), {})
         dependencies = (tuple(map(int, DEPENDENCIES)) if operation == CONTENT
                         else (CONTENT,) if operation == IMAGES else (CONTENT, IMAGES) if operation == PUBLICATION else FOLLOWUPS[operation][0])
         missing = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
         registered = bool(entry.get('schedule_id')) and entry.get('schedule_id') != root
+        entry['continuation_supported'] = True
         entry['dependencies'] = list(dependencies)
         entry['waiting_for'] = missing
         entry['can_continue'] = (not missing and not entry.get('text') and not entry.get('submission_uncertain') and
@@ -272,6 +298,7 @@ def _project(conn, schedule):
             if not configured():
                 entry['can_continue'] = False
                 entry.setdefault('state', 'PENDING_INTEGRATION')
+                entry.setdefault('error', 'business_image_disabled')
             elif not missing and not (operations[str(CONTENT)].get('content') or {}).get('visual_direction'):
                 entry['can_continue'] = False
                 entry.setdefault('state', 'WAITING_DEPENDENCY')
@@ -301,7 +328,9 @@ def _dependency_ready(entry, operation):
         return False
     if operation in (CONTENT, 23):
         assessment = entry.get('assessment') or {}
-        return assessment.get('review_status') == 'ACCEPTED' or entry.get('state') == 'APPROVED'
+        return (assessment.get('review_status') != 'REJECTED' and
+                (assessment.get('manager_decision') == 'ACCEPT' or
+                 assessment.get('review_status') == 'ACCEPTED' or entry.get('state') == 'APPROVED'))
     return True
 
 
@@ -359,8 +388,12 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
             content = dependencies[str(CONTENT)]['content']
             metadata['business_image_direction'] = json.dumps(content, ensure_ascii=False)[:8000]
         if operation == PUBLICATION:
-            metadata['business_publication'] = {'business_id': root, 'content': {**dependencies[str(CONTENT)]['content'], **publication_context},
-                'photos': [image['url'] for image in dependencies[str(IMAGES)]['images']]}
+            images = dependencies[str(IMAGES)]['images']
+            metadata['business_publication'] = {
+                'business_id': root,
+                'content': {**dependencies[str(CONTENT)]['content'], **publication_context},
+                'photos': [json.dumps(image) if image.get('reference') else image['url'] for image in images],
+            }
         conn.execute(update(m.schedules).where(m.schedules.c.owner_id == owner, m.schedules.c.id == child['id'])
             .values(definition=metadata))
         if operation == PUBLICATION:

@@ -115,7 +115,8 @@ def test_preparation_preserves_historical_job_and_reuses_one_child_registration(
             state='COMPLETED', started_at=now, finished_at=now + timedelta(seconds=12)))
     with app.app_context():
         reviewed = business_progress(historical_lookup)['business']
-        assert reviewed['operations']['34']['state'] == 'REVIEWING'
+        assert reviewed['operations']['34']['state'] == 'COMPLETED'
+        assert reviewed['operations']['34']['execution_state'] == 'REVIEWING'
         assert reviewed['operations']['34']['assessment']['review_status'] == 'ACCEPTED'
         assert reviewed['operations']['23']['can_continue'] is True
         assert reviewed['operations']['25']['can_continue'] is True
@@ -136,9 +137,13 @@ def test_preparation_preserves_historical_job_and_reuses_one_child_registration(
     gallery_schedule, gallery_job, gallery_result = (str(uuid4()) for _ in range(3))
     photos = [f'https://storage.googleapis.com/bucket_202404/business/{owner}/{uuid4()}-{"f"*64}.png'
               for _ in range(3)]
+    artifact_task = str(uuid4())
+    artifact = {'reference': 'a'*32, 'sha256': 'f'*64, 'size_bytes': 120,
+                'task_id': artifact_task, 'illustrative': True}
+    photos[2] = json.dumps(artifact)
+    findings = [{'url': url, 'sha256': 'f'*64, 'illustrative': True} for url in photos[:2]] + [artifact]
     gallery = {**historical_evidence, 'summary': 'Galería comercial',
-               'findings': [{'text': json.dumps({'url': url, 'sha256': 'f'*64, 'illustrative': True}),
-                             'source_ids': []} for url in photos]}
+               'findings': [{'text': json.dumps(picture), 'source_ids': []} for picture in findings]}
     with database.begin() as conn:
         conn.execute(insert(m.schedules).values(id=gallery_schedule, agent_id=agent_id, owner_id=owner,
             timezone='UTC', enabled=False, revision=2, created_at=now,
@@ -149,6 +154,8 @@ def test_preparation_preserves_historical_job_and_reuses_one_child_registration(
             request_snapshot=definition['request'], configuration_snapshot={
                 'manager_latest_decision': decision, 'manager_decisions': {task['id']: decision}},
             created_at=now, updated_at=now))
+        conn.execute(insert(m.tasks).values(id=artifact_task, owner_id=owner, job_id=gallery_job,
+            tool_id='openai.codex.image', position=2, state='COMPLETED', input_snapshot={}))
         conn.execute(insert(m.results).values(id=gallery_result, owner_id=owner, job_id=gallery_job, version=1,
             schema_version='agents.result.v1', payload=gallery, evidence_status='UNVERIFIED', created_at=now))
     context = {'country': 'México', 'city': 'Guadalajara', 'postal_code': '44100', 'language': 'es',
