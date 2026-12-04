@@ -237,7 +237,9 @@ def _project(conn, schedule):
             from .image_worker import image_finding
             result = assessment.get('result') or {}
             pictures = [image_finding(finding['text']) for finding in result.get('findings', [])]
-            if decision == 'ACCEPT' and len(pictures) == 3 and all(pictures):
+            if (decision == 'ACCEPT' and len(pictures) == 3 and all(picture and
+                    picture['url'].startswith(f'https://storage.googleapis.com/bucket_202404/business/{owner}/')
+                    for picture in pictures)):
                 entry.update(images=pictures, text='Tres imágenes comerciales ilustrativas.')
         elif operation == PUBLICATION:
             from .publication_worker import publication_finding
@@ -278,12 +280,11 @@ def _project(conn, schedule):
             if not publication_configured():
                 entry['can_continue'] = False
                 entry.setdefault('state', 'PENDING_INTEGRATION')
-            content = operations[str(CONTENT)].get('content') or {}
-            if not missing and not all(content.get(key) for key in
-                    ('country','city','postal_code','scope','category','language','title','description')):
-                entry['can_continue'] = False
-                entry.setdefault('state', 'WAITING_DEPENDENCY')
-                entry.setdefault('error','business_publication_context_missing')
+            confirmed = schedule['definition'].get('business_publication_context')
+            entry['confirmed_context'] = confirmed
+            entry['needs_confirmation'] = entry['can_continue'] and not confirmed
+            if entry['needs_confirmation']:
+                entry['error'] = 'business_publication_context_missing'
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
     operations['36'] = {'state': 'PENDING_INTEGRATION', 'dependencies': [CONTENT, PUBLICATION],
@@ -304,7 +305,7 @@ def _dependency_ready(entry, operation):
     return True
 
 
-def _continue_operation(conn, schedule, plan, operation):
+def _continue_operation(conn, schedule, plan, operation, publication_context=None):
     entry = plan['operations'][str(operation)]
     if not entry['can_continue']:
         if entry.get('submission_uncertain'):
@@ -312,6 +313,10 @@ def _continue_operation(conn, schedule, plan, operation):
         if entry.get('text') or entry.get('state') in BUSY:
             return
         raise EngineError('business_dependencies_pending', 409)
+    if operation == PUBLICATION:
+        publication_context = publication_context or entry.get('confirmed_context')
+        if not publication_context:
+            raise EngineError('business_publication_context_missing', 409)
     owner = schedule['owner_id']
     principal = Principal(owner, 'PWA_SERVICE', PREPARATION, SCOPES, True, frozenset())
     agent = locked_agent(conn, principal, schedule['agent_id'])
@@ -354,10 +359,24 @@ def _continue_operation(conn, schedule, plan, operation):
             content = dependencies[str(CONTENT)]['content']
             metadata['business_image_direction'] = json.dumps(content, ensure_ascii=False)[:8000]
         if operation == PUBLICATION:
-            metadata['business_publication'] = {'business_id': root, 'content': dependencies[str(CONTENT)]['content'],
+            metadata['business_publication'] = {'business_id': root, 'content': {**dependencies[str(CONTENT)]['content'], **publication_context},
                 'photos': [image['url'] for image in dependencies[str(IMAGES)]['images']]}
         conn.execute(update(m.schedules).where(m.schedules.c.owner_id == owner, m.schedules.c.id == child['id'])
             .values(definition=metadata))
+        if operation == PUBLICATION:
+            definition = {**schedule['definition'], 'business_publication_context': publication_context}
+            conn.execute(update(m.schedules).where(m.schedules.c.owner_id == owner,
+                m.schedules.c.id == root).values(definition=definition))
+
+
+def valid_publication_context(context):
+    ids = ('codigo_postal_id', 'ambito_id', 'categoria_id')
+    limits = {'country': 100, 'city': 100, 'postal_code': 20, 'scope': 200, 'category': 200,
+              'language': 20, 'title': 120, 'description': 1000}
+    return (isinstance(context, dict) and set(context) == set(ids) | set(limits)
+            and all(type(context[key]) is int and 0 < context[key] <= 2147483647 for key in ids)
+            and all(isinstance(context[key], str) and 0 < len(context[key].strip()) <= limit
+                    for key, limit in limits.items()))
 
 
 def business_progress(body):
@@ -372,6 +391,11 @@ def business_progress(body):
         fields.add('operation_id')
         if type(operation) is not int or operation not in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS):
             raise EngineError('business_operation_continuation_unavailable', 409)
+    publication_context = body.get('publication_context')
+    if 'publication_context' in body:
+        fields.add('publication_context')
+        if not resume or operation != PUBLICATION or not valid_publication_context(publication_context):
+            raise EngineError('invalid_contract')
     if start:
         fields.add('objective')
     elif 'schedule_id' in body:
@@ -391,7 +415,8 @@ def business_progress(body):
             active_user(conn, owner)
             if schedule is None:
                 raise EngineError('schedule_not_found', 404)
-            _continue_operation(conn, schedule, _project(conn, schedule), operation)
+            _continue_operation(conn, schedule, _project(conn, schedule), operation, publication_context)
+            schedule = conn.execute(_business_reference(owner, body['schedule_id'])).mappings().one()
             return {'owner_id': owner, 'business': _project(conn, schedule)}
         active_user(conn, owner)
         if not start:

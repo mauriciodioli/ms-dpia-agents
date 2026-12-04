@@ -133,6 +133,70 @@ def test_preparation_preserves_historical_job_and_reuses_one_child_registration(
         assert conn.execute(select(m.results.c.payload).where(m.results.c.id == result_id)).scalar_one() == historical_evidence
 
 
+    gallery_schedule, gallery_job, gallery_result = (str(uuid4()) for _ in range(3))
+    photos = [f'https://storage.googleapis.com/bucket_202404/business/{owner}/{uuid4()}-{"f"*64}.png'
+              for _ in range(3)]
+    gallery = {**historical_evidence, 'summary': 'Galería comercial',
+               'findings': [{'text': json.dumps({'url': url, 'sha256': 'f'*64, 'illustrative': True}),
+                             'source_ids': []} for url in photos]}
+    with database.begin() as conn:
+        conn.execute(insert(m.schedules).values(id=gallery_schedule, agent_id=agent_id, owner_id=owner,
+            timezone='UTC', enabled=False, revision=2, created_at=now,
+            definition={**definition, 'business_content_parent': schedule_id, 'business_operation_id': 35}))
+        conn.execute(insert(m.jobs).values(id=gallery_job, owner_id=owner, agent_id=agent_id,
+            schedule_id=gallery_schedule, idempotency_key='existing-gallery', request_hash='b'*64,
+            correlation_id=str(uuid4()), state='DELIVERED', priority=0, revision=1, agent_revision=1,
+            request_snapshot=definition['request'], configuration_snapshot={
+                'manager_latest_decision': decision, 'manager_decisions': {task['id']: decision}},
+            created_at=now, updated_at=now))
+        conn.execute(insert(m.results).values(id=gallery_result, owner_id=owner, job_id=gallery_job, version=1,
+            schema_version='agents.result.v1', payload=gallery, evidence_status='UNVERIFIED', created_at=now))
+    context = {'country': 'México', 'city': 'Guadalajara', 'postal_code': '44100', 'language': 'es',
+        'scope': 'Gastronomía', 'category': 'Empanadas', 'title': 'Empanadas del Horno GDL',
+        'description': 'Empanadas horneadas de tres sabores.', 'codigo_postal_id': 10, 'ambito_id': 11,
+        'categoria_id': 12}
+    publish = {**resume, 'operation_id': 10, 'publication_context': context}
+    with app.app_context(), patch('agent_engine.commercial.configured', return_value=True):
+        before = business_progress(historical_lookup)['business']
+        assert before['operations']['10']['needs_confirmation']
+        assert before['operations']['10']['can_continue']
+        from agent_engine.errors import EngineError
+        import pytest
+        with pytest.raises(EngineError, match='schedule_not_found'):
+            business_progress({**publish, 'owner_id': 43})
+        first = business_progress(publish)['business']
+        second = business_progress(publish)['business']
+        recovered = business_progress(historical_lookup)['business']
+        assert first['operations']['10'] == second['operations']['10'] == recovered['operations']['10']
+        assert recovered['operations']['10']['state'] == 'SCHEDULED'
+        assert recovered['operations']['10']['confirmed_context'] == context
+        assert recovered['operations']['34']['content'] == content
+        assert recovered['operations']['35']['images'] == before['operations']['35']['images']
+    with database.connect() as conn:
+        rows = conn.execute(select(m.schedules.c.definition).where(
+            m.schedules.c.definition['business_operation_id'].as_integer() == 10)).scalars().all()
+        assert len(rows) == 1
+        assert rows[0]['business_publication'] == {
+            'business_id': schedule_id, 'content': {**content, **context}, 'photos': photos}
+        assert rows[0]['request']['objective'] == definition['request']['objective']
+        assert conn.execute(select(m.results.c.payload).where(m.results.c.id == gallery_result)).scalar_one() == gallery
+
+
+    with app.app_context(), patch('agent_engine.commercial.configured', return_value=True), \
+            patch('agent_engine.planner.Planner._plan_via_codex', return_value=responses), \
+            patch('agent_engine.codex_transport.CodexBridgeHTTP.available', return_value=True):
+        with database.begin() as conn:
+            Dispatcher(conn, now=now + timedelta(minutes=3)).tick()
+            publication_job = conn.execute(select(m.jobs).where(
+                m.jobs.c.schedule_id == recovered['operations']['10']['schedule_id'])).mappings().one()
+            publication_task = conn.execute(select(m.tasks).where(
+                m.tasks.c.job_id == publication_job['id'])).mappings().one()
+            assert publication_task['tool_id'] == 'dpia.business.publication'
+            assert publication_task['input_snapshot']['parameters']['photos'] == photos
+            assert conn.execute(select(m.outbox.c.job_id).where(
+                m.outbox.c.job_id == publication_job['id'])).scalar_one() == publication_job['id']
+
+
 def test_content_validation_keeps_missing_facts_and_checks_video_duration():
     import json
     from agent_engine.business_progress import CONTENT_FIELDS, content_from_summary
