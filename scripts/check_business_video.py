@@ -175,3 +175,46 @@ def test_failed_recovery_upload_does_not_finalize():
             recover_video(database, {}, job_id, apply=True)
         upload.assert_called_once_with({}, 42, task_id, data['url'])
         reopen.assert_not_called()
+
+
+@pytest.mark.parametrize('state,ready,continue_allowed,retry_allowed', [
+    (None, False, False, False), (None, True, True, False),
+    ('SCHEDULED', True, False, False), ('QUEUED', True, False, False),
+    ('RUNNING', True, False, False), ('DELIVERED', True, False, False),
+    ('COMPLETED', True, False, False), ('FAILED', True, False, True),
+])
+def test_video_actions_follow_progress(state, ready, continue_allowed, retry_allowed):
+    from agent_engine.business_progress import _project_video
+
+    operations = {'34': {'text': 'Guion', 'assessment': {'manager_decision': 'ACCEPT'}},
+                  '10': {'text': 'Micrositio'} if ready else {}}
+    if state:
+        operations['36'] = {'schedule_id': 'video', 'state': state}
+    _project_video(operations, {'business_video_error': 'INSUFFICIENT_POINTS'})
+    entry = operations['36']
+    assert (entry['can_continue'], entry['can_retry']) == (continue_allowed, retry_allowed)
+    if continue_allowed:
+        assert entry['error'] == 'INSUFFICIENT_POINTS'
+    if not ready:
+        assert entry['waiting_for'] == [10]
+
+
+@pytest.mark.parametrize('submission,error,recovery,requeue', [
+    ('NOT_SUBMITTED', 'INSUFFICIENT_POINTS', None, True),
+    ('SUBMITTED', 'business_video_media_unavailable', 'job', False),
+    ('SUBMITTED', 'JOB_DEADLINE_EXCEEDED', 'job', False),
+    ('SUBMITTED', 'VIDEO_PROVIDER_GENERATION_FAILED', None, True),
+    ('SUBMISSION_UNCERTAIN', 'VIDEO_SUBMISSION_UNCERTAIN', None, False),
+])
+def test_video_retry_uses_the_existing_submission_state(submission, error, recovery, requeue):
+    from agent_engine.business_progress import _continue_operation
+
+    plan = {'operations': {'36': {'can_continue': False, 'can_retry': True,
+            'provider_submission_state': submission, 'error': error, 'job_id': 'job'}}}
+    with patch('agent_engine.business_progress.schedule_video') as schedule:
+        if submission == 'SUBMISSION_UNCERTAIN':
+            with pytest.raises(EngineError, match=error):
+                _continue_operation(None, {}, plan, 36)
+        else:
+            assert _continue_operation(None, {}, plan, 36) == recovery
+        assert schedule.called is requeue

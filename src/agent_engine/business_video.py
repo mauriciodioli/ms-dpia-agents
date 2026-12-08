@@ -1,10 +1,12 @@
 """Schedule the approved business cover through the configured video pipeline."""
 from hashlib import sha256
+import logging
 from http.client import HTTPException
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import insert, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import models as m
 from .auth import Principal, SCOPES
@@ -55,9 +57,7 @@ def check_funds(status, points):
 
 
 def schedule_after_publication(dispatcher, job):
-    from .business_progress import CONTENT, PUBLICATION, _project, _schedules
-    from .immediate_tasks import schedule_now
-    from .pause_control import require_unpaused
+    from .business_progress import PUBLICATION, _project, _schedules
 
     conn, owner, now = dispatcher.conn, job['owner_id'], dispatcher.now
     child = conn.execute(select(m.schedules.c.definition).where(
@@ -70,27 +70,48 @@ def schedule_after_publication(dispatcher, job):
     ).with_for_update()).mappings().one()
     operations = _project(conn, root)['operations']
     entry = operations[str(OPERATION)]
-    publication = operations[str(PUBLICATION)].get('publication') or {}
+    if not entry.get('schedule_id') and not entry.get('waiting_for'):
+        schedule_video(conn, root, operations, now)
+
+
+def schedule_video(conn, root, operations, now):
+    from .business_progress import CONTENT, PUBLICATION
+    from .immediate_tasks import schedule_now
+    from .pause_control import require_unpaused
+
+    owner, agent_id = root['owner_id'], root['agent_id']
+    publication_entry = operations[str(PUBLICATION)]
+    publication = publication_entry.get('publication') or {}
     order = publication.get('video_order')
-    if entry.get('schedule_id') or not order:
-        return
-    publication_id = publication['publication_id']
-    key = str(uuid5(NAMESPACE_URL, f'business-video:{root["id"]}'))
+    publication_id = publication.get('publication_id')
+    previous = operations[str(OPERATION)].get('schedule_id')
+    seed = f'business-video:{root["id"]}'
+    if previous:
+        seed += f':retry:{previous}'
+    key = str(uuid5(NAMESPACE_URL, seed))
     schedule_id = str(uuid5(NAMESPACE_URL, f'immediate-task:{owner}:{key}'))
     if conn.execute(select(m.schedules.c.id).where(m.schedules.c.id == schedule_id,
             m.schedules.c.owner_id == owner).with_for_update()).scalar_one_or_none():
         return
-    if order != {'owner_id': owner, 'agent_id': job['agent_id'], 'publication_id': publication_id}:
-        raise EngineError('VIDEO_PARENT_NOT_AUTHORIZED', 403)
     content = operations[str(CONTENT)].get('content') or {}
     try:
         with conn.begin_nested():
+            if not order:
+                raise EngineError('business_video_order_missing', 409)
+            if order != {'owner_id': owner, 'agent_id': agent_id, 'publication_id': publication_id}:
+                raise EngineError('VIDEO_PARENT_NOT_AUTHORIZED', 403)
             if not content.get('video_script'):
                 raise EngineError('VIDEO_SCRIPT_SOURCE_INSUFFICIENT', 422)
             principal = Principal(owner, 'PWA_SERVICE', 'business-creation', SCOPES, True, frozenset())
-            agent = locked_agent(conn, principal, job['agent_id'])
+            agent = locked_agent(conn, principal, agent_id)
             require_unpaused(conn, agent)
-            language = (child['business_publication']['content'].get('language') or content['language']).split('-')[0]
+            language = content['language'].split('-')[0]
+            publication_schedule = conn.execute(select(m.schedules.c.definition).where(
+                m.schedules.c.id == publication_entry.get('schedule_id'), m.schedules.c.owner_id == owner,
+                m.schedules.c.agent_id == agent_id)).scalar_one_or_none() or {}
+            published_language = publication_schedule.get('business_publication', {}).get('content', {}).get('language')
+            if published_language:
+                language = published_language.split('-')[0]
             production = production_policy(conn, agent, 'en' if language == 'in' else language, now)
             repo = ConfiguredTaskRepository(conn)
             task = repo.table()
@@ -110,8 +131,14 @@ def schedule_after_publication(dispatcher, job):
                                     'business_operation_id': OPERATION}))
     except EngineError as error:
         definition = {**root['definition'], 'business_video_error': error.code}
-        conn.execute(update(m.schedules).where(m.schedules.c.id == root['id'], m.schedules.c.owner_id == owner)
-                     .values(definition=definition))
+    except SQLAlchemyError:
+        logging.getLogger(__name__).exception('Failed to schedule video for business %s', root['id'])
+        definition = {**root['definition'], 'business_video_error': 'business_video_schedule_storage_failed'}
+    else:
+        definition = {**root['definition'], 'business_video_schedule_id': schedule_id}
+        definition.pop('business_video_error', None)
+    conn.execute(update(m.schedules).where(m.schedules.c.id == root['id'], m.schedules.c.owner_id == owner)
+                 .values(definition=definition))
 
 
 MEDIA_ERROR = 'business_video_media_unavailable'
