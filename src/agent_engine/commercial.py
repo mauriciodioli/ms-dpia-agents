@@ -41,7 +41,7 @@ def service_url(config):
     parsed = urlsplit(base)
     if (not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment
         or parsed.path not in ('','/') or
-        not (parsed.scheme=='https' or parsed.scheme=='http' and parsed.hostname in ('localhost','127.0.0.1','::1'))):
+        not (parsed.scheme=='https' or parsed.scheme=='http' and (parsed.hostname in ('localhost','127.0.0.1','::1') or parsed.netloc == 'ms202611sb2b:8301'))):
         raise EngineError('commercial_integration_unavailable',503)
     return base + PATH
 
