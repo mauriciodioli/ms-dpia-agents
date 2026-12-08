@@ -61,7 +61,7 @@ def source_context(conn, job):
         return {'task_id': child['id'], 'parent_task_id': None, 'commercial': commercial,
                 'configuration_revision': params.get('_configuration_revision', 1),
                 'name': content['titulo'] or child['nombre'], 'video': video,
-                'results': [], 'publication': content}
+                'business_video': bool(business_key), 'results': [], 'publication': content}
     parent_id = video.get('parent_task_id', params.get('parent_task_id'))
     if type(parent_id) is not int or parent_id == child['id']:
         raise EngineError('VIDEO_PARENT_NOT_AUTHORIZED', 403)

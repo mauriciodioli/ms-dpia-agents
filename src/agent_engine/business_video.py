@@ -1,5 +1,9 @@
 """Schedule the approved business cover through the configured video pipeline."""
+from hashlib import sha256
+from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
+
+import requests
 
 from sqlalchemy import insert, select, update
 
@@ -109,3 +113,43 @@ def schedule_after_publication(dispatcher, job):
         definition = {**root['definition'], 'business_video_error': error.code}
         conn.execute(update(m.schedules).where(m.schedules.c.id == root['id'], m.schedules.c.owner_id == owner)
                      .values(definition=definition))
+
+
+MEDIA_ERROR = 'business_video_media_unavailable'
+MEDIA_ROOT = 'https://storage.googleapis.com/bucket_202404/business/'
+MAX_VIDEO_BYTES = 8 * 1024 * 1024
+
+
+def store_cover(config, owner, task, url, heartbeat=None):
+    from .image_worker import signed_media_request
+
+    hosts = {host.strip().lower() for host in config.get('DPIA_BUSINESS_VIDEO_HOSTS', '').split(',')}
+    try:
+        target = urlsplit(url)
+        if (target.scheme != 'https' or not target.hostname or target.hostname not in hosts
+                or target.username is not None or target.password is not None or target.port not in (None, 443)):
+            raise ValueError
+        data = bytearray()
+        with requests.Session() as session:
+            session.trust_env = False
+            with session.get(url, stream=True, allow_redirects=False, timeout=(3, 10)) as response:
+                if response.status_code != 200:
+                    raise ValueError
+                for chunk in response.iter_content(chunk_size=256 * 1024):
+                    if len(data) + len(chunk) > MAX_VIDEO_BYTES:
+                        raise ValueError
+                    data.extend(chunk)
+                    if heartbeat:
+                        heartbeat()
+        if len(data) < 16 or data[4:8] != b'ftyp':
+            raise ValueError
+        digest = sha256(data).hexdigest()
+        result = signed_media_request(config, owner, task, digest, bytes(data), 'application/vnd.dpia.business-video')
+    except (ValueError, requests.RequestException, EngineError) as error:
+        if isinstance(error, EngineError) and error.code == 'lease_lost':
+            raise
+        raise EngineError(MEDIA_ERROR, 503) from None
+    expected = f'{MEDIA_ROOT}{owner}/{task}-{digest}.mp4'
+    if result.get('url') != expected or result.get('sha256') != digest:
+        raise EngineError(MEDIA_ERROR, 503)
+    return expected

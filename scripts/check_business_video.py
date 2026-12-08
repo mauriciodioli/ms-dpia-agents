@@ -76,7 +76,7 @@ def test_scheduler_reuses_video_plan_and_registers_only_once(failure):
             assert 'custom_script' in task_json and '"duration_seconds": 15' in task_json
 
 
-@pytest.mark.parametrize('state', ['completed', 'failed'])
+@pytest.mark.parametrize('state', ['completed', 'failed', 'storage_failed'])
 def test_confirmed_provider_reference_never_resubmits(state):
     database = create_engine('sqlite://')
     m.metadata.create_all(database)
@@ -89,24 +89,85 @@ def test_confirmed_provider_reference_never_resubmits(state):
     worker.rest.secrets.decrypt.return_value = '"fixture-secret"'
     worker.context = Mock(return_value=(job, task, {'business_video': True, 'video': {'production': PRODUCTION}}))
     worker.provider = Mock(return_value={'id': 'fixture'})
-    provider_result = {'id': 'remote-1', 'status': state, 'duration': 15,
+    provider_result = {'id': 'remote-1', 'status': 'completed' if state == 'storage_failed' else state, 'duration': 15,
                        'video_url': 'https://provider.test/video.mp4'}
     worker.request = Mock(side_effect=lambda *args: {'username': 'fixture'} if args[2].endswith('/me') else provider_result)
     context = Mock()
     context.box.now.return_value = NOW
     context.previous_outputs = [{'video_script': {'title': 'Empanadas', 'description': 'Promocional'}}]
     with patch('agent_engine.video_operations.require'), \
-            patch('agent_engine.video_costs.transition') as transition:
+            patch('agent_engine.video_costs.transition') as transition, \
+            patch('agent_engine.business_video.store_cover') as upload:
+        upload.return_value = 'https://storage.googleapis.com/bucket_202404/business/42/video.mp4'
+        if state == 'storage_failed':
+            upload.side_effect = EngineError('business_video_media_unavailable', 503)
         if state == 'failed':
             with pytest.raises(EngineError) as error:
                 worker.produce(context, {})
             assert error.value.code == 'VIDEO_PROVIDER_GENERATION_FAILED'
             transition.assert_not_called()
+            upload.assert_not_called()
+        elif state == 'storage_failed':
+            with pytest.raises(EngineError, match='business_video_media_unavailable'):
+                worker.produce(context, {})
+            transition.assert_not_called()
         else:
             for _ in range(2):
                 result = worker.produce(context, {})
-                assert result['video']['url'] == provider_result['video_url']
+                assert result['video']['url'] == upload.return_value
+                assert result['video']['remote_id'] == 'remote-1'
+            upload.assert_called_with({}, owner, task_id, provider_result['video_url'], context.heartbeat)
             assert transition.call_args.args[3] == 'pending'
         worker.rest.http.post_video.assert_not_called()
     with database.connect() as conn:
         assert len(conn.execute(select(m.usage)).all()) == 1
+
+
+def test_cover_checks_signed_object_and_blocks_unlisted_hosts():
+    from hashlib import sha256
+    from agent_engine.business_video import MEDIA_ROOT, store_cover
+
+    config = {'DPIA_BUSINESS_VIDEO_HOSTS': 'provider.test'}
+    data = b'\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00'
+    digest = sha256(data).hexdigest()
+    task = str(uuid4())
+    url = 'https://provider.test/video.mp4'
+    expected = f'{MEDIA_ROOT}42/{task}-{digest}.mp4'
+    with patch('agent_engine.business_video.requests.Session') as factory, \
+            patch('agent_engine.image_worker.signed_media_request') as upload:
+        with pytest.raises(EngineError, match='business_video_media_unavailable'):
+            store_cover(config, 42, task, 'https://provider.test.evil/video.mp4')
+        factory.assert_not_called()
+        session = factory.return_value.__enter__.return_value
+        response = session.get.return_value.__enter__.return_value
+        response.status_code = 200
+        response.iter_content.return_value = [data]
+        upload.return_value = {'url': expected, 'sha256': digest}
+        assert store_cover(config, 42, task, url) == expected
+        session.get.assert_called_once_with(url, stream=True, allow_redirects=False, timeout=(3, 10))
+        upload.assert_called_once_with(config, 42, task, digest, data, 'application/vnd.dpia.business-video')
+        upload.return_value['url'] = url
+        with pytest.raises(EngineError, match='business_video_media_unavailable'):
+            store_cover(config, 42, task, url)
+
+
+def test_failed_recovery_upload_does_not_finalize():
+    from agent_engine.video_reconcile import recover_video
+
+    job_id, task_id = str(uuid4()), str(uuid4())
+    database = create_engine('sqlite://')
+    m.metadata.create_all(database)
+    report = {'eligible': True, 'mode': 'dry-run'}
+    data = {'business_video': True, 'job': {'owner_id': 42},
+            'task': {'id': task_id, 'provider_job_id': 'remote-1'},
+            'checkpoint': {'reservation': {}}, 'provider_result': {},
+            'url': 'https://provider.test/video.mp4'}
+    with patch('agent_engine.video_reconcile.inspect_video', return_value=(report, data)), \
+            patch('agent_engine.video_reconcile.store_cover', side_effect=EngineError('business_video_media_unavailable', 503)) as upload, \
+            patch('agent_engine.state_store.reopen_timed_out_video') as reopen:
+        assert recover_video(database, {}, job_id) == report
+        upload.assert_not_called()
+        with pytest.raises(EngineError, match='business_video_media_unavailable'):
+            recover_video(database, {}, job_id, apply=True)
+        upload.assert_called_once_with({}, 42, task_id, data['url'])
+        reopen.assert_not_called()

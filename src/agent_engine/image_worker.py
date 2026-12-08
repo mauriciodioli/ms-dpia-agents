@@ -49,9 +49,13 @@ def image_finding(value):
     return None
 
 
-def transfer(config, owner, task, digest, data):
+def signed_media_request(config, owner, task, digest, data, content_type):
     raw = json.dumps({'owner_id': owner, 'task_id': task, 'sha256': digest}, separators=(',', ':')).encode() + b'\n' + data
-    result = signed_request(config, raw, 'application/vnd.dpia.business-image')
+    return signed_request(config, raw, content_type)
+
+
+def transfer(config, owner, task, digest, data):
+    result = signed_media_request(config, owner, task, digest, data, 'application/vnd.dpia.business-image')
     picture = image_finding(json.dumps(result))
     if picture and picture['sha256'] == digest:
         return picture
