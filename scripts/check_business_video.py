@@ -211,10 +211,96 @@ def test_video_retry_uses_the_existing_submission_state(submission, error, recov
 
     plan = {'operations': {'36': {'can_continue': False, 'can_retry': True,
             'provider_submission_state': submission, 'error': error, 'job_id': 'job'}}}
-    with patch('agent_engine.business_progress.schedule_video') as schedule:
+    with patch('agent_engine.business_progress.schedule_video', return_value=None) as schedule:
         if submission == 'SUBMISSION_UNCERTAIN':
             with pytest.raises(EngineError, match=error):
                 _continue_operation(None, {}, plan, 36)
         else:
             assert _continue_operation(None, {}, plan, 36) == recovery
         assert schedule.called is requeue
+
+
+@pytest.mark.parametrize('case,status,error', [
+    ('legacy_owned', 200, None),
+    ('legacy_unowned', 403, 'VIDEO_PARENT_NOT_AUTHORIZED'),
+    ('no_approval', 409, 'VIDEO_PRODUCTION_APPROVAL_REQUIRED'),
+    ('ready', 200, None),
+])
+def test_continue_video_signed_http_contract(case, status, error):
+    import hmac
+    import json
+    import time
+    from flask import Flask
+    from agent_engine.business_progress import _definition, _project_video
+    from agent_engine.pwa_activation import PATH, api
+
+    database = create_engine('sqlite://')
+    m.metadata.create_all(database)
+    agent, root = str(uuid4()), str(uuid4())
+    limits = {'max_tool_calls': 4, 'max_output_tokens': 2000, 'max_duration_seconds': 300, 'max_corrections': 0}
+    definition = _definition('Empanadas', limits, NOW)
+    definition['author'] = {'kind': 'PWA_SERVICE', 'actor_id': 'business-creation'}
+    with database.begin() as conn:
+        conn.execute(text('CREATE TABLE usuarios (id INTEGER PRIMARY KEY, activo BOOLEAN, roll VARCHAR(30))'))
+        conn.execute(text("INSERT INTO usuarios VALUES (42, 1, 'regular')"))
+        conn.execute(text('CREATE TABLE agentes (id INTEGER PRIMARY KEY, usuario_id INTEGER, configuracion JSON)'))
+        conn.execute(text("INSERT INTO agentes VALUES (5, 42, '{}')"))
+        conn.execute(text('CREATE TABLE agente_tareas (id INTEGER PRIMARY KEY, agente_id INTEGER, tipo TEXT, nombre TEXT, habilitada BOOLEAN, parametros JSON, creado_en DATETIME, actualizado_en DATETIME)'))
+        conn.execute(insert(m.agents).values(id=agent, owner_id=42, legacy_agent_id=5, name='Comercial',
+            description='', instructions='Investigar.', timezone='UTC', configuration_state='ENABLED',
+            revision=1, limits=limits, search_parameters={}, created_at=NOW, updated_at=NOW))
+        conn.execute(insert(m.schedules).values(id=root, agent_id=agent, owner_id=42, timezone='UTC',
+            definition=definition, enabled=False, revision=1, created_at=NOW))
+        conn.execute(text('CREATE TABLE publicacion (id INTEGER PRIMARY KEY, user_id INTEGER)'))
+        conn.execute(text('INSERT INTO publicacion VALUES (17, :owner)'),
+                     {'owner': 43 if case == 'legacy_unowned' else 42})
+        if case in ('ready', 'legacy_owned'):
+            from agent_engine.configured_task_repository import ConfiguredTaskRepository
+            template = ConfiguredTaskRepository(conn).table()
+            conn.execute(insert(template).values(agente_id=5, tipo='VIDEO_GENERAR', nombre='Plantilla aprobada',
+                habilitada=True, parametros={'video': {'production': {
+                    **PRODUCTION, 'avatar_id': 'auto', 'voice_id': 'auto', 'background': {'type': 'auto'}}}},
+                creado_en=NOW, actualizado_en=NOW))
+
+    def project(conn, schedule):
+        publication = {'publication_id': 17}
+        if not case.startswith('legacy_'):
+            publication['video_order'] = {'owner_id': 42, 'agent_id': agent, 'publication_id': 17}
+        operations = {'10': {'text': 'Micrositio', 'publication': publication},
+                      '34': {'text': 'Guion', 'assessment': {'manager_decision': 'ACCEPT'},
+                             'content': {'video_script': 'Prob? nuestras empanadas.', 'language': 'es'}}}
+        video = schedule['definition'].get('business_video_schedule_id')
+        if video:
+            operations['36'] = {'state': 'SCHEDULED', 'schedule_id': video}
+        _project_video(operations, schedule['definition'])
+        return {'operations': operations}
+
+    app = Flask(__name__)
+    app.config['PWA_ACTIVATION_SECRET'] = 'fixture'
+    app.extensions['agent_engine_engine'] = database
+    raw = json.dumps({'operation': 'continue_business', 'owner_id': 42, 'schedule_id': root, 'operation_id': 36}).encode()
+    stamp = str(int(time.time()))
+    signature = hmac.new(b'fixture', stamp.encode() + b'\n' + PATH.encode() + b'\n' + raw, 'sha256').hexdigest()
+    with patch('agent_engine.business_progress._project', side_effect=project), \
+            patch('agent_engine.pause_control.require_unpaused'), \
+            patch('agent_engine.immediate_tasks.default_registry'), \
+            patch('agent_engine.immediate_tasks.allowed_tools'), \
+            patch('agent_engine.point_ledger.policy', return_value={
+                'presupuesto_puntos_periodo': 10, 'periodo_presupuesto': 'day', 'zona_horaria': 'UTC'}), \
+            patch('services.agent_point_status.point_status', return_value={'user_available': 10, 'budget_remaining': 10}):
+        app.register_blueprint(api)
+        client = app.test_client()
+        for _ in range(2):
+            response = client.post(PATH, data=raw, content_type='application/json',
+                                   headers={'X-DPIA-Timestamp': stamp, 'X-DPIA-Signature': signature})
+            video = (response.json.get('business') or {}).get('operations', {}).get('36', {})
+            assert response.status_code == status, (video.get('error'), video.get('schedule_id'), response.json.get('error'))
+            if error:
+                assert response.json['error'] == error
+            else:
+                assert video['schedule_id'] and video['state'] == 'SCHEDULED'
+    with database.connect() as conn:
+        rows = list(conn.execute(select(m.schedules.c.definition)).scalars())
+        assert len(rows) == (1 if error else 2)
+        assert rows[0].get('business_video_error') == error
+        assert conn.execute(text('SELECT COUNT(*) FROM agente_tareas')).scalar_one() == (0 if error else 2)
