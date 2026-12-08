@@ -30,8 +30,8 @@ def publications_for_city(country, city, offset=0, category_id=None, terms=None,
         PublicacionCodigoPostal.publicacion_id == Publicacion.id,
     ).exists()
     # Legacy text is used only when there is no explicit postal association.
-    local = or_(Publicacion.codigo_postal_id.in_(ids), local_relation, and_(
-        Publicacion.codigo_postal_id.is_(None), ~any_relation,
+    local = or_(local_relation, and_(
+        ~any_relation,
         func.trim(Publicacion.codigoPostal).in_(codes),
     ))
     if scope == 'exterior':
@@ -40,7 +40,7 @@ def publications_for_city(country, city, offset=0, category_id=None, terms=None,
             PublicacionCodigoPostal.publicacion_id == Publicacion.id,
             PublicacionCodigoPostal.codigoPostal_id.in_(domestic)).exists()
         domestic_codes = db.session.query(CodigoPostal.codigoPostal).filter(CodigoPostal.id.in_(domestic))
-        local = and_(local, or_(Publicacion.codigo_postal_id.is_(None), ~Publicacion.codigo_postal_id.in_(domestic)),
+        local = and_(local,
                      ~domestic_relation,
                      ~and_(Publicacion.codigo_postal_id.is_(None), ~any_relation, func.coalesce(Publicacion.codigoPostal, '').in_(domestic_codes)))
     query = Publicacion.query.filter(
