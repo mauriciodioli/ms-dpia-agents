@@ -342,8 +342,11 @@ def _project_video(operations, definition):
                  can_retry=not waiting and started and video.get('state') == 'FAILED')
     error = definition.get('business_video_error')
     if not started:
+        publication = operations.get(str(PUBLICATION), {}).get('publication') or {}
         if not waiting and not error:
-            if not (operations.get(str(CONTENT), {}).get('content') or {}).get('video_script'):
+            if not publication.get('video_order'):
+                error = 'business_video_order_missing'
+            elif not (operations.get(str(CONTENT), {}).get('content') or {}).get('video_script'):
                 error = 'VIDEO_SCRIPT_SOURCE_INSUFFICIENT'
             else:
                 error = 'business_video_not_scheduled'
@@ -370,13 +373,13 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
     entry = plan['operations'][str(operation)]
     if operation == VIDEO:
         if entry['can_continue']:
-            return schedule_video(conn, schedule, plan['operations'], now_utc(), manual=True)
+            schedule_video(conn, schedule, plan['operations'], now_utc())
         elif entry['can_retry']:
             state = entry.get('provider_submission_state', 'NOT_SUBMITTED')
             reason = entry.get('execution_error', entry.get('error'))
             if (state == 'NOT_SUBMITTED' or (state == 'SUBMITTED'
                     and reason == 'VIDEO_PROVIDER_GENERATION_FAILED')):
-                return schedule_video(conn, schedule, plan['operations'], now_utc(), manual=True)
+                schedule_video(conn, schedule, plan['operations'], now_utc())
             elif state == 'SUBMITTED' and reason in (MEDIA_ERROR, 'JOB_DEADLINE_EXCEEDED'):
                 return entry['job_id']
             else:
@@ -496,16 +499,13 @@ def business_progress(body):
             active_user(conn, owner)
             if schedule is None:
                 raise EngineError('schedule_not_found', 404)
-            continuation = _continue_operation(conn, schedule, _project(conn, schedule), operation, publication_context)
-            if continuation is None:
+            recovery_job = _continue_operation(conn, schedule, _project(conn, schedule), operation, publication_context)
+            if not recovery_job:
                 schedule = conn.execute(reference).mappings().one()
                 return {'owner_id': owner, 'business': _project(conn, schedule)}
-        # Keep the new diagnostic committed even though the POST failed.
-        if isinstance(continuation, EngineError):
-            raise continuation
         from flask import current_app
         from .video_reconcile import recover_video
-        report = recover_video(engine(), current_app.config, continuation, apply=True)
+        report = recover_video(engine(), current_app.config, recovery_job, apply=True)
         if report.get('provider_status'):
             reason = ('VIDEO_PROVIDER_GENERATION_FAILED' if report['provider_status'] in ('failed', 'error')
                       else 'business_video_provider_pending')
