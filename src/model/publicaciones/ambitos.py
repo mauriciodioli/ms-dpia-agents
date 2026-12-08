@@ -14,7 +14,7 @@ class Ambitos(db.Model):
     
     # Columnas de la tabla
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)  
-    nombre = db.Column(db.String(500), unique=True, nullable=False)
+    nombre = db.Column(db.String(500), nullable=False)
     descripcion = db.Column(db.String(500), nullable=True)
     idioma = db.Column(db.String(500), nullable=True)
     valor = db.Column(db.String(500), nullable=True)
