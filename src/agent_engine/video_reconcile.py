@@ -5,7 +5,6 @@ from urllib.parse import urlsplit
 from sqlalchemy import select, update, insert
 from . import models as m
 from .errors import EngineError
-from .business_video import MEDIA_ERROR, store_cover
 from .rest_providers.models import providers
 from .rest_providers.service import Service
 from .video_worker import prior_script
@@ -39,7 +38,7 @@ def inspect_video(engine, config, job_id, *, service=None, _internal=False):
         if not job: raise EngineError('job_not_found',404)
         from .auth import active_user
         active_user(conn,job['owner_id'])
-        if job['state']!='FAILED' or job['error_code'] not in ('JOB_DEADLINE_EXCEEDED', MEDIA_ERROR):
+        if job['state']!='FAILED' or job['error_code']!='JOB_DEADLINE_EXCEEDED':
             raise EngineError('video_reconciliation_not_eligible',409)
         tasks=conn.execute(select(m.tasks).where(m.tasks.c.owner_id==job['owner_id'],
             m.tasks.c.job_id==job_id).order_by(m.tasks.c.position)).mappings().all()
@@ -94,8 +93,7 @@ def inspect_video(engine, config, job_id, *, service=None, _internal=False):
             'eligible':state=='completed','mode':'dry-run'}
     if _internal and valid_url:
         return report,{'job':dict(job),'task':dict(task),'script_task':dict(script),
-            'script':script_value,'checkpoint':checkpoint,'provider':provider,'url':url,'provider_result':value,
-            'business_video':bool((configured[0]['parametros'] or {}).get('business_video_request'))}
+            'script':script_value,'checkpoint':checkpoint,'provider':provider,'url':url,'provider_result':value}
     return (report,None) if _internal else report
 
 
@@ -130,10 +128,7 @@ def recover_video(engine, config, job_id, *, service=None, apply=False, now=None
     duration = measured_duration(data['provider_result'])
     duration_evidence = ({'delivered_seconds': duration,
                           'duration_source': 'HEYGEN_VIDEO_RESPONSE'} if duration else {})
-    url = data['url']
-    if data['business_video']:
-        url = store_cover(config, old['owner_id'], task['id'], url)
-    video={'url':url,'provider':'heygen','remote_id':task['provider_job_id'],'state':'COMPLETED',
+    video={'url':data['url'],'provider':'heygen','remote_id':task['provider_job_id'],'state':'COMPLETED',
         'script':data['script'],'cost':{**reservation,**duration_evidence,'actual_usd':None,'reconciliation':'PENDING'}}
     output=encoded_result(data['script'],video)
     with engine.begin() as conn:
@@ -142,7 +137,7 @@ def recover_video(engine, config, job_id, *, service=None, apply=False, now=None
         active_user(conn,job['owner_id'])
         if (job['configuration_snapshot'] or {}).get('video_recovery',{}).get('completed'):
             return {'job_id':job_id,'state':job['state'],'already_recovered':True,'mode':'apply'}
-        if job['state']!='FAILED' or job['error_code']!=old['error_code'] or job['revision']!=old['revision']:
+        if job['state']!='FAILED' or job['error_code']!='JOB_DEADLINE_EXCEEDED' or job['revision']!=old['revision']:
             raise EngineError('revision_conflict',409)
         rows=conn.execute(select(m.tasks).where(m.tasks.c.owner_id==job['owner_id'],m.tasks.c.job_id==job_id)
             .order_by(m.tasks.c.position).with_for_update()).mappings().all()
@@ -153,9 +148,7 @@ def recover_video(engine, config, job_id, *, service=None, apply=False, now=None
         agent=conn.execute(select(m.agents).where(m.agents.c.id==job['agent_id'],m.agents.c.owner_id==job['owner_id']).with_for_update()).mappings().one_or_none()
         if not agent or not job['legacy_task_id']:raise EngineError('VIDEO_TASK_NOT_AUTHORIZED',403)
         configured=ConfiguredTaskRepository(conn).rows(agent,job['legacy_task_id'])
-        if (not configured or configured[0]['tipo']!='VIDEO_GENERAR'
-                or bool((configured[0]['parametros'] or {}).get('business_video_request')) != data['business_video']):
-            raise EngineError('VIDEO_TASK_NOT_AUTHORIZED',403)
+        if not configured or configured[0]['tipo']!='VIDEO_GENERAR':raise EngineError('VIDEO_TASK_NOT_AUTHORIZED',403)
         provider=conn.execute(select(providers).where(providers.c.id==data['provider']['id']).with_for_update()).mappings().first()
         if not provider or provider['revision']!=data['provider']['revision'] or provider['credential_ciphertext']!=data['provider']['credential_ciphertext']:
             raise EngineError('video_reconciliation_provider_changed',409)

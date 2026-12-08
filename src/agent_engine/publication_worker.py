@@ -43,9 +43,6 @@ def publication_handlers(config):
             else:
                 photos.append(value)
         body = {**params, 'photos': photos, 'owner_id': context.lease.owner_id}
-        with context.box.engine.begin() as conn:
-            job, _ = context.box._owned(conn, context.lease)
-            body['agent_id'] = job['agent_id']
         # B2B serializes on owner and deduplicates by the original business UUID.
         result = signed_request(config, json.dumps(body, ensure_ascii=False).encode(),
                                 'application/vnd.dpia.business-publication+json')
