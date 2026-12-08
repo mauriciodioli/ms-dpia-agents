@@ -263,6 +263,11 @@ class VideoHandlers:
                 parsed=urlsplit(url) if isinstance(url,str) else None
                 if not parsed or parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password:
                     raise EngineError('VIDEO_PROVIDER_INVALID_RESPONSE',502)
+                if source.get('business_video'):
+                    if secret in url:
+                        raise EngineError('VIDEO_PROVIDER_INVALID_RESPONSE',502)
+                    from .business_video import store_cover
+                    url = store_cover(self.config, job['owner_id'], task['id'], url, context.heartbeat)
                 # Duration is provider evidence, separate from the price and the provider's charge.
                 from .video_costs import measured_duration, transition
                 delivered_seconds = measured_duration(result)

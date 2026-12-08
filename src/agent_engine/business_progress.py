@@ -263,6 +263,10 @@ def _project(conn, schedule):
                               if publication_finding(finding['text'])), None)
             if decision == 'ACCEPT' and published:
                 entry.update(publication=published, text=published['url'])
+        elif operation == 36:
+            video = (assessment.get('result') or {}).get('video') or {}
+            if decision == 'ACCEPT' and video.get('state') == 'COMPLETED':
+                entry.update(video_url=video['url'], text=video['url'])
         elif not registration['definition'].get('business_monitor'):
             summary = (assessment.get('result') or {}).get('summary')
             if decision == 'ACCEPT' and isinstance(summary, str) and summary.strip():
@@ -314,10 +318,16 @@ def _project(conn, schedule):
                 entry['error'] = 'business_publication_context_missing'
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
-    operations['36'] = {'state': 'PENDING_INTEGRATION', 'dependencies': [CONTENT, PUBLICATION],
-        'waiting_for': [operation for operation in (CONTENT, PUBLICATION)
-                        if not _dependency_ready(operations.get(str(operation), {}), operation)],
-        'can_continue': False, 'error': 'business_video_sponsorship_unavailable'}
+    video = operations.setdefault('36', {})
+    waiting = [operation for operation in (CONTENT, PUBLICATION)
+               if not _dependency_ready(operations.get(str(operation), {}), operation)]
+    error = schedule['definition'].get('business_video_error')
+    video.update(dependencies=[CONTENT, PUBLICATION], waiting_for=waiting, can_continue=False)
+    if not video.get('schedule_id'):
+        video.update(state='WAITING_DEPENDENCY' if waiting else 'FAILED',
+                     error=None if waiting else error or 'business_video_sponsorship_unavailable')
+    elif video.get('video_url') and video['state'] == 'DELIVERED':
+        video['state'] = 'COMPLETED'
     content = operations[str(CONTENT)]
     plan['content'] = {'available': not content['waiting_for'], 'state': content['state'], 'error': content.get('error')}
     return plan

@@ -120,8 +120,15 @@ class Dispatcher:
         self.conn.execute(update(m.jobs).where(m.jobs.c.owner_id==job['owner_id'],
             m.jobs.c.id==job['id'],m.jobs.c.revision==revision).values(progress=100))
         if job.get('schedule_id') and job['request_snapshot'].get('skill_id') == 'business-creation':
-            from .business_progress import schedule_monitors
+            from .business_video import schedule_after_publication
             from sqlalchemy.exc import SQLAlchemyError
+            try:
+                with self.conn.begin_nested():
+                    schedule_after_publication(self, job)
+            except (EngineError, SQLAlchemyError) as error:
+                logging.getLogger(__name__).warning('Business cover unavailable job=%s reason=%s',
+                    job['id'], error.code if isinstance(error, EngineError) else type(error).__name__)
+            from .business_progress import schedule_monitors
             try:
                 with self.conn.begin_nested():
                     schedule_monitors(self, {**job, 'state': 'REVIEWING'})
