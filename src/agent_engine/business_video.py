@@ -1,9 +1,8 @@
 """Schedule the approved business cover through the configured video pipeline."""
 from hashlib import sha256
+from http.client import HTTPException
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
-
-import requests
 
 from sqlalchemy import insert, select, update
 
@@ -117,35 +116,41 @@ def schedule_after_publication(dispatcher, job):
 
 MEDIA_ERROR = 'business_video_media_unavailable'
 MEDIA_ROOT = 'https://storage.googleapis.com/bucket_202404/business/'
-MAX_VIDEO_BYTES = 8 * 1024 * 1024
 
 
 def store_cover(config, owner, task, url, heartbeat=None):
     from .image_worker import signed_media_request
+    from .mcp_oauth.http import secure_url
+    from .mcp_transport import PinnedHTTPS, public_addresses
 
-    hosts = {host.strip().lower() for host in config.get('DPIA_BUSINESS_VIDEO_HOSTS', '').split(',')}
+    limit = config['MAX_CONTENT_LENGTH']
     try:
-        target = urlsplit(url)
-        if (target.scheme != 'https' or not target.hostname or target.hostname not in hosts
-                or target.username is not None or target.password is not None or target.port not in (None, 443)):
-            raise ValueError
+        target = urlsplit(secure_url(url, query=True))
+        path = target.path or '/'
+        if target.query:
+            path += '?' + target.query
+        address = public_addresses(target.hostname)[0]
+        connection = PinnedHTTPS(target.hostname, address, 10)
         data = bytearray()
-        with requests.Session() as session:
-            session.trust_env = False
-            with session.get(url, stream=True, allow_redirects=False, timeout=(3, 10)) as response:
-                if response.status_code != 200:
+        try:
+            connection.request('GET', path)
+            with connection.getresponse() as response:
+                if response.status != 200:
                     raise ValueError
-                for chunk in response.iter_content(chunk_size=256 * 1024):
-                    if len(data) + len(chunk) > MAX_VIDEO_BYTES:
+                while chunk := response.read(256 * 1024):
+                    if len(data) + len(chunk) > limit:
                         raise ValueError
                     data.extend(chunk)
                     if heartbeat:
                         heartbeat()
+        finally:
+            connection.close()
         if len(data) < 16 or data[4:8] != b'ftyp':
             raise ValueError
         digest = sha256(data).hexdigest()
-        result = signed_media_request(config, owner, task, digest, bytes(data), 'application/vnd.dpia.business-video')
-    except (ValueError, requests.RequestException, EngineError) as error:
+        result = signed_media_request(config, owner, task, digest, bytes(data),
+                                      'application/vnd.dpia.business-video', limit=limit)
+    except (ValueError, OSError, HTTPException, EngineError) as error:
         if isinstance(error, EngineError) and error.code == 'lease_lost':
             raise
         raise EngineError(MEDIA_ERROR, 503) from None

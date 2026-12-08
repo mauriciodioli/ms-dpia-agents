@@ -123,29 +123,33 @@ def test_confirmed_provider_reference_never_resubmits(state):
         assert len(conn.execute(select(m.usage)).all()) == 1
 
 
-def test_cover_checks_signed_object_and_blocks_unlisted_hosts():
+def test_cover_checks_signed_object_and_blocks_private_hosts():
     from hashlib import sha256
     from agent_engine.business_video import MEDIA_ROOT, store_cover
 
-    config = {'DPIA_BUSINESS_VIDEO_HOSTS': 'provider.test'}
+    config = {'MAX_CONTENT_LENGTH': 10 * 1024 * 1024}
     data = b'\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00'
     digest = sha256(data).hexdigest()
     task = str(uuid4())
-    url = 'https://provider.test/video.mp4'
+    url = 'https://provider.test/video.mp4?signature=fixture'
     expected = f'{MEDIA_ROOT}42/{task}-{digest}.mp4'
-    with patch('agent_engine.business_video.requests.Session') as factory, \
+    with patch('agent_engine.mcp_transport.PinnedHTTPS') as factory, \
+            patch('agent_engine.mcp_transport.public_addresses', return_value=['203.1.1.1']) as resolve, \
             patch('agent_engine.image_worker.signed_media_request') as upload:
         with pytest.raises(EngineError, match='business_video_media_unavailable'):
-            store_cover(config, 42, task, 'https://provider.test.evil/video.mp4')
+            store_cover(config, 42, task, 'https://127.0.0.1/video.mp4')
         factory.assert_not_called()
-        session = factory.return_value.__enter__.return_value
-        response = session.get.return_value.__enter__.return_value
-        response.status_code = 200
-        response.iter_content.return_value = [data]
+        connection = factory.return_value
+        response = connection.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        response.read.side_effect = [data, b'', data, b'']
         upload.return_value = {'url': expected, 'sha256': digest}
         assert store_cover(config, 42, task, url) == expected
-        session.get.assert_called_once_with(url, stream=True, allow_redirects=False, timeout=(3, 10))
-        upload.assert_called_once_with(config, 42, task, digest, data, 'application/vnd.dpia.business-video')
+        resolve.assert_called_once_with('provider.test')
+        factory.assert_called_once_with('provider.test', '203.1.1.1', 10)
+        connection.request.assert_called_once_with('GET', '/video.mp4?signature=fixture')
+        upload.assert_called_once_with(config, 42, task, digest, data, 'application/vnd.dpia.business-video',
+                                       limit=config['MAX_CONTENT_LENGTH'])
         upload.return_value['url'] = url
         with pytest.raises(EngineError, match='business_video_media_unavailable'):
             store_cover(config, 42, task, url)
