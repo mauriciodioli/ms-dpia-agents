@@ -12,10 +12,13 @@ class CodigoPostal(db.Model):
     ciudad = db.Column(db.String(100), nullable=True)
     pais = db.Column(db.String(100), nullable=True)
 
-    def __init__(self, codigoPostal, ciudad=None, pais=None):
+    idioma = db.Column(db.String(10), nullable=True)
+
+    def __init__(self, codigoPostal, ciudad=None, pais=None, idioma=None):
         self.codigoPostal = codigoPostal
         self.ciudad = ciudad
         self.pais = pais
+        self.idioma = idioma
 
     def __repr__(self):
         return f"<CodigoPostal id={self.id}, codigoPostal={self.codigoPostal}, ciudad={self.ciudad}, pais={self.pais}>"
@@ -29,6 +32,6 @@ class CodigoPostal(db.Model):
 
 class MerShema(ma.Schema):
     class Meta:       
-        fields =("id", "codigoPostal", "ciudad", "pais")# Campos a serializar
+        fields =("id", "codigoPostal", "ciudad", "pais", "idioma")# Campos a serializar
 
 
