@@ -20,10 +20,12 @@ class AmbitoCategoria(db.Model):
     valor = db.Column(db.String(500), nullable=True)
     color = db.Column(db.String(50), nullable=True)
     estado = db.Column(db.String(500), nullable=True)
+    ambito_general_id = db.Column(db.Integer, db.ForeignKey('ambito_general.id'), nullable=True)
+    ambito_general = relationship('AmbitoGeneral', lazy='joined')
     categoria_general_id = db.Column(db.Integer, db.ForeignKey("categoria_general.id"), nullable=True)
     categoria_general = relationship("CategoriaGeneral", lazy='joined')
     # Constructor
-    def __init__(self, nombre, descripcion,color, idioma=None, valor=None, estado=None, categoria_general_id=None):
+    def __init__(self, nombre, descripcion,color, idioma=None, valor=None, estado=None, categoria_general_id=None, ambito_general_id=None):
         self.nombre = nombre
         self.descripcion = descripcion
         self.idioma = idioma
@@ -31,6 +33,7 @@ class AmbitoCategoria(db.Model):
         self.color = color
         self.estado = estado
         self.categoria_general_id = categoria_general_id
+        self.ambito_general_id = ambito_general_id
        
     
     def __repr__(self):

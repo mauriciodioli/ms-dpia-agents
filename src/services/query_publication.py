@@ -74,7 +74,7 @@ def publish_product(quota, operation_id, user_id, body):
             ambito=scope['valor'] or context['ambito'],categoria_id=ids['categoria_id'],correo_electronico=user['correo_electronico'],
             descripcion=payload['descripcion'],color_texto='black',color_titulo='black',
             fecha_creacion=datetime.now(timezone.utc).replace(tzinfo=None),estado='ACTIVO',
-            codigo_postal_id=ids['codigo_postal_id'],codigoPostal=context['codigoPostal'],idioma=context['idioma'],
+            codigoPostal=context['codigoPostal'],idioma=context['idioma'],
             botonCompra=True,pagoOnline=False,imagen=photos[0],precio=price,moneda=body['moneda'],afiliado_link=''))
         publication_id=result.inserted_primary_key[0]
         conn.execute(CategoriaPublicacion.__table__.insert().values(categoria_id=ids['categoria_id'],publicacion_id=publication_id,estado='activo'))

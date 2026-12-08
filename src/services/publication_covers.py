@@ -37,7 +37,7 @@ def bucket_url(value):
 def read_snapshot(connection):
     """Caller owns the read-only transaction. No user details are selected."""
     queries = {
-        'publications': 'SELECT id, categoria_id, imagen, estado, codigo_postal_id, codigoPostal FROM publicacion',
+        'publications': 'SELECT id, categoria_id, imagen, estado, codigoPostal FROM publicacion',
         'categories': 'SELECT id, nombre, idioma FROM ambitoCategoria',
         'scopes': 'SELECT id, nombre, idioma FROM ambitos',
         'category_links': 'SELECT publicacion_id, categoria_id, estado FROM categoriaPublicacion',
@@ -86,7 +86,6 @@ def resolve_snapshot(snapshot):
         if not ids or any(cat not in categories for cat in ids):
             excluded.append({'publication_id':row['id'], 'reason':'unknown_category'}); continue
         postal_ids = set(postal_links[row['id']])
-        if row.get('codigo_postal_id') is not None: postal_ids.add(row['codigo_postal_id'])
         if not postal_ids: postal_ids = text_postals[str(row.get('codigoPostal') or '').strip()]
         places = sorted({postal_locations[id] for id in postal_ids if id in postal_locations})
         sources = [('main', row.get('imagen'), None)]
