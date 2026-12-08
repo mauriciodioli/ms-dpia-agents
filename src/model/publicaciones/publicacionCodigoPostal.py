@@ -42,5 +42,5 @@ class PublicacionCodigoPostal(db.Model):
 # Schema de Marshmallow para serialización
 class MerShema(ma.Schema):
     class Meta:       
-        fields = ("id", "ambito_id", "publicacion_id","estado")  # Campos a serializar
+        fields = ("id", "codigoPostal_id", "publicacion_id","estado")  # Campos a serializar
 
