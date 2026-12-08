@@ -74,7 +74,7 @@ def schedule_after_publication(dispatcher, job):
         schedule_video(conn, root, operations, now)
 
 
-def schedule_video(conn, root, operations, now, *, manual=False):
+def schedule_video(conn, root, operations, now):
     from .business_progress import CONTENT, PUBLICATION
     from .immediate_tasks import schedule_now
     from .pause_control import require_unpaused
@@ -94,17 +94,11 @@ def schedule_video(conn, root, operations, now, *, manual=False):
             m.schedules.c.owner_id == owner).with_for_update()).scalar_one_or_none():
         return
     content = operations[str(CONTENT)].get('content') or {}
-    source = {'type': 'publication', 'application': 'bot421', 'publication_id': publication_id}
-    failure = None
     try:
         with conn.begin_nested():
-            if order is None:
-                if not manual:
-                    raise EngineError('business_video_order_missing', 409)
-                # A legacy, accepted operation 10 did not include a separate video order.
-                from .video_sources import publication_context
-                publication_context(conn, owner, source)
-            elif order != {'owner_id': owner, 'agent_id': agent_id, 'publication_id': publication_id}:
+            if not order:
+                raise EngineError('business_video_order_missing', 409)
+            if order != {'owner_id': owner, 'agent_id': agent_id, 'publication_id': publication_id}:
                 raise EngineError('VIDEO_PARENT_NOT_AUTHORIZED', 403)
             if not content.get('video_script'):
                 raise EngineError('VIDEO_SCRIPT_SOURCE_INSUFFICIENT', 422)
@@ -121,6 +115,7 @@ def schedule_video(conn, root, operations, now, *, manual=False):
             production = production_policy(conn, agent, 'en' if language == 'in' else language, now)
             repo = ConfiguredTaskRepository(conn)
             task = repo.table()
+            source = {'type': 'publication', 'application': 'bot421', 'publication_id': publication_id}
             task_id = conn.execute(insert(task).values(
                 agente_id=agent['legacy_agent_id'], tipo='VIDEO_GENERAR',
                 nombre=f'Portada DPIA #{publication_id}', habilitada=True, creado_en=now, actualizado_en=now,
@@ -135,18 +130,15 @@ def schedule_video(conn, root, operations, now, *, manual=False):
                 .values(definition={**definition, 'business_content_parent': root['id'],
                                     'business_operation_id': OPERATION}))
     except EngineError as error:
-        failure = error
+        definition = {**root['definition'], 'business_video_error': error.code}
     except SQLAlchemyError:
         logging.getLogger(__name__).exception('Failed to schedule video for business %s', root['id'])
-        failure = EngineError('business_video_schedule_storage_failed', 503)
+        definition = {**root['definition'], 'business_video_error': 'business_video_schedule_storage_failed'}
     else:
         definition = {**root['definition'], 'business_video_schedule_id': schedule_id}
         definition.pop('business_video_error', None)
-    if failure:
-        definition = {**root['definition'], 'business_video_error': failure.code}
     conn.execute(update(m.schedules).where(m.schedules.c.id == root['id'], m.schedules.c.owner_id == owner)
                  .values(definition=definition))
-    return failure
 
 
 MEDIA_ERROR = 'business_video_media_unavailable'
