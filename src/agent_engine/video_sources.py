@@ -53,15 +53,10 @@ def source_context(conn, job):
         key = execution.get('key')
         schedule = str(uuid5(NAMESPACE_URL, f"immediate-task:{job['owner_id']}:{key}")) if key else None
         commercial = execution.get('commercial') if schedule and schedule == job.get('schedule_id') else None
-        business_key = params.get('business_video_request')
-        if business_key:
-            expected = str(uuid5(NAMESPACE_URL, f"immediate-task:{job['owner_id']}:{business_key}"))
-            if job.get('schedule_id') != expected:
-                raise EngineError('VIDEO_TASK_NOT_AUTHORIZED', 403)
         return {'task_id': child['id'], 'parent_task_id': None, 'commercial': commercial,
                 'configuration_revision': params.get('_configuration_revision', 1),
                 'name': content['titulo'] or child['nombre'], 'video': video,
-                'business_video': bool(business_key), 'results': [], 'publication': content}
+                'results': [], 'publication': content}
     parent_id = video.get('parent_task_id', params.get('parent_task_id'))
     if type(parent_id) is not int or parent_id == child['id']:
         raise EngineError('VIDEO_PARENT_NOT_AUTHORIZED', 403)

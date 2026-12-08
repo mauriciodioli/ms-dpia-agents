@@ -10,9 +10,6 @@ def refresh(conn, job, projection):
     payload=projection.get('result')
     video=payload.get('video') if isinstance(payload,dict) else None
     if not isinstance(video,dict) or video.get('provider')!='heygen' or video.get('state')!='COMPLETED':return projection
-    from .business_video import MEDIA_ROOT
-    if (video.get('url') or '').startswith(MEDIA_ROOT):
-        return projection
     remote=video.get('remote_id')
     if not isinstance(remote,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',remote):return projection
     from .shared_video_provider import resolve
