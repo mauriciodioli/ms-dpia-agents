@@ -9,7 +9,6 @@ from sqlalchemy import or_, select, update
 from . import models as m
 from .api import engine
 from .auth import Principal, SCOPES, active_user, now_utc
-from .business_video import MEDIA_ERROR, OPERATION as VIDEO, schedule_video
 from .dispatcher import Dispatcher, public_schedule
 from .contracts import SCHEDULE_CREATE, iso
 from .errors import EngineError
@@ -186,7 +185,6 @@ def _project(conn, schedule):
     plan = {'schedule': public_schedule(schedule), 'job': None, 'tasks': [], 'operations': {},
             'consumption': [], 'monitors': {}, 'executions': [], 'error': None}
     operations = plan['operations']
-    current_video = schedule['definition'].get('business_video_schedule_id')
     for registration in [schedule, *children]:
         operation = operation_for_schedule(registration)
         is_root = registration['id'] == root
@@ -199,17 +197,15 @@ def _project(conn, schedule):
         last = runs[-1] if runs else None
         failure = _schedule_error(conn, registration) if not last else None
         state = last['state'] if last else 'FAILED' if failure else 'SCHEDULED' if registration['enabled'] else 'CANCELLED'
-        for run in runs:
-            plan['executions'].append(run)
-            plan['tasks'].extend(run['tasks'])
-            plan['consumption'].extend(dict(usage, job_id=run['id']) for usage in run['consumption'])
-        if operation == VIDEO and current_video and registration['id'] != current_video:
-            continue
         entry = operations.setdefault(str(operation), {})
         entry.update(state=state, schedule_id=registration['id'], job_id=last['id'] if last else None,
                      error=last['error'] if last else failure)
         if registration['definition'].get('business_monitor'):
             plan['monitors'][str(operation)] = public_schedule(registration)
+        for run in runs:
+            plan['executions'].append(run)
+            plan['tasks'].extend(run['tasks'])
+            plan['consumption'].extend(dict(usage, job_id=run['id']) for usage in run['consumption'])
         if is_root:
             plan['job'], plan['error'] = last, failure
         if not last:
@@ -267,12 +263,7 @@ def _project(conn, schedule):
                               if publication_finding(finding['text'])), None)
             if decision == 'ACCEPT' and published:
                 entry.update(publication=published, text=published['url'])
-        elif operation == VIDEO:
-            entry['provider_submission_state'] = next(
-                (task['provider_submission_state'] for task in last['tasks'] if task['tool'] == 'dpia.video.produce'),
-                'NOT_SUBMITTED')
-            if not entry['error'] and state == 'FAILED':
-                entry['error'] = next((task['error'] for task in reversed(last['tasks']) if task['error']), None)
+        elif operation == 36:
             video = (assessment.get('result') or {}).get('video') or {}
             if decision == 'ACCEPT' and video.get('state') == 'COMPLETED':
                 entry.update(video_url=video['url'], text=video['url'])
@@ -327,35 +318,19 @@ def _project(conn, schedule):
                 entry['error'] = 'business_publication_context_missing'
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
-    _project_video(operations, schedule['definition'])
+    video = operations.setdefault('36', {})
+    waiting = [operation for operation in (CONTENT, PUBLICATION)
+               if not _dependency_ready(operations.get(str(operation), {}), operation)]
+    error = schedule['definition'].get('business_video_error')
+    video.update(dependencies=[CONTENT, PUBLICATION], waiting_for=waiting, can_continue=False)
+    if not video.get('schedule_id'):
+        video.update(state='WAITING_DEPENDENCY' if waiting else 'FAILED',
+                     error=None if waiting else error or 'business_video_sponsorship_unavailable')
+    elif video.get('video_url') and video['state'] == 'DELIVERED':
+        video['state'] = 'COMPLETED'
     content = operations[str(CONTENT)]
     plan['content'] = {'available': not content['waiting_for'], 'state': content['state'], 'error': content.get('error')}
     return plan
-
-
-def _project_video(operations, definition):
-    video = operations.setdefault(str(VIDEO), {})
-    dependencies = [CONTENT, PUBLICATION]
-    waiting = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
-    started = bool(video.get('schedule_id'))
-    video.update(dependencies=dependencies, waiting_for=waiting, can_continue=not waiting and not started,
-                 can_retry=not waiting and started and video.get('state') == 'FAILED')
-    error = definition.get('business_video_error')
-    if not started:
-        publication = operations.get(str(PUBLICATION), {}).get('publication') or {}
-        if not waiting and not error:
-            if not publication.get('video_order'):
-                error = 'business_video_order_missing'
-            elif not (operations.get(str(CONTENT), {}).get('content') or {}).get('video_script'):
-                error = 'VIDEO_SCRIPT_SOURCE_INSUFFICIENT'
-            else:
-                error = 'business_video_not_scheduled'
-        video.update(state='WAITING_DEPENDENCY' if waiting else 'PENDING', error=None if waiting else error)
-    elif video.get('video_url') and video['state'] == 'DELIVERED':
-        video['state'] = 'COMPLETED'
-    elif video['can_retry'] and error:
-        video['execution_error'] = video.get('error')
-        video['error'] = error
 
 
 def _dependency_ready(entry, operation):
@@ -371,22 +346,6 @@ def _dependency_ready(entry, operation):
 
 def _continue_operation(conn, schedule, plan, operation, publication_context=None):
     entry = plan['operations'][str(operation)]
-    if operation == VIDEO:
-        if entry['can_continue']:
-            schedule_video(conn, schedule, plan['operations'], now_utc())
-        elif entry['can_retry']:
-            state = entry.get('provider_submission_state', 'NOT_SUBMITTED')
-            reason = entry.get('execution_error', entry.get('error'))
-            if (state == 'NOT_SUBMITTED' or (state == 'SUBMITTED'
-                    and reason == 'VIDEO_PROVIDER_GENERATION_FAILED')):
-                schedule_video(conn, schedule, plan['operations'], now_utc())
-            elif state == 'SUBMITTED' and reason in (MEDIA_ERROR, 'JOB_DEADLINE_EXCEEDED'):
-                return entry['job_id']
-            else:
-                raise EngineError(entry.get('error') or 'VIDEO_SUBMISSION_UNCERTAIN', 409)
-        elif entry.get('waiting_for'):
-            raise EngineError('business_dependencies_pending', 409)
-        return
     if not entry['can_continue']:
         if entry.get('submission_uncertain'):
             raise EngineError('business_operation_not_ready', 409)
@@ -473,7 +432,7 @@ def business_progress(body):
     fields = {'operation', 'owner_id'}
     if resume and 'operation_id' in body:
         fields.add('operation_id')
-        if type(operation) is not int or operation not in (CONTENT, IMAGES, PUBLICATION, VIDEO, *FOLLOWUPS):
+        if type(operation) is not int or operation not in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS):
             raise EngineError('business_operation_continuation_unavailable', 409)
     publication_context = body.get('publication_context')
     if 'publication_context' in body:
@@ -491,29 +450,17 @@ def business_progress(body):
             raise EngineError('invalid_contract') from None
     if type(owner) is not int or owner < 1 or set(body) != fields:
         raise EngineError('invalid_contract')
-    if resume:
-        reference = _business_reference(owner, body['schedule_id'])
-        with engine().begin() as conn:
-            # Lock before the first consistent read to serialize ONCE registrations.
-            schedule = conn.execute(reference.with_for_update()).mappings().first()
+    with engine().begin() as conn:
+        if resume:
+            # Lock before the first consistent read. A concurrent caller then
+            # sees the ONCE registration committed by the owner of the lock.
+            schedule = conn.execute(_business_reference(owner, body['schedule_id']).with_for_update()).mappings().first()
             active_user(conn, owner)
             if schedule is None:
                 raise EngineError('schedule_not_found', 404)
-            recovery_job = _continue_operation(conn, schedule, _project(conn, schedule), operation, publication_context)
-            if not recovery_job:
-                schedule = conn.execute(reference).mappings().one()
-                return {'owner_id': owner, 'business': _project(conn, schedule)}
-        from flask import current_app
-        from .video_reconcile import recover_video
-        report = recover_video(engine(), current_app.config, recovery_job, apply=True)
-        if report.get('provider_status'):
-            reason = ('VIDEO_PROVIDER_GENERATION_FAILED' if report['provider_status'] in ('failed', 'error')
-                      else 'business_video_provider_pending')
-            raise EngineError(reason, 409)
-        with engine().begin() as conn:
-            schedule = conn.execute(reference).mappings().one()
+            _continue_operation(conn, schedule, _project(conn, schedule), operation, publication_context)
+            schedule = conn.execute(_business_reference(owner, body['schedule_id'])).mappings().one()
             return {'owner_id': owner, 'business': _project(conn, schedule)}
-    with engine().begin() as conn:
         active_user(conn, owner)
         if not start:
             query = _schedules(owner)
