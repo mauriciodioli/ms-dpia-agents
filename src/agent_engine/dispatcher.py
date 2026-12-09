@@ -70,7 +70,8 @@ class Dispatcher:
             for step in body['pipeline']:
                 self.registry.validate_step(step, {business_tool})
             return body, {business_tool}
-        if any(step['tool'] in (ADJUST, IMAGE, PUBLICATION) for step in body['pipeline']):
+        from .catalog import TOOL as CATALOG
+        if any(step['tool'] in (ADJUST, IMAGE, PUBLICATION, CATALOG) for step in body['pipeline']):
             raise EngineError('tool_not_authorized', 403)
         allowed = set(self.conn.execute(select(m.agent_capabilities.c.tool_id).where(
             m.agent_capabilities.c.owner_id == agent['owner_id'],
