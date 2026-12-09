@@ -209,9 +209,21 @@ class Dispatcher:
             business_operation = definition.get('business_operation_id', CONTENT)
         from .image_worker import OPERATION as IMAGES, TOOL as IMAGE_TOOL
         from .publication_worker import OPERATION as PUBLICATION, TOOL as PUBLICATION_TOOL
+        from .catalog import OPERATION as CATALOG_OPERATION, TOOL as CATALOG_TOOL
         business_images = definition.get('business_image_direction') if business_operation == IMAGES else None
         business_publication = definition.get('business_publication') if business_operation == PUBLICATION else None
-        business_tool = IMAGE_TOOL if business_images is not None else PUBLICATION_TOOL if business_publication is not None else None
+        business_catalog_images = definition.get('business_catalog_images') if business_operation == CATALOG_OPERATION else None
+        business_catalog_persist = definition.get('business_catalog_persist') if business_operation == CATALOG_OPERATION else None
+        if business_catalog_persist is not None:
+            business_tool = CATALOG_TOOL
+        elif business_catalog_images is not None:
+            business_tool = IMAGE_TOOL
+        elif business_images is not None:
+            business_tool = IMAGE_TOOL
+        elif business_publication is not None:
+            business_tool = PUBLICATION_TOOL
+        else:
+            business_tool = None
 
         reasoning_provider = ('openai.codex' if adjustment or business_author
                               else active_reasoning_provider(self.conn))
@@ -229,7 +241,11 @@ class Dispatcher:
                 raise EngineError('provider_not_authorized', 403)
         agent, context_match = (agent, {}) if adjustment else manager.resolve_context(agent, body)
         automatic = legacy_task_id is not None
-        if business_publication is not None:
+        if business_catalog_persist is not None:
+            effective_body = manager.prepare(agent, body, business_catalog_persist=business_catalog_persist)
+        elif business_catalog_images is not None:
+            effective_body = manager.prepare(agent, body, business_catalog_images=business_catalog_images)
+        elif business_publication is not None:
             effective_body = manager.prepare(agent, body, business_publication=business_publication)
         elif business_images is not None:
             effective_body = manager.prepare(agent, body, business_images=business_images)
@@ -353,199 +369,5 @@ class Dispatcher:
         audit_agent(self.conn, principal, agent, 'SCHEDULE_CREATED', {'schedule_id': schedule_id}, self.now)
         return row, True
 
-    def deactivate_schedule(self, principal, schedule_id, body):
-        principal.require('jobs:create')
-        validate(REVISION, body)
-        row = self.conn.execute(select(m.schedules).where(m.schedules.c.owner_id == principal.owner_id,
-            m.schedules.c.id == schedule_id).with_for_update()).mappings().first()
-        if row is None:
-            raise EngineError('schedule_not_found', 404)
-        agent = locked_agent(self.conn, principal, row['agent_id'])
-        if row['revision'] != body['expected_revision']:
-            raise EngineError('revision_conflict', 409)
-        self.conn.execute(update(m.schedules).where(m.schedules.c.id == schedule_id,
-            m.schedules.c.owner_id == principal.owner_id, m.schedules.c.revision == row['revision'])
-            .values(enabled=False, next_run_at=None, revision=row['revision']+1))
-        audit_agent(self.conn, principal, agent, 'SCHEDULE_DISABLED', {'schedule_id': schedule_id}, self.now)
-        return {'id': schedule_id, 'enabled': False, 'revision': row['revision']+1}
-
-    def cancel(self, principal, job_id, body):
-        principal.require('jobs:create')
-        validate(REVISION, body)
-        row = ReadRepository(self.conn, principal).job(job_id)
-        if row['state'] not in ('CREATED', 'SCHEDULED', 'QUEUED'):
-            raise EngineError('job_not_cancellable', 409)
-        if row['revision'] != body['expected_revision']:
-            raise EngineError('revision_conflict', 409)
-        self._transition(row, 'CANCELLED', principal)
-        self.conn.execute(update(m.tasks).where(m.tasks.c.owner_id == principal.owner_id,
-            m.tasks.c.job_id == job_id, m.tasks.c.state.in_(['PENDING', 'WAITING_DEPENDENCY'])).values(state='CANCELLED'))
-        return ReadRepository(self.conn, principal).job(job_id)
-
-    def _scheduled_author(self, schedule):
-        owner = schedule['owner_id']
-        author = schedule['definition']['author']
-        if author['kind'] == 'BOT421_SERVICE':
-            from .script_adjustment import adjust_principal
-            return adjust_principal(owner, schedule['agent_id'])
-        if author['kind'] == 'API_CLIENT':
-            client = self.conn.execute(select(m.clients).where(m.clients.c.owner_id == owner,
-                m.clients.c.id == author['actor_id']).with_for_update()).mappings().first()
-            if (client is None or client['revoked_at'] is not None or client['expires_at'] <= self.now
-                    or 'jobs:create' not in client['scopes']):
-                raise EngineError('schedule_authorization_revoked', 403)
-            grants = frozenset(self.conn.execute(select(m.client_grants.c.agent_id).where(
-                m.client_grants.c.owner_id == owner, m.client_grants.c.client_id == client['id'])).scalars())
-            return Principal(owner, 'API_CLIENT', client['id'], frozenset(client['scopes']),
-                             client['all_agents'], grants)
-        return Principal(owner, 'SESSION', str(owner), SCOPES, True, frozenset())
-
-    def tick(self, batch_size=100):
-        if type(batch_size) is not int or not 1 <= batch_size <= 1000:
-            raise EngineError('invalid_batch_size')
-        report = {'queued': [], 'failed': [], 'scheduled': [], 'ready_for_delivery': [], 'expired_pending': []}
-        # Close stale execution attempts, not the schedule or its latest good result.
-        stale_before = self.now - timedelta(hours=48)
-        stale = self.conn.execute(select(m.jobs).where(
-            m.jobs.c.state.in_(['CREATED', 'SCHEDULED', 'QUEUED']),
-            m.jobs.c.created_at <= stale_before).order_by(m.jobs.c.created_at, m.jobs.c.id)
-            .limit(batch_size).with_for_update(skip_locked=True)).mappings().all()
-        for old_job in stale:
-            self._fail(old_job, 'PENDING_EXPIRED_48H')
-            report['expired_pending'].append(old_job['id'])
-        expired = self.conn.execute(select(m.jobs).where(m.jobs.c.state.in_(['CREATED', 'SCHEDULED', 'QUEUED']),
-            m.jobs.c.deadline_at <= self.now).order_by(m.jobs.c.deadline_at, m.jobs.c.id)
-            .limit(batch_size).with_for_update(skip_locked=True)).mappings().all()
-        for row in expired:
-            self._fail(row)
-            report['failed'].append(row['id'])
-        due = self.conn.execute(select(m.schedules).join(m.agents, and_(
-            m.schedules.c.owner_id == m.agents.c.owner_id, m.schedules.c.agent_id == m.agents.c.id))
-            .join(Usuario.__table__, Usuario.id == m.schedules.c.owner_id).where(
-                m.schedules.c.enabled.is_(True), m.schedules.c.next_run_at <= self.now,
-                m.agents.c.configuration_state == 'ENABLED', Usuario.activo.is_(True))
-            .order_by(m.schedules.c.next_run_at, m.schedules.c.id).limit(batch_size)
-            .with_for_update(skip_locked=True)).mappings().all()
-        for row in due:
-            self._run_schedule(row, report)
-        pending = self.conn.execute(select(m.jobs).join(m.agents, and_(
-            m.jobs.c.owner_id == m.agents.c.owner_id, m.jobs.c.agent_id == m.agents.c.id))
-            .join(Usuario.__table__, Usuario.id == m.jobs.c.owner_id).where(
-                m.jobs.c.state.in_(['CREATED', 'SCHEDULED']), m.jobs.c.execute_at <= self.now,
-                m.agents.c.configuration_state == 'ENABLED', Usuario.activo.is_(True))
-            .order_by(m.jobs.c.priority.desc(), m.jobs.c.execute_at, m.jobs.c.id)
-            .limit(batch_size).with_for_update(skip_locked=True)).mappings().all()
-        for row in pending:
-            try:
-                principal = self._scheduled_author({'owner_id': row['owner_id'], 'definition': {
-                    'author': {'kind': 'API_CLIENT' if row['client_id'] else 'SESSION',
-                               'actor_id': row['client_id'] or str(row['owner_id'])}}})
-                agent=locked_agent(self.conn, principal, row['agent_id'])
-                from .pause_control import pause_state
-                if any(pause_state(self.conn,agent).values()):continue
-                self._queue(row)
-                report['queued'].append(row['id'])
-            except EngineError as error:
-                self._fail(row, error.code)
-                report['failed'].append(row['id'])
-        from .automatic_task_review import review_scheduled_tasks, deliver_reviewed_tasks
-        review_scheduled_tasks(self,report,batch_size)
-        self._authorize_deliveries(report, batch_size)
-        deliver_reviewed_tasks(self,report,batch_size)
-        self._deliver_informational(report, batch_size)
-        return report
-
-    def _run_schedule(self, row, report):
-        try:
-            with self.conn.begin_nested():
-                principal = self._scheduled_author(row)
-                agent=locked_agent(self.conn,principal,row['agent_id'])
-                from .pause_control import pause_state
-                if any(pause_state(self.conn,agent).values()):return
-                if row['legacy_task_id'] is not None:
-                    from .configured_task_repository import ConfiguredTaskRepository
-                    tasks=ConfiguredTaskRepository(self.conn).rows(agent,row['legacy_task_id'])
-                    if not tasks or not tasks[0]['habilitada'] or (tasks[0]['parametros'] or {}).get('_deleted_at'):
-                        self.conn.execute(update(m.schedules).where(m.schedules.c.id==row['id'],
-                            m.schedules.c.owner_id==row['owner_id']).values(enabled=False,next_run_at=None,revision=row['revision']+1))
-                        return
-                following = next_occurrence(row['definition'], self.now)
-                changed = self.conn.execute(update(m.schedules).where(m.schedules.c.id == row['id'],
-                    m.schedules.c.owner_id == row['owner_id'], m.schedules.c.revision == row['revision'])
-                    .values(next_run_at=following, enabled=following is not None, revision=row['revision']+1)).rowcount
-                if changed != 1:
-                    return
-                slot = row['next_run_at']
-                body = {**row['definition']['request'], 'execute_at': iso(slot),
-                        'deliver_not_before': iso(delivery_time(row['definition'], slot))}
-                job, _ = self.submit(principal, row['agent_id'], body,
-                    'schedule:'+row['id']+':'+iso(slot), schedule_id=row['id'], slot=slot)
-                report['scheduled'].append(job['id'])
-                if job['state'] == 'FAILED':
-                    report['failed'].append(job['id'])
-        except EngineError as error:
-            principal = Principal(row['owner_id'], 'SYSTEM', 'dispatcher', SCOPES, True, frozenset())
-            agent = locked_agent(self.conn, principal, row['agent_id'])
-            # Advance the slot after a transient failure; never disable the recurring definition.
-            # Keep a bounded error audit and try again at the next normal occurrence.
-            following = next_occurrence(row['definition'], self.now)
-            changed = self.conn.execute(update(m.schedules).where(m.schedules.c.id == row['id'],
-                m.schedules.c.owner_id == row['owner_id'], m.schedules.c.revision == row['revision'])
-                .values(next_run_at=following, enabled=following is not None, revision=row['revision']+1)).rowcount
-            if changed:
-                audit_agent(self.conn, principal, agent, 'SCHEDULE_RUN_FAILED',
-                    {'schedule_id': row['id'], 'legacy_task_id':row['legacy_task_id'], 'schedule_slot':iso(row['next_run_at']), 'reason_code': error.code}, self.now)
-
-    def _deliver_informational(self, report, limit):
-        from .informational_delivery import REASON, eligible_result
-        report['informational_delivered'] = []
-        rows = self.conn.execute(select(m.jobs).join(Usuario.__table__, Usuario.id == m.jobs.c.owner_id)
-            .where(m.jobs.c.state == 'REVIEWING', Usuario.activo.is_(True),
-                or_(m.jobs.c.deliver_not_before.is_(None), m.jobs.c.deliver_not_before <= self.now,
-                    (m.jobs.c.configuration_snapshot['manager_latest_decision']['reason'].as_string()=='VIDEO_COMPLETED') &
-                    (m.jobs.c.configuration_snapshot['manager_latest_decision']['decision'].as_string()=='ACCEPT')),
-                or_(
-                    (m.jobs.c.schedule_id.is_not(None) & m.jobs.c.legacy_task_id.is_not(None)),
-                    m.jobs.c.configuration_snapshot['canonical_result_version'].as_integer()==1,
-                    select(m.tasks.c.id).where(m.tasks.c.owner_id == m.jobs.c.owner_id,
-                        m.tasks.c.job_id == m.jobs.c.id, or_(m.tasks.c.tool_id == 'dpia.amazon.search', m.tasks.c.tool_id.like('mcp.%'))).exists()))
-            .order_by(m.jobs.c.priority.desc(), m.jobs.c.id).limit(limit)
-            .with_for_update(skip_locked=True)).mappings().all()
-        for job in rows:
-            result = eligible_result(self.conn, job)
-            if result is None:
-                continue
-            self._transition(job, 'DELIVERED', reason=REASON)
-            self.conn.execute(insert(m.deliveries).values(id=str(uuid4()), owner_id=job['owner_id'],
-                job_id=job['id'], result_id=result['id'], state='DELIVERED', authorized_at=self.now,
-                available_at=self.now, delivered_at=self.now))
-            report['informational_delivered'].append(job['id'])
-
-    def _authorize_deliveries(self, report, limit):
-        approved = self.conn.execute(select(m.jobs).join(Usuario.__table__, Usuario.id == m.jobs.c.owner_id)
-            .where(m.jobs.c.state == 'APPROVED', Usuario.activo.is_(True),
-                   (m.jobs.c.deliver_not_before.is_(None) | (m.jobs.c.deliver_not_before <= self.now)))
-            .order_by(m.jobs.c.priority.desc(), m.jobs.c.id).limit(limit)
-            .with_for_update(skip_locked=True)).mappings().all()
-        for row in approved:
-            from .result_assessment import human_review_allows_delivery
-            if not human_review_allows_delivery(row):continue
-            reviewed = select(m.reviews.c.id).where(m.reviews.c.owner_id == m.results.c.owner_id,
-                m.reviews.c.job_id == m.results.c.job_id, m.reviews.c.result_id == m.results.c.id,
-                m.reviews.c.decision == 'APPROVED').exists()
-            result = self.conn.execute(select(m.results).where(m.results.c.owner_id == row['owner_id'],
-                m.results.c.job_id == row['id'], m.results.c.approved_at <= self.now, reviewed)
-                .order_by(m.results.c.version.desc()).limit(1)).mappings().first()
-            if result:
-                self._transition(row, 'READY_FOR_DELIVERY')
-                self.conn.execute(insert(m.deliveries).values(id=str(uuid4()), owner_id=row['owner_id'],
-                    job_id=row['id'], result_id=result['id'], state='PENDING', authorized_at=self.now,
-                    available_at=self.now))
-                report['ready_for_delivery'].append(row['id'])
-
-
-def public_schedule(row):
-    return {'id': row['id'], 'agent_id': row['agent_id'], 'legacy_task_id': row.get('legacy_task_id'), 'enabled': row['enabled'],
-            'revision': row['revision'], 'timezone': row['timezone'], 'next_run_at': iso(row['next_run_at']),
-            'configuration': {key: value for key, value in row['definition'].items()
-                              if key not in ('request_hash', 'author')}}
+    def deactivate_schedule(self, principal, agent_id, body):
+        pass
