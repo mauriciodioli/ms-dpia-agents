@@ -1,7 +1,21 @@
-"""Publish a business gallery through authenticated B2B persistence."""
+"""Publish a business gallery through authenticated B2B persistence.
+
+Operación 11 (dpia.business.catalog) se ejecuta en este mismo worker y
+con este mismo registry: no hay worker ni contenedor nuevos. El handler
+transfiere primero cada imagen de referencia a su URL definitiva
+(reutiliza transfer() y la verificación sha256/tamaño de la publicación)
+y solo después de tener todas las URLs hace el POST firmado del catálogo
+completo a B2B. B2B verifica propietario-micrositio, persiste el
+catálogo entero o nada (rollback integral) y deduplica por
+idempotency_key y por (publicacion_id, sku); Agents verifica la
+respuesta elemento por elemento antes de dar la operación por hecha.
+"""
 import json
 import hashlib
 
+from .catalog import (CATALOG_CONTENT_TYPE, TOOL as CATALOG_TOOL,
+                      build_payload, catalog_idempotency_key, images_by_sku,
+                      validate_catalog, verify_persisted)
 from .codex_transport import CodexBridgeHTTP
 
 from .contracts import RESULT
@@ -63,6 +77,39 @@ def publication_handlers(config):
         return signed_request(config, json.dumps(body, ensure_ascii=False).encode(),
                               'application/vnd.dpia.business-publication+json')
 
+    def persist_catalog(context, params):
+        context.heartbeat()
+        owner = context.lease.owner_id
+        catalog = validate_catalog(params.get('elementos') if isinstance(params, dict) else None
+                                   if False else {'elementos': params['elementos']})
+        if params.get('idempotency_key') != catalog_idempotency_key(
+                params['business_id'], params['publication_id'], catalog):
+            raise EngineError('business_catalog_invalid', 422)
+        pictures = images_by_sku(params['images'], catalog)
+        # Primero todas las URLs definitivas; el POST del catálogo solo se
+        # hace cuando ninguna imagen falta. Si una transferencia falla, no
+        # se persiste nada y el reintento reutiliza lo ya transferido.
+        urls = {}
+        for element in catalog['elementos']:
+            picture = pictures[element['sku']]
+            data = CodexBridgeHTTP(config).image_bytes(picture['reference'])
+            if hashlib.sha256(data).hexdigest() != picture['sha256'] or len(data) != picture['size_bytes']:
+                raise EngineError('image_artifact_unavailable', 502)
+            context.heartbeat()
+            uploaded = transfer(config, owner, picture['task_id'], picture['sha256'], data)
+            urls[element['sku']] = [uploaded['url']]
+        body = build_payload(owner, params['business_id'], params['publication_id'],
+                             params['content'], catalog, urls)
+        result = signed_request(config, json.dumps(body, ensure_ascii=False).encode(),
+                                CATALOG_CONTENT_TYPE)
+        persisted = verify_persisted(result, body)
+        return {'schema_version': 'agents.result.v1',
+                'summary': (f"Catálogo persistido: {len(persisted['elementos'])} elementos "
+                            f"en la publicación {persisted['publication_id']}"),
+                'findings': [{'text': json.dumps(persisted, ensure_ascii=False), 'source_ids': []}],
+                'sources': [], 'warnings': []}
+
     registry = HandlerRegistry()
     registry.register(TOOL, Handler(publish, RESULT, requires_provider_grant=False))
+    registry.register(CATALOG_TOOL, Handler(persist_catalog, RESULT, requires_provider_grant=False))
     return registry
