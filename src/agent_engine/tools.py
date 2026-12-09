@@ -54,8 +54,8 @@ CATALOG_ELEMENT_SCHEMA = {
         'estado': {'enum': ['borrador', 'publicado']},
         'nombre': {'type': 'string', 'minLength': 1, 'maxLength': 150},
         'descripcion': {'type': 'string', 'maxLength': 4000},
-        'precio': {'type': 'string', 'pattern': '^[0-9]+(\.[0-9]{1,2})?$'},
-        'precio_promocional': {'type': ['string', 'null'], 'pattern': '^[0-9]+(\.[0-9]{1,2})?$'},
+        'precio': {'type': 'string', 'pattern': r'^[0-9]+(\.[0-9]{1,2})?$'},
+        'precio_promocional': {'type': ['string', 'null'], 'pattern': r'^[0-9]+(\.[0-9]{1,2})?$'},
         'moneda': {'enum': ['EUR', 'USD', 'MXN', 'ARS', 'COP', 'CLP', 'PEN', 'BRL']},
         'sku': {'type': 'string', 'minLength': 1, 'maxLength': 100},
         'imagen': {'type': 'string', 'minLength': 1, 'maxLength': 1000},
@@ -128,7 +128,7 @@ def default_registry(*, conn=None, engine=None, owner=None) -> ToolRegistry:
                            # Operación 11: dirección visual propia del elemento y su sku.
                            # Sin subject, el worker usa VIEWS[position] (operación 35).
                            'subject': {'type': 'string', 'minLength': 1, 'maxLength': 8000},
-                           'catalog_sku': {'type': 'string', 'minLength': 1, 'maxLength': 100}}}}))
+                           'catalog_sku': {'type': 'string', 'minLength': 1, 'maxLength': 100}}}))
     from .publication_worker import TOOL as PUBLICATION
     registry.register(ToolSpec(id=PUBLICATION, provider='dpia.b2b', capability='publication',
         implementation_status='IMPLEMENTED', contract_reference='B2B business publication',
@@ -148,7 +148,7 @@ def default_registry(*, conn=None, engine=None, owner=None) -> ToolRegistry:
                            'elementos': {'type': 'array', 'minItems': 1, 'maxItems': 10,
                                           'items': CATALOG_ELEMENT_SCHEMA},
                            'images': {'type': 'array', 'minItems': 1, 'maxItems': 10,
-                                       'items': CATALOG_IMAGE_SCHEMA}}}}))
+                                       'items': CATALOG_IMAGE_SCHEMA}}}))
     from .video_plan import SCRIPT,PRODUCE,INPUT
     for identifier,provider in ((SCRIPT,'openai.responses'),(PRODUCE,'heygen.rest')):
         registry.register(ToolSpec(id=identifier,provider=provider,capability='video',

@@ -352,12 +352,12 @@ class ExecutionManager:
             body = {key: value for key, value in body.items() if key != 'pipeline'}
             body['objective'] = body.get('objective') or request['user_message']
             agent = {**agent, '_task_context': {**agent.get('_task_context', {}), **request}}
-            permitted = {step['tool' for step in pipeline if step['tool'] != TOOL} | DEPENDENCIES
+            permitted = {step['tool'] for step in pipeline if step['tool'] != TOOL} | DEPENDENCIES
             result = self._plan(agent, body, permitted_tools=permitted, reasoning_provider=reasoning_provider)
         else:
             result = body if 'pipeline' in body else self._plan(agent, body, reasoning_provider=reasoning_provider)
         from .provider_access import ensure_access
-        selected={step['tool' for step in result['pipeline']}
+        selected={step['tool'] for step in result['pipeline']}
         if TOOL in selected: selected.update(DEPENDENCIES)
         for provider,spec in PROVIDERS.items():
             if spec['tool'] in selected and (provider not in ENGINE_PROVIDERS or provider == BY_PROVIDER[reasoning_provider]):
@@ -381,7 +381,7 @@ class ExecutionManager:
             body = automatic_request(agent, body)
             if len(body['pipeline']) > body['limits']['max_tool_calls']:
                 # Never truncate required steps or silently increase the agent budget.
-                body = self._plan(agent, body, permitted_tools=[step['tool' for step in body['pipeline']],
+                body = self._plan(agent, body, permitted_tools=[step['tool'] for step in body['pipeline']],
                                   reasoning_provider=reasoning_provider)
                 self.optimized = True
                 body = automatic_request(agent, body)

@@ -502,9 +502,17 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
                 'elementos': [{'sku': element['sku'], 'imagen': element['imagen']}
                               for element in entry['catalog']['elementos']]}
         if operation == 11 and catalog_stage == 'persist':
+            # Los parámetros de dpia.business.catalog, exactos según su
+            # esquema: sin 'catalog' anidado, con idempotency_key y los
+            # elementos en el nivel superior. Si se pasa el metadato tal
+            # cual, el registro rechaza el paso con invalid_contract.
+            from .catalog import catalog_idempotency_key
             metadata['business_catalog_persist'] = {
                 'business_id': root, 'publication_id': entry['catalog_publication_id'],
-                'content': entry['catalog_confirmed_context'], 'catalog': entry['catalog'],
+                'idempotency_key': catalog_idempotency_key(
+                    root, entry['catalog_publication_id'], entry['catalog']),
+                'content': entry['catalog_confirmed_context'],
+                'elementos': entry['catalog']['elementos'],
                 'images': [entry['catalog_images'][element['sku']]
                            for element in entry['catalog']['elementos']]}
         if operation == PUBLICATION:
