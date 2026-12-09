@@ -25,6 +25,18 @@ ERRORS = {'DISPATCH_DEADLINE_EXCEEDED':'El trabajo no pudo iniciarse antes de su
           'TASK_ATTEMPT_BUDGET_EXCEEDED':'Se agotó el límite de intentos permitido para completar la tarea.'}
 
 
+CATALOG_STAGE_REASONS = {
+    'BUSINESS_CATALOG_PREPARED': 'El análisis del catálogo fue aceptado para preparar las imágenes.',
+    'BUSINESS_CATALOG_IMAGES_READY': 'Las imágenes quedaron asociadas a los SKU del catálogo.',
+    'BUSINESS_CATALOG_PERSISTED': 'Se verificó la persistencia de todos los elementos en el micrositio.',
+}
+
+
+def accepted_catalog_stage(snapshot):
+    decision = snapshot.get('manager_latest_decision', {})
+    return decision.get('decision') == 'ACCEPT' and decision.get('reason') in CATALOG_STAGE_REASONS
+
+
 def classification(job, payload):
     """Project the Manager's actual decision; never infer success from job status."""
     snapshot = job['configuration_snapshot']
@@ -34,7 +46,8 @@ def classification(job, payload):
     semantic = snapshot.get('manager_semantic_decision', {})
     if semantic.get('task_id') != last.get('task_id'):semantic = {}
     explanation = semantic.get('reason') if reason.startswith('MANAGER_SEMANTIC_') else None
-    if reason == 'PARTIAL_JOB_RESULTS': category = 'PARTIAL'
+    if accepted_catalog_stage(snapshot): category = 'SATISFIED'
+    elif reason == 'PARTIAL_JOB_RESULTS': category = 'PARTIAL'
     elif reason == 'SEARCH_NO_MATCH': category = 'NO_MATCH'
     elif reason in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','VIDEO_COMPLETED','SCRIPT_ADJUSTED'):
         category = 'SATISFIED'
@@ -44,7 +57,7 @@ def classification(job, payload):
         category = 'DIVERGENT'
     else: category = 'INSUFFICIENT_EVIDENCE'
     return {'result_classification': category,
-            'classification_reason': explanation or REASONS.get(reason, 'No hay una evaluación suficiente del cumplimiento del objetivo.'),
+            'classification_reason': explanation or CATALOG_STAGE_REASONS.get(reason) or REASONS.get(reason, 'No hay una evaluación suficiente del cumplimiento del objetivo.'),
             'manager_decision':last.get('decision'), 'reason_code':reason or None,
             'requirements_pending':semantic.get('missing_information', []),
             'requirements_satisfied':[], 'review_required':category in REVIEWABLE}
@@ -52,7 +65,7 @@ def classification(job, payload):
 
 def human_review_allows_delivery(job):
     assessment=job['configuration_snapshot'].get('result_assessment',{})
-    if not assessment.get('review_required'):return True
+    if accepted_catalog_stage(job['configuration_snapshot']) or not assessment.get('review_required'):return True
     feedback=job['configuration_snapshot'].get('result_reviews',{}).get(assessment.get('result_id'),{})
     return feedback.get('decision')=='ACCEPTED'
 
@@ -90,6 +103,8 @@ def inspect(conn, job):
         assessment = classification(job, result['payload']) if snapshot.get('manager_decisions') else {
             'result_classification':None,'classification_reason':'Resultado histórico sin clasificación registrada.',
             'manager_decision':None,'review_required':False}
+    if result and job['state'] != 'FAILED' and accepted_catalog_stage(snapshot):
+        assessment = classification(job, result['payload'])
     review = snapshot.get('result_reviews', {}).get(result['id'], {}) if result else {}
     required = bool(assessment.get('review_required')) and job['state']!='FAILED' and result is not None
     return {**assessment,'job_status':job['state'], 'job_id':job['id'],

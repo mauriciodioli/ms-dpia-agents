@@ -97,16 +97,19 @@ class TaskBox:
         require_unpaused(conn,agent)
         if agent['configuration_state'] != 'ENABLED':
             raise EngineError('agent_paused', 409)
+        from .catalog import OPERATION as CATALOG_OPERATION, TOOL as CATALOG
         from .publication_worker import OPERATION as PUBLICATION, TOOL as PUBLISH
-        if task['tool_id'] == PUBLISH:
-            snapshot = job['configuration_snapshot']
-            if snapshot.get('business_operation_id') != PUBLICATION or PUBLISH not in snapshot.get('capabilities', []):
+        snapshot = job['configuration_snapshot']
+        operation = snapshot.get('business_operation_id')
+        if task['tool_id'] in (PUBLISH, CATALOG):
+            expected_operation = PUBLICATION if task['tool_id'] == PUBLISH else CATALOG_OPERATION
+            if operation != expected_operation or task['tool_id'] not in snapshot.get('capabilities', []):
                 raise EngineError('tool_not_authorized', 403)
-            return self.registry.tools[PUBLISH]
+            return self.registry.tools[task['tool_id']]
         from .image_worker import OPERATION as IMAGES, TOOL as IMAGE, configured as images_configured
         if task['tool_id'] == IMAGE:
-            snapshot = job['configuration_snapshot']
-            if (not images_configured() or snapshot.get('business_operation_id') != IMAGES
+            catalog_image = operation == CATALOG_OPERATION and task['input_snapshot']['parameters'].get('catalog_sku')
+            if (not images_configured() or (operation != IMAGES and not catalog_image)
                     or snapshot.get('reasoning_provider') != 'openai.codex'
                     or IMAGE not in snapshot.get('capabilities', [])):
                 raise EngineError('tool_not_authorized', 403)

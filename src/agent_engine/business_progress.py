@@ -5,7 +5,9 @@ from hashlib import sha256
 import re
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
+import logging
 from . import models as m
 from .api import engine
 from .auth import Principal, SCOPES, active_user, now_utc
@@ -183,6 +185,12 @@ def _project(conn, schedule):
         or_(m.schedules.c.definition['business_content_parent'].as_string() == root,
             m.schedules.c.definition['business_monitor']['parent'].as_string() == root))
         .order_by(m.schedules.c.created_at, m.schedules.c.id)).mappings().all()
+    # Stage metadata gives catalog runs a stable order even when two schedules
+    # were recorded within the same database timestamp.
+    children.sort(key=lambda child: (
+        0 if operation_for_schedule(child) != 11 else
+        3 if child['definition'].get('business_catalog_persist') else
+        2 if child['definition'].get('business_catalog_images') else 1))
     plan = {'schedule': public_schedule(schedule), 'job': None, 'tasks': [], 'operations': {},
             'consumption': [], 'monitors': {}, 'executions': [], 'error': None}
     operations = plan['operations']
@@ -272,7 +280,9 @@ def _project(conn, schedule):
             from .catalog import catalog_finding, validate_catalog
             from .image_worker import image_finding
             result = assessment.get('result') or {}
-            summary = result.get('summary')
+            analysis = next((task for task in last['tasks'] if task['tool'] == 'openai.analysis'
+                             and task['state'] == 'COMPLETED'), None)
+            summary = ((analysis or {}).get('output') or {}).get('summary')
             if decision == 'ACCEPT':
                 catalog = None
                 if isinstance(summary, str):
@@ -283,7 +293,7 @@ def _project(conn, schedule):
                 if catalog is not None:
                     entry['catalog'] = catalog
                     entry['text'] = summary
-                    entry['task_id'] = last['tasks'][-1]['id'] if last['tasks'] else None
+                    entry['task_id'] = analysis['id']
                 pictures = {}
                 for finding in result.get('findings', []):
                     picture = image_finding(finding['text'])
@@ -428,7 +438,7 @@ def _operation_instructions(schedule, operations, operation, dependencies):
         + 'Objetivo original: ' + objective + '\n' + evidence)[:8000]
 
 
-def _continue_operation(conn, schedule, plan, operation, publication_context=None):
+def _continue_operation(conn, schedule, plan, operation, publication_context=None, *, now=None):
     entry = plan['operations'][str(operation)]
     catalog_stage = entry.get('catalog_stage') if operation == 11 else None
     if operation == 11 and catalog_stage == 'done':
@@ -461,7 +471,7 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
     dependencies = {str(key): plan['operations'][str(key)] for key in entry['dependencies']}
     evidence = '\n'.join(f'Operación {key}: {value["text"][:1500]}' for key, value in dependencies.items())
     objective = schedule['definition']['request']['objective']
-    now = now_utc()
+    now = now or now_utc()
     when = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
     definition = _definition(objective, {**agent['limits'], 'max_tool_calls': 1, 'max_corrections': 0}, when)
     if operation == IMAGES:
@@ -612,6 +622,53 @@ def business_progress(body):
             schedule, _ = Dispatcher(conn, now=now).create_schedule(principal, agent['id'],
                 _definition(objective, agent['limits'], when), key)
         return {'owner_id': owner, 'business': _project(conn, schedule)}
+
+
+def schedule_catalog_continuations(dispatcher, limit):
+    """Advance accepted catalog stages, including jobs accepted before deployment."""
+    conn = dispatcher.conn
+    root = m.schedules.alias('catalog_root')
+    child = m.schedules.alias('catalog_child')
+    followup = m.schedules.alias('catalog_followup')
+    previous = m.jobs.alias('catalog_previous')
+    decision = previous.c.configuration_snapshot['manager_latest_decision']
+    reason = decision['reason'].as_string()
+    next_stage_exists = select(followup.c.id).where(
+        followup.c.owner_id == root.c.owner_id, followup.c.agent_id == root.c.agent_id,
+        followup.c.definition['business_content_parent'].as_string() == root.c.id,
+        followup.c.definition['business_operation_id'].as_integer() == 11,
+        or_(and_(reason == 'BUSINESS_CATALOG_PREPARED',
+                 followup.c.definition['business_catalog_images']['business_id'].as_string() == root.c.id),
+            and_(reason == 'BUSINESS_CATALOG_IMAGES_READY',
+                 followup.c.definition['business_catalog_persist']['business_id'].as_string() == root.c.id)),
+    ).correlate(root, previous).exists()
+    ready = select(previous.c.id).select_from(previous.join(child, and_(
+        previous.c.schedule_id == child.c.id, previous.c.owner_id == child.c.owner_id,
+        previous.c.agent_id == child.c.agent_id))).where(
+        child.c.owner_id == root.c.owner_id, child.c.agent_id == root.c.agent_id,
+        child.c.definition['business_content_parent'].as_string() == root.c.id,
+        child.c.definition['business_operation_id'].as_integer() == 11,
+        previous.c.state.in_(('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY', 'COMPLETED', 'DELIVERED')),
+        decision['decision'].as_string() == 'ACCEPT',
+        reason.in_(('BUSINESS_CATALOG_PREPARED', 'BUSINESS_CATALOG_IMAGES_READY')),
+        ~next_stage_exists,
+    ).correlate(root).exists()
+    roots = conn.execute(select(root).where(
+        root.c.definition['author']['actor_id'].as_string() == ACTOR,
+        root.c.definition['request']['skill_id'].as_string() == ACTOR, ready,
+    ).order_by(root.c.created_at.desc(), root.c.id).limit(limit)
+        .with_for_update(skip_locked=True)).mappings().all()
+    for schedule in roots:
+        try:
+            with conn.begin_nested():
+                plan = _project(conn, schedule)
+                entry = plan['operations'].get('11', {})
+                if (entry.get('can_continue') and entry.get('catalog_stage') in ('images', 'persist')
+                        and entry.get('state') not in ('FAILED', 'CANCELLED')):
+                    _continue_operation(conn, schedule, plan, 11, now=dispatcher.now)
+        except (EngineError, SQLAlchemyError) as error:
+            logging.getLogger(__name__).warning('Catalog continuation unavailable schedule=%s reason=%s',
+                schedule['id'], error.code if isinstance(error, EngineError) else type(error).__name__)
 
 
 def schedule_monitors(dispatcher, job):

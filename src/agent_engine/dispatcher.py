@@ -464,6 +464,8 @@ class Dispatcher:
             except EngineError as error:
                 self._fail(row, error.code)
                 report['failed'].append(row['id'])
+        from .business_progress import schedule_catalog_continuations
+        schedule_catalog_continuations(self, batch_size)
         from .automatic_task_review import review_scheduled_tasks, deliver_reviewed_tasks
         review_scheduled_tasks(self,report,batch_size)
         self._authorize_deliveries(report, batch_size)
