@@ -21,7 +21,7 @@ IMAGES = 35
 PUBLICATION = 10
 DEPENDENCIES = ('7', '8', '9')
 FOLLOWUPS = {
-    11: ((8, 10, 15, 16, 34), 'Prepará un catálogo JSON de productos y servicios con nombre, descripción breve, precio de venta y moneda respaldados por la evidencia. Incluí una dirección visual específica por producto. No inventes datos; usa null para faltantes. No publiques ni generes imágenes en esta etapa.'),
+    11: ((8, 10, 15, 16, 34), 'Prepará el catálogo de productos y servicios como un objeto JSON sin markdown con la clave exacta "elementos": una lista de 1 a 10 elementos. Cada elemento debe tener exactamente estas claves: tipo (fisico, digital o servicio), estado (borrador o publicado), nombre (hasta 150 caracteres), descripcion (hasta 4000 caracteres), precio (número mayor o igual a 0, con como máximo 2 decimales), precio_promocional (número menor o igual al precio, o null), moneda (EUR, USD, MXN, ARS, COP, CLP, PEN o BRL), sku (texto único en el catálogo, hasta 100 caracteres), imagen (dirección visual específica para la foto de ese elemento, no una URL) y destacado (true o false). Usá solo precios y monedas respaldados por la evidencia; si un producto no tiene precio o moneda respaldados, omitilo, no inventes datos ni uses null para el precio. No publiques ni generes imágenes en esta etapa.'),
     23: ((34,), 'Prepará un borrador de campaña con mensajes y canales. No actives campañas.'),
     24: ((34, 23), 'Prepará un calendario basado en la campaña existente. No programes publicaciones.'),
     25: ((34,), 'Identificá segmentos y oportunidades usando la evidencia. No recopiles datos personales.'),
@@ -264,6 +264,39 @@ def _project(conn, schedule):
                               if publication_finding(finding['text'])), None)
             if decision == 'ACCEPT' and published:
                 entry.update(publication=published, text=published['url'])
+        elif operation == 11:
+            # Etapas del catálogo: el texto queda fijado en el JSON validado
+            # de la primera etapa; las imágenes se atan por sku y la
+            # persistencia por su finding verificado. Nada de esto se deduce
+            # del resumen de una etapa posterior.
+            from .catalog import catalog_finding, validate_catalog
+            from .image_worker import image_finding
+            result = assessment.get('result') or {}
+            summary = result.get('summary')
+            if decision == 'ACCEPT':
+                catalog = None
+                if isinstance(summary, str):
+                    try:
+                        catalog = validate_catalog(summary)
+                    except EngineError:
+                        catalog = None
+                if catalog is not None:
+                    entry['catalog'] = catalog
+                    entry['text'] = summary
+                    entry['task_id'] = last['tasks'][-1]['id'] if last['tasks'] else None
+                pictures = {}
+                for finding in result.get('findings', []):
+                    picture = image_finding(finding['text'])
+                    if picture and picture.get('catalog_sku'):
+                        pictures[picture['catalog_sku']] = picture
+                if pictures:
+                    merged = dict(entry.get('catalog_images') or {})
+                    merged.update(pictures)
+                    entry['catalog_images'] = merged
+                persisted = next((catalog_finding(finding['text']) for finding in result.get('findings', [])
+                                  if catalog_finding(finding['text'])), None)
+                if persisted is not None:
+                    entry['catalog_persisted'] = persisted
         elif not registration['definition'].get('business_monitor'):
             summary = (assessment.get('result') or {}).get('summary')
             if decision == 'ACCEPT' and isinstance(summary, str) and summary.strip():
@@ -275,9 +308,14 @@ def _project(conn, schedule):
 
     # Commercial operation completion is distinct from verification of the
     # whole business report. Preserve the underlying job and assessment.
-    for entry in operations.values():
+    for key, entry in operations.items():
         assessment = entry.get('assessment') or {}
         entry['execution_state'] = entry.get('state')
+        # La operación 11 solo está completa cuando el catálogo está
+        # persistido con sus imágenes definitivas; el análisis aceptado
+        # de la primera etapa no basta para darla por completada.
+        if key == '11' and not entry.get('catalog_persisted'):
+            continue
         if (entry.get('state') in ('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY')
                 and entry.get('text') and assessment.get('manager_decision') == 'ACCEPT'
                 and assessment.get('review_status') != 'REJECTED'):
@@ -314,6 +352,50 @@ def _project(conn, schedule):
                 not confirmed or entry.get('error') == 'business_publication_context_missing')
             if entry['needs_confirmation']:
                 entry['error'] = 'business_publication_context_missing'
+        if operation == 11:
+            # La operación 11 avanza por etapas (catálogo, imágenes,
+            # persistencia) y no por el texto: el catálogo JSON validado
+            # sigue presente mientras falten etapas, sin bloquearlas.
+            catalog = entry.get('catalog')
+            images = entry.get('catalog_images') or {}
+            persisted = entry.get('catalog_persisted')
+            publication = operations.get(str(PUBLICATION), {}).get('publication') or {}
+            if catalog is None:
+                stage = 'catalog'
+            elif any(element['sku'] not in images for element in catalog['elementos']):
+                stage = 'images'
+            elif persisted is None:
+                stage = 'persist'
+            else:
+                stage = 'done'
+            entry['catalog_stage'] = stage
+            entry['catalog_publication_id'] = publication.get('publication_id')
+            entry['catalog_confirmed_context'] = operations.get(str(PUBLICATION), {}).get('confirmed_context')
+            entry['catalog_element_count'] = len(catalog['elementos']) if catalog else 0
+            if stage == 'done':
+                entry['can_continue'] = False
+            # REVIEWING/APPROVED significa que la etapa terminó y su resultado
+            # está persistido: solo CREATED/SCHEDULED/QUEUED/RUNNING bloquean
+            # la etapa siguiente (el child todavía se está ejecutando).
+            elif not missing and entry.get('state') not in ('CREATED', 'SCHEDULED', 'QUEUED', 'RUNNING') and not entry.get('submission_uncertain'):
+                entry['can_continue'] = True
+                if stage == 'images':
+                    from .image_worker import configured as image_configured
+                    if not image_configured():
+                        entry['can_continue'] = False
+                        entry.setdefault('state', 'PENDING_INTEGRATION')
+                        entry.setdefault('error', 'business_image_disabled')
+                if stage == 'persist':
+                    from .commercial import configured as publication_configured
+                    if not publication_configured():
+                        entry['can_continue'] = False
+                        entry.setdefault('state', 'PENDING_INTEGRATION')
+                        entry.setdefault('error', 'business_publication_context_missing')
+                    elif not entry.get('catalog_publication_id') or not entry.get('catalog_confirmed_context'):
+                        entry['can_continue'] = False
+                        entry.setdefault('error', 'business_publication_context_missing')
+            else:
+                entry['can_continue'] = False
         if operation == 11 and not missing:
             entry['request_preview'] = _operation_instructions(schedule, operations, operation, dependencies)
         if not entry.get('state'):
@@ -348,6 +430,9 @@ def _operation_instructions(schedule, operations, operation, dependencies):
 
 def _continue_operation(conn, schedule, plan, operation, publication_context=None):
     entry = plan['operations'][str(operation)]
+    catalog_stage = entry.get('catalog_stage') if operation == 11 else None
+    if operation == 11 and catalog_stage == 'done':
+        return
     if not entry['can_continue']:
         if entry.get('submission_uncertain'):
             raise EngineError('business_operation_not_ready', 409)
@@ -364,7 +449,7 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
     from .pause_control import require_unpaused
     from .provider_access import can_use
     require_unpaused(conn, agent)
-    if operation != PUBLICATION and not can_use(conn, agent, 'codex'):
+    if not (operation == PUBLICATION or (operation == 11 and catalog_stage == 'persist')) and not can_use(conn, agent, 'codex'):
         raise EngineError('business_codex_unavailable', 409)
     root = schedule['id']
     attempts = conn.execute(select(m.schedules.c.id).where(
@@ -386,12 +471,20 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
         instruction = 'Generar tres imágenes ilustrativas usando la dirección visual aprobada.'
     elif operation == PUBLICATION:
         instruction = 'Publicar el micrositio con la galería ilustrativa verificada.'
+    elif operation == 11 and catalog_stage == 'images':
+        catalog = entry['catalog']
+        if agent['limits']['max_tool_calls'] < len(catalog['elementos']):
+            raise EngineError('business_budget_insufficient', 409)
+        definition['request']['limits']['max_tool_calls'] = len(catalog['elementos'])
+        instruction = 'Generar una imagen comercial específica por cada elemento del catálogo validado, usando su dirección visual.'
+    elif operation == 11 and catalog_stage == 'persist':
+        instruction = 'Persistir el catálogo validado con sus imágenes definitivas en el micrositio.'
     else:
         instruction = CONTENT_INSTRUCTIONS if operation == CONTENT else FOLLOWUPS[operation][1]
     definition['request']['instructions'] = (instruction + '\nLa ubicación explícita del objetivo pertenece al negocio. '
         'Distinguila de la ubicación de proveedores y de una ubicación verificada.\n'
         + 'Objetivo original: ' + objective + '\n' + evidence)[:8000]
-    if operation == 11:
+    if operation == 11 and catalog_stage == 'catalog':
         definition['request']['instructions'] = entry['request_preview']
     child, created = Dispatcher(conn, now=now).create_schedule(principal, agent['id'], definition,
         f'business-content:{root}:{operation}:{len(attempts)}')
@@ -401,6 +494,27 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
         if operation == IMAGES:
             content = dependencies[str(CONTENT)]['content']
             metadata['business_image_direction'] = json.dumps(content, ensure_ascii=False)[:8000]
+        if operation == 11 and catalog_stage == 'images':
+            content = dependencies[str(CONTENT)]['content']
+            direction = (content or {}).get('visual_direction') or objective
+            metadata['business_catalog_images'] = {
+                'business_id': root, 'direction': direction,
+                'elementos': [{'sku': element['sku'], 'imagen': element['imagen']}
+                              for element in entry['catalog']['elementos']]}
+        if operation == 11 and catalog_stage == 'persist':
+            # Los parámetros de dpia.business.catalog, exactos según su
+            # esquema: sin 'catalog' anidado, con idempotency_key y los
+            # elementos en el nivel superior. Si se pasa el metadato tal
+            # cual, el registro rechaza el paso con invalid_contract.
+            from .catalog import catalog_idempotency_key
+            metadata['business_catalog_persist'] = {
+                'business_id': root, 'publication_id': entry['catalog_publication_id'],
+                'idempotency_key': catalog_idempotency_key(
+                    root, entry['catalog_publication_id'], entry['catalog']),
+                'content': entry['catalog_confirmed_context'],
+                'elementos': entry['catalog']['elementos'],
+                'images': [entry['catalog_images'][element['sku']]
+                           for element in entry['catalog']['elementos']]}
         if operation == PUBLICATION:
             images = dependencies[str(IMAGES)]['images']
             metadata['business_publication'] = {

@@ -209,9 +209,21 @@ class Dispatcher:
             business_operation = definition.get('business_operation_id', CONTENT)
         from .image_worker import OPERATION as IMAGES, TOOL as IMAGE_TOOL
         from .publication_worker import OPERATION as PUBLICATION, TOOL as PUBLICATION_TOOL
+        from .catalog import OPERATION as CATALOG_OPERATION, TOOL as CATALOG_TOOL
         business_images = definition.get('business_image_direction') if business_operation == IMAGES else None
         business_publication = definition.get('business_publication') if business_operation == PUBLICATION else None
-        business_tool = IMAGE_TOOL if business_images is not None else PUBLICATION_TOOL if business_publication is not None else None
+        business_catalog_images = definition.get('business_catalog_images') if business_operation == CATALOG_OPERATION else None
+        business_catalog_persist = definition.get('business_catalog_persist') if business_operation == CATALOG_OPERATION else None
+        if business_catalog_persist is not None:
+            business_tool = CATALOG_TOOL
+        elif business_catalog_images is not None:
+            business_tool = IMAGE_TOOL
+        elif business_images is not None:
+            business_tool = IMAGE_TOOL
+        elif business_publication is not None:
+            business_tool = PUBLICATION_TOOL
+        else:
+            business_tool = None
 
         reasoning_provider = ('openai.codex' if adjustment or business_author
                               else active_reasoning_provider(self.conn))
@@ -229,7 +241,11 @@ class Dispatcher:
                 raise EngineError('provider_not_authorized', 403)
         agent, context_match = (agent, {}) if adjustment else manager.resolve_context(agent, body)
         automatic = legacy_task_id is not None
-        if business_publication is not None:
+        if business_catalog_persist is not None:
+            effective_body = manager.prepare(agent, body, business_catalog_persist=business_catalog_persist)
+        elif business_catalog_images is not None:
+            effective_body = manager.prepare(agent, body, business_catalog_images=business_catalog_images)
+        elif business_publication is not None:
             effective_body = manager.prepare(agent, body, business_publication=business_publication)
         elif business_images is not None:
             effective_body = manager.prepare(agent, body, business_images=business_images)

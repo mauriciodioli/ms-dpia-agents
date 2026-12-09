@@ -45,6 +45,37 @@ class ToolRegistry:
             self.validate_step({'tool': tool_id, 'parameters': parameters}, allowed)
 
 
+CATALOG_ELEMENT_SCHEMA = {
+    'type': 'object', 'additionalProperties': False,
+    'required': ['tipo', 'estado', 'nombre', 'descripcion', 'precio', 'precio_promocional',
+                 'moneda', 'sku', 'imagen', 'destacado'],
+    'properties': {
+        'tipo': {'enum': ['fisico', 'digital', 'servicio']},
+        'estado': {'enum': ['borrador', 'publicado']},
+        'nombre': {'type': 'string', 'minLength': 1, 'maxLength': 150},
+        'descripcion': {'type': 'string', 'maxLength': 4000},
+        'precio': {'type': 'string', 'pattern': r'^[0-9]+(\.[0-9]{1,2})?$'},
+        'precio_promocional': {'type': ['string', 'null'], 'pattern': r'^[0-9]+(\.[0-9]{1,2})?$'},
+        'moneda': {'enum': ['EUR', 'USD', 'MXN', 'ARS', 'COP', 'CLP', 'PEN', 'BRL']},
+        'sku': {'type': 'string', 'minLength': 1, 'maxLength': 100},
+        'imagen': {'type': 'string', 'minLength': 1, 'maxLength': 1000},
+        'destacado': {'type': 'boolean'},
+    },
+}
+CATALOG_IMAGE_SCHEMA = {
+    'type': 'object', 'additionalProperties': False,
+    'required': ['reference', 'sha256', 'size_bytes', 'task_id', 'illustrative', 'catalog_sku'],
+    'properties': {
+        'reference': {'type': 'string', 'pattern': '^[0-9a-f]{32}$'},
+        'sha256': {'type': 'string', 'pattern': '^[0-9a-f]{64}$'},
+        'size_bytes': {'type': 'integer', 'minimum': 1, 'maximum': 8 * 1024 * 1024},
+        'task_id': {'type': 'string', 'format': 'uuid'},
+        'illustrative': {'const': True},
+        'catalog_sku': {'type': 'string', 'minLength': 1, 'maxLength': 100},
+    },
+}
+
+
 def default_registry(*, conn=None, engine=None, owner=None) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(ToolSpec(
@@ -92,14 +123,32 @@ def default_registry(*, conn=None, engine=None, owner=None) -> ToolRegistry:
     registry.register(ToolSpec(id=IMAGE, provider='openai.codex', capability='image',
         implementation_status='IMPLEMENTED', contract_reference='Codex business gallery',
         input_schema={'type': 'object', 'additionalProperties': False, 'required': ['position','direction'],
-            'properties': {'position': {'enum': [0,1,2]},
-                           'direction': {'type': 'string', 'minLength': 1, 'maxLength': 8000}}}))
+            'properties': {'position': {'enum': list(range(20))},
+                           'direction': {'type': 'string', 'minLength': 1, 'maxLength': 8000},
+                           # Operación 11: dirección visual propia del elemento y su sku.
+                           # Sin subject, el worker usa VIEWS[position] (operación 35).
+                           'subject': {'type': 'string', 'minLength': 1, 'maxLength': 8000},
+                           'catalog_sku': {'type': 'string', 'minLength': 1, 'maxLength': 100}}}))
     from .publication_worker import TOOL as PUBLICATION
     registry.register(ToolSpec(id=PUBLICATION, provider='dpia.b2b', capability='publication',
         implementation_status='IMPLEMENTED', contract_reference='B2B business publication',
         input_schema={'type': 'object', 'additionalProperties': False, 'required': ['business_id','content','photos'],
             'properties': {'business_id': {'type': 'string', 'format': 'uuid'}, 'content': {'type': 'object'},
                            'photos': {'type': 'array', 'minItems': 3, 'maxItems': 3, 'items': {'type': 'string'}}}}))
+    from .catalog import TOOL as CATALOG
+    registry.register(ToolSpec(id=CATALOG, provider='dpia.b2b', capability='publication',
+        implementation_status='IMPLEMENTED',
+        contract_reference='B2B business catalog; Bot421 micrositio_catalogo_elemento',
+        input_schema={'type': 'object', 'additionalProperties': False,
+            'required': ['business_id', 'publication_id', 'idempotency_key', 'content', 'elementos', 'images'],
+            'properties': {'business_id': {'type': 'string', 'format': 'uuid'},
+                           'publication_id': {'type': 'integer', 'minimum': 1},
+                           'idempotency_key': {'type': 'string', 'minLength': 1, 'maxLength': 128},
+                           'content': {'type': 'object'},
+                           'elementos': {'type': 'array', 'minItems': 1, 'maxItems': 10,
+                                          'items': CATALOG_ELEMENT_SCHEMA},
+                           'images': {'type': 'array', 'minItems': 1, 'maxItems': 10,
+                                       'items': CATALOG_IMAGE_SCHEMA}}}))
     from .video_plan import SCRIPT,PRODUCE,INPUT
     for identifier,provider in ((SCRIPT,'openai.responses'),(PRODUCE,'heygen.rest')):
         registry.register(ToolSpec(id=identifier,provider=provider,capability='video',
