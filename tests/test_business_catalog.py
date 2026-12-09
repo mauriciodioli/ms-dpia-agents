@@ -26,6 +26,8 @@ from agent_engine.integration_models import integrations
 from agent_engine.planner import Planner
 from agent_engine.publication_worker import publication_handlers
 from agent_engine.tools import default_registry
+from agent_engine.task_box import TaskBox
+from agent_engine.streams import TaskMessage
 
 ELEMENTS = [
     {'tipo': 'fisico', 'estado': 'publicado', 'nombre': 'Empanada de carne',
@@ -444,9 +446,11 @@ def test_catalog_chain_end_to_end_offline():
         assert entry['state'] != 'COMPLETED'
         assert plan['operations']['36']['state'] == 'PENDING_INTEGRATION'
         assert plan['operations']['36']['error'] == 'business_video_sponsorship_unavailable'
-        first = business_progress(resume)['business']
-        second = business_progress(resume)['business']
-        assert first['operations']['11'] == second['operations']['11']
+        assert entry['assessment']['review_required'] is False
+        with database.begin() as conn:
+            Dispatcher(conn, now=now).tick()
+            Dispatcher(conn, now=now).tick()
+        first = business_progress(historical_lookup)['business']
         assert first['operations']['11']['state'] == 'SCHEDULED'
     with database.connect() as conn:
         rows = conn.execute(select(m.schedules.c.definition).where(
@@ -469,24 +473,34 @@ def test_catalog_chain_end_to_end_offline():
             assert [task['tool_id'] for task in image_tasks] == ['dpia.business.image'] * 2
             assert [task['input_snapshot']['parameters']['catalog_sku'] for task in image_tasks] == ['EMP-1', 'EMP-2']
             assert [task['input_snapshot']['parameters']['position'] for task in image_tasks] == [0, 1]
-    findings = [{'text': json.dumps(picture(task['input_snapshot']['parameters']['catalog_sku'],
-                                             task_id=task['id'])), 'source_ids': []}
-                for task in image_tasks]
-    images_payload = {**historical_evidence, 'summary': 'Imagen comercial ilustrativa', 'findings': findings}
-    with database.begin() as conn:
-        decision = {'decision': 'ACCEPT', 'reason': 'BUSINESS_CATALOG_IMAGES_READY', 'task_id': image_tasks[-1]['id']}
-        result_id = str(uuid4())
-        conn.execute(insert(m.results).values(id=result_id, owner_id=owner, job_id=images_job['id'], version=1,
-            schema_version='agents.result.v1', payload=images_payload, evidence_status='UNVERIFIED', created_at=now))
-        conn.execute(update(m.jobs).where(m.jobs.c.id == images_job['id']).values(state='REVIEWING',
-            configuration_snapshot={'manager_latest_decision': decision, 'manager_decisions': {image_tasks[-1]['id']: decision},
-                'result_reviews': {result_id: {'decision': 'ACCEPTED', 'result_id': result_id}}}))
-    with app.app_context(), patch('agent_engine.provider_access.can_use', return_value=True), \
+    def claim(box, task, capability):
+        with database.connect() as conn:
+            outbox_id = conn.execute(select(m.outbox.c.id).where(
+                m.outbox.c.job_id == task['job_id'], m.outbox.c.task_id == task['id'])).scalar_one()
+        decision, lease = box.claim(capability, capability,
+                                    TaskMessage(owner, task['job_id'], task['id'], outbox_id))
+        assert decision == 'LEASE'
+        return lease
+
+    with app.app_context(), patch('agent_engine.provider_access.revoked', return_value=False), \
             patch('agent_engine.commercial.configured', return_value=True):
+        box = TaskBox(database, registry=default_registry(), clock=lambda: now + timedelta(minutes=2))
+        box.register_worker('image', {'image'})
+        for task in image_tasks:
+            lease = claim(box, task, 'image')
+            output = {**historical_evidence, 'summary': 'Imagen comercial ilustrativa',
+                      'findings': [{'text': json.dumps(picture(lease.parameters['catalog_sku'],
+                                                               task_id=task['id'])), 'source_ids': []}]}
+            box.complete(lease, output)
+            with database.connect() as conn:
+                completed = conn.execute(select(m.tasks.c.state).where(m.tasks.c.id == task['id'])).scalar_one()
+                assert completed == 'COMPLETED'
         plan = business_progress(historical_lookup)['business']
-        assert plan['operations']['11']['catalog_stage'] == 'persist'
+        assert plan['operations']['11']['catalog_stage'] == 'persist', plan['operations']['11']
         assert plan['operations']['11']['can_continue'] is True
-        business_progress(resume)
+        assert plan['operations']['11']['assessment']['review_required'] is False
+        with database.begin() as conn:
+            Dispatcher(conn, now=now + timedelta(minutes=2)).tick()
         plan = business_progress(historical_lookup)['business']
     with database.connect() as conn:
         rows = conn.execute(select(m.schedules.c.definition).where(
@@ -519,16 +533,11 @@ def test_catalog_chain_end_to_end_offline():
             {'id': 102, 'tipo': 'fisico', 'estado': 'publicado', 'nombre': 'Empanada de queso',
              'precio': '11', 'moneda': 'MXN', 'sku': 'EMP-2', 'imagenes': [urls['EMP-2']], 'destacado': False}]}),
             'source_ids': []}]}
-    with database.begin() as conn:
-        decision = {'decision': 'ACCEPT', 'reason': 'BUSINESS_CATALOG_PERSISTED', 'task_id': persist_task['id']}
-        result_id = str(uuid4())
-        conn.execute(insert(m.results).values(id=result_id, owner_id=owner, job_id=persist_job['id'], version=1,
-            schema_version='agents.result.v1', payload=persisted_payload, evidence_status='UNVERIFIED', created_at=now))
-        conn.execute(update(m.jobs).where(m.jobs.c.id == persist_job['id']).values(state='REVIEWING',
-            configuration_snapshot={'manager_latest_decision': decision, 'manager_decisions': {persist_task['id']: decision},
-                'result_reviews': {result_id: {'decision': 'ACCEPTED', 'result_id': result_id}}}))
-    with app.app_context(), patch('agent_engine.provider_access.can_use', return_value=True), \
-            patch('agent_engine.commercial.configured', return_value=True):
+    with app.app_context(), patch('agent_engine.commercial.configured', return_value=True):
+        box = TaskBox(database, registry=default_registry(), clock=lambda: now + timedelta(minutes=3))
+        box.register_worker('publication', {'publication'})
+        lease = claim(box, persist_task, 'publication')
+        box.complete(lease, persisted_payload)
         plan = business_progress(historical_lookup)['business']
         entry = plan['operations']['11']
         assert entry['catalog_stage'] == 'done'

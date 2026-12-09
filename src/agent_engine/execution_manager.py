@@ -65,16 +65,17 @@ class ExecutionManager:
         # exactamente los elementos pedidos en el micrositio pedido.
         if snapshot.get('business_operation_id') == 11:
             from .catalog import TOOL as CATALOG, catalog_finding
+            step_output = task.get('output') or output
             if task['tool_id'] == IMAGE:
                 expected_sku = (task.get('input_snapshot') or {}).get('parameters', {}).get('catalog_sku')
-                picture = next((image_finding(finding['text']) for finding in output.get('findings', ())
+                picture = next((image_finding(finding['text']) for finding in step_output.get('findings', ())
                                 if image_finding(finding['text'])), None)
                 if (picture and picture.get('catalog_sku')
                         and (expected_sku is None or picture['catalog_sku'] == expected_sku)):
                     return ('CONTINUE', 'BUSINESS_CATALOG_IMAGE_READY') if following else ('ACCEPT', 'BUSINESS_CATALOG_IMAGES_READY')
                 return 'REJECT', 'BUSINESS_CATALOG_IMAGE_INVALID'
             if task['tool_id'] == CATALOG:
-                persisted = next((catalog_finding(finding['text']) for finding in output.get('findings', ())
+                persisted = next((catalog_finding(finding['text']) for finding in step_output.get('findings', ())
                                   if catalog_finding(finding['text'])), None)
                 parameters = (task.get('input_snapshot') or {}).get('parameters', {})
                 wanted = {element['sku'] for element in parameters.get('elementos', [])}
