@@ -21,6 +21,7 @@ IMAGES = 35
 PUBLICATION = 10
 DEPENDENCIES = ('7', '8', '9')
 FOLLOWUPS = {
+    11: ((8, 10, 15, 16, 34), 'Prepará un catálogo JSON de productos y servicios con nombre, descripción breve, precio de venta y moneda respaldados por la evidencia. Incluí una dirección visual específica por producto. No inventes datos; usa null para faltantes. No publiques ni generes imágenes en esta etapa.'),
     23: ((34,), 'Prepará un borrador de campaña con mensajes y canales. No actives campañas.'),
     24: ((34, 23), 'Prepará un calendario basado en la campaña existente. No programes publicaciones.'),
     25: ((34,), 'Identificá segmentos y oportunidades usando la evidencia. No recopiles datos personales.'),
@@ -313,6 +314,8 @@ def _project(conn, schedule):
                 not confirmed or entry.get('error') == 'business_publication_context_missing')
             if entry['needs_confirmation']:
                 entry['error'] = 'business_publication_context_missing'
+        if operation == 11 and not missing:
+            entry['request_preview'] = _operation_instructions(schedule, operations, operation, dependencies)
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
     operations['36'] = {'state': 'PENDING_INTEGRATION', 'dependencies': [CONTENT, PUBLICATION],
@@ -333,6 +336,14 @@ def _dependency_ready(entry, operation):
                 (assessment.get('manager_decision') == 'ACCEPT' or
                  assessment.get('review_status') == 'ACCEPTED' or entry.get('state') == 'APPROVED'))
     return True
+
+
+def _operation_instructions(schedule, operations, operation, dependencies):
+    evidence = '\n'.join(f'Operación {key}: {operations[str(key)]["text"][:1500]}' for key in dependencies)
+    objective = schedule['definition']['request']['objective']
+    return (FOLLOWUPS[operation][1] + '\nLa ubicación explícita del objetivo pertenece al negocio. '
+        'Distinguila de la ubicación de proveedores y de una ubicación verificada.\n'
+        + 'Objetivo original: ' + objective + '\n' + evidence)[:8000]
 
 
 def _continue_operation(conn, schedule, plan, operation, publication_context=None):
@@ -380,6 +391,8 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
     definition['request']['instructions'] = (instruction + '\nLa ubicación explícita del objetivo pertenece al negocio. '
         'Distinguila de la ubicación de proveedores y de una ubicación verificada.\n'
         + 'Objetivo original: ' + objective + '\n' + evidence)[:8000]
+    if operation == 11:
+        definition['request']['instructions'] = entry['request_preview']
     child, created = Dispatcher(conn, now=now).create_schedule(principal, agent['id'], definition,
         f'business-content:{root}:{operation}:{len(attempts)}')
     if created:
