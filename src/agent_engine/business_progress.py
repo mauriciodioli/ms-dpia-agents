@@ -321,6 +321,8 @@ def _project(conn, schedule):
                 and assessment.get('review_status') != 'REJECTED'):
             entry['state'] = 'COMPLETED'
             entry['completion_basis'] = 'MANAGER_ACCEPTED'
+    limits = conn.execute(select(m.agents.c.limits).where(
+        m.agents.c.owner_id == owner, m.agents.c.id == schedule['agent_id'])).scalar_one()
     for operation in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS):
         entry = operations.setdefault(str(operation), {})
         dependencies = (tuple(map(int, DEPENDENCIES)) if operation == CONTENT
@@ -398,6 +400,11 @@ def _project(conn, schedule):
                 entry['can_continue'] = False
         if operation == 11 and not missing:
             entry['request_preview'] = _operation_instructions(schedule, operations, operation, dependencies)
+        required = (3 if operation == IMAGES else entry['catalog_element_count']
+                    if operation == 11 and entry['catalog_stage'] == 'images' else 1)
+        if entry['can_continue'] and required > limits['max_tool_calls']:
+            entry.update(can_continue=False, error='business_budget_insufficient',
+                         **tool_call_budget(required, limits['max_tool_calls']))
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
     operations['36'] = {'state': 'PENDING_INTEGRATION', 'dependencies': [CONTENT, PUBLICATION],
@@ -428,11 +435,19 @@ def _operation_instructions(schedule, operations, operation, dependencies):
         + 'Objetivo original: ' + objective + '\n' + evidence)[:8000]
 
 
+def tool_call_budget(required, authorized):
+    return {'required_tool_calls': required, 'authorized_tool_calls': authorized,
+            'diagnostic': f'Se necesitan {required} llamadas a herramientas y el agente tiene {authorized} autorizadas.'}
+
+
 def _continue_operation(conn, schedule, plan, operation, publication_context=None):
     entry = plan['operations'][str(operation)]
     catalog_stage = entry.get('catalog_stage') if operation == 11 else None
     if operation == 11 and catalog_stage == 'done':
         return
+    if entry.get('error') == 'business_budget_insufficient':
+        raise EngineError('business_budget_insufficient', 409, details=tool_call_budget(
+            entry['required_tool_calls'], entry['authorized_tool_calls']))
     if not entry['can_continue']:
         if entry.get('submission_uncertain'):
             raise EngineError('business_operation_not_ready', 409)
@@ -466,16 +481,17 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
     definition = _definition(objective, {**agent['limits'], 'max_tool_calls': 1, 'max_corrections': 0}, when)
     if operation == IMAGES:
         if agent['limits']['max_tool_calls'] < 3:
-            raise EngineError('business_budget_insufficient', 409)
+            raise EngineError('business_budget_insufficient', 409, details=tool_call_budget(3, agent['limits']['max_tool_calls']))
         definition['request']['limits']['max_tool_calls'] = 3
         instruction = 'Generar tres imágenes ilustrativas usando la dirección visual aprobada.'
     elif operation == PUBLICATION:
         instruction = 'Publicar el micrositio con la galería ilustrativa verificada.'
     elif operation == 11 and catalog_stage == 'images':
         catalog = entry['catalog']
-        if agent['limits']['max_tool_calls'] < len(catalog['elementos']):
-            raise EngineError('business_budget_insufficient', 409)
-        definition['request']['limits']['max_tool_calls'] = len(catalog['elementos'])
+        required = len(catalog['elementos'])
+        if agent['limits']['max_tool_calls'] < required:
+            raise EngineError('business_budget_insufficient', 409, details=tool_call_budget(required, agent['limits']['max_tool_calls']))
+        definition['request']['limits']['max_tool_calls'] = required
         instruction = 'Generar una imagen comercial específica por cada elemento del catálogo validado, usando su dirección visual.'
     elif operation == 11 and catalog_stage == 'persist':
         instruction = 'Persistir el catálogo validado con sus imágenes definitivas en el micrositio.'
@@ -606,7 +622,7 @@ def business_progress(body):
         schedule = conn.execute(_schedules(owner).where(m.schedules.c.id == schedule_id)).mappings().first()
         if not schedule:
             if agent['limits']['max_tool_calls'] < 2:
-                raise EngineError('business_budget_insufficient', 409)
+                raise EngineError('business_budget_insufficient', 409, details=tool_call_budget(2, agent['limits']['max_tool_calls']))
             now = now_utc()
             when = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
             schedule, _ = Dispatcher(conn, now=now).create_schedule(principal, agent['id'],

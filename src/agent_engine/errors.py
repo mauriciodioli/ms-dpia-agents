@@ -1,9 +1,10 @@
 class EngineError(Exception):
     """Only fixed public messages belong in this exception."""
 
-    def __init__(self, code: str, status: int = 400):
+    def __init__(self, code: str, status: int = 400, *, details=None):
         self.code = code
         self.status = status
+        self.details = details or {}
         super().__init__(code)
 
 

@@ -35,6 +35,16 @@ Object.assign(DPIA_TRANSLATIONS,{
  'Tomar o seleccionar una foto':['Take or choose a photo','Zrób lub wybierz zdjęcie','Scatta o scegli una foto'],
  'Grabar o seleccionar un video':['Record or choose a video','Nagraj lub wybierz film','Registra o scegli un video']
 });
+Object.assign(DPIA_TRANSLATIONS, {
+ 'Límites de ejecución':['Execution limits','Limity wykonania','Limiti di esecuzione'],
+ 'Máximo de llamadas a herramientas':['Maximum tool calls','Maksymalna liczba wywołań narzędzi','Numero massimo di chiamate agli strumenti'],
+ 'Máximo de correcciones':['Maximum corrections','Maksymalna liczba poprawek','Numero massimo di correzioni'],
+ 'Máximo de tokens de salida':['Maximum output tokens','Maksymalna liczba tokenów wyjściowych','Numero massimo di token in uscita'],
+ 'Duración máxima (segundos)':['Maximum duration (seconds)','Maksymalny czas trwania (sekundy)','Durata massima (secondi)'],
+ 'Dejá los campos vacíos para heredar los límites del agente.':['Leave fields blank to inherit the agent limits.','Pozostaw pola puste, aby dziedziczyć limity agenta.','Lascia vuoti i campi per ereditare i limiti dell’agente.'],
+ 'Llamadas necesarias: {required}. Llamadas autorizadas: {authorized}.':['Required calls: {required}. Authorized calls: {authorized}.','Wymagane wywołania: {required}. Dozwolone wywołania: {authorized}.','Chiamate necessarie: {required}. Chiamate autorizzate: {authorized}.'],
+ 'Los límites de esta tarea superan los límites del agente.':['This task exceeds the agent limits.','To zadanie przekracza limity agenta.','Questo compito supera i limiti dell’agente.']
+});
 (()=>{
  const languages=['es','en','pl','it'];
  let language=localStorage.getItem('dpia-language')||'es';

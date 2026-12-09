@@ -153,8 +153,13 @@
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const e = new Error(errors[data.error] || (r.status === 403 ?
-        'No tenés permisos para esta acción.' : 'No se pudo completar la solicitud. Reintentá.'));
+      const translate = text => window.DPIAI18N?.translate(text) || text;
+      const budgetMessage = Number.isInteger(data.required_tool_calls) && Number.isInteger(data.authorized_tool_calls)
+        ? translate('Llamadas necesarias: {required}. Llamadas autorizadas: {authorized}.')
+          .replace('{required}', data.required_tool_calls).replace('{authorized}', data.authorized_tool_calls)
+        : null;
+      const e = new Error(budgetMessage || translate(errors[data.error] || (r.status === 403 ?
+        'No tenés permisos para esta acción.' : 'No se pudo completar la solicitud. Reintentá.')));
       e.status = r.status;
       e.data = data;
       throw e;
@@ -789,6 +794,30 @@
     host.append(wrap);
     return input;
   }
+  const executionLimitFields = {
+    max_tool_calls: ['Máximo de llamadas a herramientas', 3, 1, 20],
+    max_corrections: ['Máximo de correcciones', 1, 0, 2],
+    max_output_tokens: ['Máximo de tokens de salida', 2000, 1, 16000],
+    max_duration_seconds: ['Duración máxima (segundos)', 300, 1, 3600]
+  };
+  function executionLimits(form, values, agentLimits = null) {
+    const panel = node('section', undefined, 'panel');
+    const grid = node('div', undefined, 'form-grid');
+    panel.append(node('h2', 'Límites de ejecución'));
+    if (agentLimits) panel.append(node('p', 'Dejá los campos vacíos para heredar los límites del agente.', 'help'));
+    const controls = Object.entries(executionLimitFields).map(([key, [title, initial, min, maximum]]) => {
+      const inherited = agentLimits?.[key];
+      const input = field(grid, title, key, 'number', values?.[key] ?? (agentLimits ? '' : initial), {
+        required: !agentLimits, min, max: inherited ?? maximum, step: 1
+      });
+      if (agentLimits) input.placeholder = String(inherited);
+      return [key, input];
+    });
+    panel.append(grid);
+    form.append(panel);
+    return {panel, values: () => Object.fromEntries(controls.filter(([, input]) => input.value !== '')
+      .map(([key, input]) => [key, Number(input.value)]))};
+  }
   const videoResourceMessages={VIDEO_AVATAR_UNAVAILABLE:'No hay un avatar disponible compatible con Avatar IV.',VIDEO_VOICE_UNAVAILABLE:'No hay una voz disponible para el idioma seleccionado.',VIDEO_VOICE_LANGUAGE_UNSUPPORTED:'HeyGen Voice no ofrece una configuración compatible con este idioma.',VIDEO_CATALOG_PAGE_LIMIT:'El catálogo supera el límite de consulta; requiere revisión.',VIDEO_PROVIDER_INVALID_REQUEST:'La configuración no cumple el contrato de generación de HeyGen.'};
   Object.assign(videoResourceMessages,{VIDEO_RESOURCE_ID_INVALID:'El identificador del recurso no es válido.',VIDEO_CATALOG_SEARCH_LIMIT:'No se encontró un recurso en las páginas consultadas. Indicá un ID concreto para validarlo.',VIDEO_CATALOG_PAGINATION_LOOP:'HeyGen repitió un cursor de paginación. La consulta se detuvo para evitar un ciclo.'});
   Object.assign(errors,videoResourceMessages);
@@ -848,7 +877,8 @@
     const commercialLabel = node('label', ' Autorizar el cobro a la tarifa vigente por la duración entregada, hasta el límite de créditos indicado');
     const commercial = node('input');commercial.type='checkbox';commercial.checked=!administrative && values.commercial_approval===true;commercial.disabled=administrative;
     commercialLabel.prepend(commercial);grid.append(commercialLabel);
-    function payload(){return {schedule:'manual',time:'00:00',timezone:'UTC',commercial_approval:commercial.checked,...Object.fromEntries(Object.entries(controls).map(([k,v])=>[k,k==='duration_seconds'?Number(v.value):v.value]))};}
+    const execution = executionLimits(form, data.task.limit_overrides, data.task.agent_limits);
+    function payload(){return {limits:execution.values(),schedule:'manual',time:'00:00',timezone:'UTC',commercial_approval:commercial.checked,...Object.fromEntries(Object.entries(controls).map(([k,v])=>[k,k==='duration_seconds'?Number(v.value):v.value]))};}
     const actions=node('div',undefined,'actions'),copy=btn('Copiar configuración JSON',async()=>{try{await navigator.clipboard.writeText(JSON.stringify(payload(),null,2));feedback.textContent='Configuración copiada.';}catch(e){feedback.textContent='No se pudo copiar al portapapeles.';}}),save=node('button','Guardar configuración','primary');save.type='submit';
     actions.append(link('Cancelar',back,'secondary'),copy,save);form.append(feedback,actions);root.append(form);
     form.onsubmit=async event=>{event.preventDefault();save.disabled=true;try{const result=await api(taskPath+'/video/settings',{method:'PATCH',headers:{'X-DPIA-Action':'manage-agents'},body:JSON.stringify({...payload(),expected_revision:revision})});revision=result.task.revision;feedback.textContent='Configuración guardada. No se inició la producción.';}catch(e){feedback.textContent=e.message;}finally{save.disabled=false;}};
@@ -1077,34 +1107,13 @@
     toolPanel.hidden=generalOnly;
     if(generalOnly)toolPanel.querySelectorAll('input,select,textarea').forEach(el=>el.disabled=true);
     form.append(toolPanel);
-    const panel = node('section', undefined, 'panel'),
-      limitsGrid = node('div', undefined, 'form-grid');
-    panel.append(node('h2', '03 · Límites por ejecución'), node('p',
-      'Configuración de límites; no representa consumo.', 'help'));
-    const limits = {
-      max_tool_calls: ['Máximo de llamadas', 3, 20],
-      max_output_tokens: ['Máximo de tokens de salida', 2000, 16000],
-      max_duration_seconds: ['Duración máxima (segundos)', 300, 3600],
-      max_corrections: ['Máximo de correcciones', 1, 2]
-    };
-    Object.entries(limits).forEach(([key, [title, initial, max]]) => field(limitsGrid, title, key,
-      'number', a?.limits?.[key] ?? initial, {
-        required: true,
-        min: key === 'max_corrections' ? 0 : 1,
-        max,
-        step: 1
-      }));
-    if(task){for(const name of ['max_tool_calls','max_corrections'])limitsGrid.querySelector('[name="'+name+'"]').closest('.field').hidden=true;panel.append(node('p','El manager calcula automáticamente las llamadas necesarias y adapta el plan al límite del servicio.','help'));}
-    panel.append(limitsGrid);
-    panel.hidden=generalOnly;
-    if(generalOnly)panel.querySelectorAll('input').forEach(el=>el.disabled=true);
+    const execution = executionLimits(form, task ? task.limit_overrides : a?.limits, task?.agent_limits);
+    const panel = execution.panel;
     if (task && fromTasks) {
       const advanced = node('details', undefined, 'task-advanced');
       advanced.append(node('summary', 'Opciones avanzadas'), grid.querySelector('[name="timezone"]').parentElement, toolPanel, panel);
       form.append(advanced);
       advanced.addEventListener('invalid', () => { advanced.open = true; }, true);
-    } else {
-      form.append(panel);
     }
     let scheduleCommand=null;
     if(task){
@@ -1194,10 +1203,9 @@
           instructions: values.get('instructions'),
           timezone: values.get('timezone').trim(),
           capabilities: chosen.map(t => t.check.value),
-          limits: {},
+          limits: execution.values(),
           tool_parameters: {}
         };
-      Object.keys(limits).forEach(k => body.limits[k] = Number(values.get(k)));
       let parameterError=false;
       chosen.forEach(t => {
         const params = {};
@@ -1217,7 +1225,7 @@
       const timing=scheduleCommand?.();if(timing)body.schedule=timing;
       save.disabled = true;
       try {
-        const payload=generalOnly?Object.fromEntries(['name','description','instructions','timezone','expected_revision'].map(k=>[k,body[k]])):body;
+        const payload=generalOnly?Object.fromEntries(['name','description','instructions','timezone','expected_revision','limits'].map(k=>[k,body[k]])):body;
         await api(taskPath || (generalOnly?'/agents/'+a.id+'/identity':a ? '/agents/' + a.id : '/agents'), {
           method: a ? 'PATCH' : 'POST',
           body: JSON.stringify(payload)

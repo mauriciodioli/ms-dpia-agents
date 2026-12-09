@@ -53,7 +53,7 @@ def private_response(response):
 @api.errorhandler(EngineError)
 @admin.errorhandler(EngineError)
 def public_error(error):
-    response = jsonify(error=error.code, api_version=API_VERSION)
+    response = jsonify(error=error.code, api_version=API_VERSION, **error.details)
     if error.status == 401:
         response.headers['WWW-Authenticate'] = 'Bearer realm="ms-dpia-agents"'
     return response, error.status
