@@ -309,7 +309,8 @@ def _project(conn, schedule):
                 entry.setdefault('state', 'PENDING_INTEGRATION')
             confirmed = schedule['definition'].get('business_publication_context')
             entry['confirmed_context'] = confirmed
-            entry['needs_confirmation'] = entry['can_continue'] and not confirmed
+            entry['needs_confirmation'] = entry['can_continue'] and (
+                not confirmed or entry.get('error') == 'business_publication_context_missing')
             if entry['needs_confirmation']:
                 entry['error'] = 'business_publication_context_missing'
         if not entry.get('state'):
@@ -391,7 +392,7 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
             images = dependencies[str(IMAGES)]['images']
             metadata['business_publication'] = {
                 'business_id': root,
-                'content': {**dependencies[str(CONTENT)]['content'], **publication_context},
+                'content': publication_context,
                 'photos': [json.dumps(image) if image.get('reference') else image['url'] for image in images],
             }
         conn.execute(update(m.schedules).where(m.schedules.c.owner_id == owner, m.schedules.c.id == child['id'])

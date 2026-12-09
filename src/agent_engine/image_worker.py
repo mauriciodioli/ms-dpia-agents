@@ -62,7 +62,7 @@ def signed_request(config, raw, content_type):
     stamp = str(int(time.time()))
     key = config.get('PWA_ACTIVATION_SECRET')
     if not key:
-        raise EngineError('business_media_unavailable', 503)
+        raise EngineError('commercial_integration_unavailable', 503)
     signature = hmac.new(key.encode(), stamp.encode() + b'\n' + PATH.encode() + b'\n' + raw, hashlib.sha256).hexdigest()
     try:
         with requests.Session() as session:
@@ -73,11 +73,17 @@ def signed_request(config, raw, content_type):
         if response.status_code == 200 and isinstance(result, dict):
             return result
         code = result.get('error') if isinstance(result, dict) else None
-        if isinstance(code, str) and re.fullmatch('business_[a-z_]{1,60}', code):
-            raise EngineError(code, 409 if response.status_code == 409 else 503)
+        if response.status_code in (401, 403) and code == 'invalid_service_credentials':
+            raise EngineError('business_service_auth_failed', 503)
+        if isinstance(code, str) and re.fullmatch('(?:invalid_)?business_[a-z_]{1,60}', code):
+            raise EngineError(code, response.status_code)
+        if content_type != 'application/vnd.dpia.business-image':
+            raise EngineError('business_publication_service_unavailable', 503)
     except (requests.RequestException, ValueError):
         pass
-    raise EngineError('business_media_unavailable', 503)
+    code = ('business_media_unavailable' if content_type == 'application/vnd.dpia.business-image'
+            else 'business_publication_service_unavailable')
+    raise EngineError(code, 503)
 
 
 def image_handlers(engine, config):
