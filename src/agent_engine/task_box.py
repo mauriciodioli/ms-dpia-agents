@@ -103,10 +103,24 @@ class TaskBox:
             if snapshot.get('business_operation_id') != PUBLICATION or PUBLISH not in snapshot.get('capabilities', []):
                 raise EngineError('tool_not_authorized', 403)
             return self.registry.tools[PUBLISH]
+        from .catalog import OPERATION as CATALOG_OPERATION, TOOL as CATALOG
+        if task['tool_id'] == CATALOG:
+            # Operación 11: igual que la publicación (op. 10), el catálogo es
+            # una herramienta comercial B2B sin fila en agent_capabilities ni
+            # tool grant; sin esta rama caía en el camino genérico y se
+            # rechazaba con tool_authorization_revoked aunque el Dispatcher
+            # ya la hubiera puesto en las capabilities del snapshot.
+            snapshot = job['configuration_snapshot']
+            if snapshot.get('business_operation_id') != CATALOG_OPERATION or CATALOG not in snapshot.get('capabilities', []):
+                raise EngineError('tool_not_authorized', 403)
+            return self.registry.tools[CATALOG]
         from .image_worker import OPERATION as IMAGES, TOOL as IMAGE, configured as images_configured
         if task['tool_id'] == IMAGE:
             snapshot = job['configuration_snapshot']
-            if (not images_configured() or snapshot.get('business_operation_id') != IMAGES
+            # La imagen comercial la usan dos operaciones: la galería (35) y
+            # las imágenes por elemento del catálogo (11). Cualquier otra
+            # operación sigue rechazada con tool_not_authorized.
+            if (not images_configured() or snapshot.get('business_operation_id') not in (IMAGES, CATALOG_OPERATION)
                     or snapshot.get('reasoning_provider') != 'openai.codex'
                     or IMAGE not in snapshot.get('capabilities', [])):
                 raise EngineError('tool_not_authorized', 403)
