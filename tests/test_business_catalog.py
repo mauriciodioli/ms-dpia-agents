@@ -6,6 +6,7 @@ the same offline fixture style as scripts/check_business_content.py.
 """
 import hashlib
 import json
+from dataclasses import asdict
 from datetime import timedelta
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -24,9 +25,13 @@ from agent_engine.dispatcher import Dispatcher
 from agent_engine.errors import EngineError
 from agent_engine.execution_manager import ExecutionManager
 from agent_engine.integration_models import integrations
+from agent_engine.image_worker import TOOL as IMAGE_TOOL, image_handlers
+from agent_engine.outbox import OutboxPublisher
 from agent_engine.planner import Planner
 from agent_engine.publication_worker import publication_handlers
+from agent_engine.task_box import TaskBox
 from agent_engine.tools import default_registry
+from agent_engine.worker import Worker
 
 ELEMENTS = [
     {'tipo': 'fisico', 'estado': 'publicado', 'nombre': 'Empanada de carne',
@@ -352,7 +357,7 @@ def test_persist_catalog_rejects_a_mismatched_b2b_response():
 @pytest.mark.parametrize('product_count', [2, 4])
 def test_catalog_chain_end_to_end_offline(product_count):
     database = create_engine('sqlite://')
-    now = now_utc()
+    now = now_utc().replace(microsecond=0)
     owner = 42
     agent_id, schedule_id, job_id, task_id, result_id = (str(uuid4()) for _ in range(5))
     limits = dict(max_tool_calls=3 if product_count == 4 else 4, max_duration_seconds=300,
@@ -490,77 +495,138 @@ def test_catalog_chain_end_to_end_offline(product_count):
             assert [task['tool_id'] for task in image_tasks] == ['dpia.business.image'] * product_count
             assert [task['input_snapshot']['parameters']['catalog_sku'] for task in image_tasks] == skus
             assert [task['input_snapshot']['parameters']['position'] for task in image_tasks] == list(range(product_count))
-    if product_count == 4:
-        return
-    findings = [{'text': json.dumps(picture(task['input_snapshot']['parameters']['catalog_sku'],
-                                             task_id=task['id'])), 'source_ids': []}
-                for task in image_tasks]
-    images_payload = {**historical_evidence, 'summary': 'Imagen comercial ilustrativa', 'findings': findings}
-    with database.begin() as conn:
-        decision = {'decision': 'ACCEPT', 'reason': 'BUSINESS_CATALOG_IMAGES_READY', 'task_id': image_tasks[-1]['id']}
-        result_id = str(uuid4())
-        conn.execute(insert(m.results).values(id=result_id, owner_id=owner, job_id=images_job['id'], version=1,
-            schema_version='agents.result.v1', payload=images_payload, evidence_status='UNVERIFIED', created_at=now))
-        conn.execute(update(m.jobs).where(m.jobs.c.id == images_job['id']).values(state='REVIEWING',
-            configuration_snapshot={'manager_latest_decision': decision, 'manager_decisions': {image_tasks[-1]['id']: decision},
-                'result_reviews': {result_id: {'decision': 'ACCEPTED', 'result_id': result_id}}}))
-    with app.app_context(), patch('agent_engine.provider_access.can_use', return_value=True), \
-            patch('agent_engine.commercial.configured', return_value=True):
-        plan = business_progress(historical_lookup)['business']
-        assert plan['operations']['11']['catalog_stage'] == 'persist'
-        assert plan['operations']['11']['can_continue'] is True
-        business_progress(resume)
-        plan = business_progress(historical_lookup)['business']
-    with database.connect() as conn:
-        rows = conn.execute(select(m.schedules.c.definition).where(
-            m.schedules.c.definition['business_operation_id'].as_integer() == 11)).scalars().all()
-        assert len(rows) == 3
-        persist_meta = [row for row in rows if row.get('business_catalog_persist')][0]['business_catalog_persist']
-        assert persist_meta['publication_id'] == 9
-        assert [item['sku'] for item in persist_meta['elementos']] == ['EMP-1', 'EMP-2']
-        assert persist_meta['idempotency_key'] == catalog_idempotency_key(
-            persist_meta['business_id'], 9, {'elementos': persist_meta['elementos']})
-        assert [image['catalog_sku'] for image in persist_meta['images']] == ['EMP-1', 'EMP-2']
-    with app.app_context(), patch('agent_engine.provider_access.can_use', return_value=True), \
-            patch('agent_engine.planner.Planner._plan_via_codex', return_value=responses), \
-            patch('agent_engine.codex_transport.CodexBridgeHTTP.available', return_value=True):
+    clock = [now + timedelta(minutes=2)]
+    box = TaskBox(database, registry=default_registry(), clock=lambda: clock[0])
+    streams = Mock()
+    messages = []
+
+    def publish(capability, message):
+        messages.append((capability, asdict(message) | {'owner_id': str(message.owner_id)}))
+        return f'{len(messages)}-0'
+
+    streams.publish.side_effect = publish
+    outbox = OutboxPublisher(box, streams)
+    data = b'fake-png-bytes'
+
+    def fake_generate(*args, **kwargs):
+        return {'output': {'image': {'reference': uuid4().hex, 'sha256': DIGEST, 'size_bytes': len(data)}}}
+
+    def fake_persist(_config, raw, _content_type):
+        payload = json.loads(raw)
+        assert payload['owner_id'] == owner
+        assert payload['publication_id'] == 9
+        return {'publication_id': 9, 'elementos': [
+            {**element, 'id': index + 100} for index, element in enumerate(payload['elementos'])
+        ]}
+
+    def tick():
         with database.begin() as conn:
-            Dispatcher(conn, now=now + timedelta(minutes=3)).tick()
-            persist_job = conn.execute(select(m.jobs).where(
-                m.jobs.c.schedule_id == plan['operations']['11']['schedule_id'])).mappings().one()
-            persist_task = conn.execute(select(m.tasks).where(
-                m.tasks.c.job_id == persist_job['id'])).mappings().one()
-            assert persist_task['tool_id'] == CATALOG_TOOL
-            assert persist_task['input_snapshot']['parameters']['publication_id'] == 9
-            assert persist_task['input_snapshot']['parameters']['idempotency_key'] == persist_meta['idempotency_key']
-    urls = {image['catalog_sku']: _transfer_url(owner, image['task_id'], DIGEST)
-            for image in persist_meta['images']}
-    persisted_payload = {**historical_evidence, 'summary': 'Catálogo persistido: 2 elementos en la publicación 9',
-        'findings': [{'text': json.dumps({'publication_id': 9, 'elementos': [
-            {'id': 101, 'tipo': 'fisico', 'estado': 'publicado', 'nombre': 'Empanada de carne',
-             'precio': '12.5', 'moneda': 'MXN', 'sku': 'EMP-1', 'imagenes': [urls['EMP-1']], 'destacado': True},
-            {'id': 102, 'tipo': 'fisico', 'estado': 'publicado', 'nombre': 'Empanada de queso',
-             'precio': '11', 'moneda': 'MXN', 'sku': 'EMP-2', 'imagenes': [urls['EMP-2']], 'destacado': False}]}),
-            'source_ids': []}]}
-    with database.begin() as conn:
-        decision = {'decision': 'ACCEPT', 'reason': 'BUSINESS_CATALOG_PERSISTED', 'task_id': persist_task['id']}
-        result_id = str(uuid4())
-        conn.execute(insert(m.results).values(id=result_id, owner_id=owner, job_id=persist_job['id'], version=1,
-            schema_version='agents.result.v1', payload=persisted_payload, evidence_status='UNVERIFIED', created_at=now))
-        conn.execute(update(m.jobs).where(m.jobs.c.id == persist_job['id']).values(state='REVIEWING',
-            configuration_snapshot={'manager_latest_decision': decision, 'manager_decisions': {persist_task['id']: decision},
-                'result_reviews': {result_id: {'decision': 'ACCEPTED', 'result_id': result_id}}}))
+            return Dispatcher(conn, now=clock[0]).tick()
+
+    def process(worker, capability):
+        assert outbox.publish_batch()['published'] == 1
+        published_capability, fields = messages.pop(0)
+        assert published_capability == capability
+        assert worker._handle(capability, '1-0', fields) == 'COMPLETED'
+
     with app.app_context(), patch('agent_engine.provider_access.can_use', return_value=True), \
-            patch('agent_engine.commercial.configured', return_value=True):
+            patch('agent_engine.commercial.configured', return_value=True), \
+            patch('agent_engine.image_worker.ProviderHandlers.prepare',
+                  return_value=({'revision': 1, 'config': {'model': 'fixture', 'timeout_seconds': 30}},
+                                None, 1000, {}, 'codex')), \
+            patch('agent_engine.codex_transport.CodexBridgeHTTP.available', return_value=True), \
+            patch('agent_engine.codex_transport.CodexBridgeHTTP.request', side_effect=fake_generate) as generate, \
+            patch('agent_engine.codex_transport.CodexBridgeHTTP.image_bytes', return_value=data), \
+            patch('agent_engine.publication_worker.transfer', side_effect=lambda config, owner, task, digest, data:
+                  {'url': _transfer_url(owner, task, digest)}), \
+            patch('agent_engine.publication_worker.signed_request', side_effect=fake_persist) as persist:
+        image_worker = Worker(box, streams, image_handlers(database, app.config), ('image',), auto_heartbeat=False)
+        image_worker.start()
+        first_task = image_tasks[0]
+        with database.begin() as conn:
+            with pytest.raises(EngineError, match='tool_not_authorized'):
+                box.authorized(conn, {**images_job, 'configuration_snapshot': {
+                    **images_job['configuration_snapshot'], 'business_operation_id': 34}}, first_task)
+            with pytest.raises(EngineError, match='tool_not_authorized'):
+                box.authorized(conn, {**images_job, 'configuration_snapshot': {
+                    **images_job['configuration_snapshot'], 'business_operation_id': 35}}, first_task)
+            gallery_job = {**images_job, 'configuration_snapshot': {
+                **images_job['configuration_snapshot'], 'business_operation_id': 35}}
+            gallery_task = {**first_task, 'input_snapshot': {
+                'parameters': {'position': 0, 'direction': 'Portada'}}}
+            assert box.authorized(conn, gallery_job, gallery_task).id == IMAGE_TOOL
+            with patch('agent_engine.provider_access.revoked', return_value=True), \
+                    pytest.raises(EngineError, match='provider_access_revoked'):
+                box.authorized(conn, images_job, first_task)
+            with patch('agent_engine.integrations.require_enabled', side_effect=EngineError('integration_disabled')), \
+                    pytest.raises(EngineError, match='integration_disabled'):
+                box.authorized(conn, images_job, first_task)
+            wrong = {**first_task['input_snapshot'], 'parameters': {
+                **first_task['input_snapshot']['parameters'], 'catalog_sku': 'SKU-AJENO'}}
+            conn.execute(update(m.tasks).where(m.tasks.c.id == first_task['id']).values(input_snapshot=wrong))
+        assert outbox.publish_batch()['rejected'] == 1
+        generate.assert_not_called()
+        failed = business_progress(historical_lookup)['business']['operations']['11']
+        assert failed['error'] == 'tool_not_authorized'
+        assert failed['can_continue'] is True
+        assert failed['catalog_stage'] == 'images'
+        assert failed['catalog_element_count'] == product_count
+
+        with patch('agent_engine.business_progress.now_utc', return_value=clock[0]):
+            retried = business_progress(resume)['business']['operations']['11']
+        assert retried['schedule_id'] != first['operations']['11']['schedule_id']
+        clock[0] += timedelta(minutes=1)
+        assert tick()['queued']
+        for _ in skus:
+            process(image_worker, 'image')
+        assert generate.call_count == product_count
+
+        next_stage = business_progress(historical_lookup)['business']['operations']['11']
+        assert next_stage['catalog_stage'] == 'persist'
+        assert set(next_stage['catalog_images']) == set(skus)
+        assert next_stage['state'] != 'COMPLETED'
+        with patch('agent_engine.business_progress.now_utc', return_value=clock[0]):
+            business_progress(resume)
+        clock[0] += timedelta(minutes=1)
+        assert tick()['queued']
+        with database.connect() as conn:
+            task, = conn.execute(select(m.tasks).where(m.tasks.c.tool_id == CATALOG_TOOL)).mappings()
+            job = conn.execute(select(m.jobs).where(m.jobs.c.id == task['job_id'])).mappings().one()
+            for wrong_job, wrong_task in (
+                ({**job, 'schedule_id': retried['schedule_id']}, task),
+                (job, {**task, 'input_snapshot': {'parameters': {**task['input_snapshot']['parameters'],
+                                                                'publication_id': 10}}}),
+            ):
+                with pytest.raises(EngineError, match='tool_not_authorized'):
+                    box.authorized(conn, wrong_job, wrong_task)
+            with pytest.raises(EngineError, match='agent_not_found'):
+                box.authorized(conn, {**job, 'owner_id': 43}, task)
+
+        publication_worker = Worker(box, streams, publication_handlers(app.config), ('publication',), auto_heartbeat=False)
+        publication_worker.start()
+        process(publication_worker, 'publication')
+        persist.assert_called_once()
         plan = business_progress(historical_lookup)['business']
         entry = plan['operations']['11']
         assert entry['catalog_stage'] == 'done'
         assert entry['state'] == 'COMPLETED'
         assert entry['can_continue'] is False
         assert entry['catalog_persisted']['publication_id'] == 9
+        assert [element['sku'] for element in entry['catalog_persisted']['elementos']] == skus
         with database.connect() as conn:
+            assert len(conn.execute(select(m.tasks.c.id).where(m.tasks.c.tool_id == 'openai.analysis')).all()) == 4
             schedules_before = conn.execute(select(m.schedules.c.id)).all()
         business_progress(resume)
         with database.connect() as conn:
-            schedules_after = conn.execute(select(m.schedules.c.id)).all()
-        assert schedules_before == schedules_after
+            assert conn.execute(select(m.schedules.c.id)).all() == schedules_before
+
+        if product_count == 4:
+            with patch('agent_engine.business_progress.now_utc', return_value=clock[0]):
+                business_progress({**resume, 'operation_id': 35})
+            clock[0] += timedelta(minutes=1)
+            assert tick()['queued']
+            for _ in range(3):
+                process(image_worker, 'image')
+            gallery = business_progress(historical_lookup)['business']['operations']['35']
+            assert gallery['state'] == 'COMPLETED'
+            assert len(gallery['images']) == 3

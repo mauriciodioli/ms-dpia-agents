@@ -82,6 +82,49 @@ class TaskBox:
             conn.execute(update(m.workers).where(m.workers.c.id == worker_id, predicate)
                 .values(reported_state='AVAILABLE', heartbeat_at=self.now(), current_task_id=None))
 
+    def _authorize_catalog_task(self, conn, job, task, *, image):
+        from .business_progress import PREPARATION, _schedules
+        from .catalog import OPERATION, plan_catalog_images
+
+        snapshot = job['configuration_snapshot']
+        if (task['owner_id'] != job['owner_id'] or task['job_id'] != job['id']
+                or snapshot.get('business_author') != PREPARATION or snapshot.get('business_operation_id') != OPERATION
+                or task['tool_id'] not in snapshot.get('capabilities', [])):
+            raise EngineError('tool_not_authorized', 403)
+        definition = conn.execute(select(m.schedules.c.definition).where(
+            m.schedules.c.id == job['schedule_id'], m.schedules.c.owner_id == job['owner_id'],
+            m.schedules.c.agent_id == job['agent_id'])).scalar_one_or_none() or {}
+        root = definition.get('business_content_parent')
+        stage = 'business_catalog_images' if image else 'business_catalog_persist'
+        other_stage = 'business_catalog_persist' if image else 'business_catalog_images'
+        metadata = definition.get(stage)
+        if (not root or not isinstance(metadata, dict) or metadata.get('business_id') != root
+                or other_stage in definition or definition.get('business_operation_id') != OPERATION
+                or definition.get('author') != {'kind': 'PWA_SERVICE', 'actor_id': PREPARATION}
+                or definition.get('request', {}).get('skill_id') != 'business-creation'):
+            raise EngineError('tool_not_authorized', 403)
+        if conn.execute(_schedules(job['owner_id']).where(
+                m.schedules.c.id == root, m.schedules.c.agent_id == job['agent_id'])).first() is None:
+            raise EngineError('tool_not_authorized', 403)
+        parameters = task['input_snapshot'].get('parameters')
+        try:
+            if image:
+                position = task['position']
+                if type(position) is not int or position < 0:
+                    raise ValueError
+                step = plan_catalog_images({}, metadata['direction'], metadata['elementos'])['pipeline'][position]
+                expected = step['parameters']
+                if not isinstance(expected['catalog_sku'], str) or not expected['catalog_sku'].strip():
+                    raise ValueError
+            else:
+                if task['position'] != 0:
+                    raise ValueError
+                expected = metadata
+        except (EngineError, IndexError, KeyError, TypeError, ValueError):
+            raise EngineError('tool_not_authorized', 403) from None
+        if parameters != expected:
+            raise EngineError('tool_not_authorized', 403)
+
     def authorized(self, conn, job, task, *, require_provider=True, check_integration=True):
         user = conn.execute(select(Usuario.id).where(Usuario.id == job['owner_id'],
             Usuario.activo.is_(True)).with_for_update()).first()
@@ -103,12 +146,24 @@ class TaskBox:
             if snapshot.get('business_operation_id') != PUBLICATION or PUBLISH not in snapshot.get('capabilities', []):
                 raise EngineError('tool_not_authorized', 403)
             return self.registry.tools[PUBLISH]
+        from .catalog import OPERATION as CATALOG_OPERATION, TOOL as CATALOG
         from .image_worker import OPERATION as IMAGES, TOOL as IMAGE, configured as images_configured
+        if task['tool_id'] == CATALOG:
+            self._authorize_catalog_task(conn, job, task, image=False)
+            from .commercial import configured as commercial_configured
+            if not commercial_configured():
+                raise EngineError('commercial_integration_unavailable', 503)
+            return self.registry.tools[CATALOG]
         if task['tool_id'] == IMAGE:
             snapshot = job['configuration_snapshot']
-            if (not images_configured() or snapshot.get('business_operation_id') != IMAGES
+            operation = snapshot.get('business_operation_id')
+            if (not images_configured() or operation not in (IMAGES, CATALOG_OPERATION)
                     or snapshot.get('reasoning_provider') != 'openai.codex'
                     or IMAGE not in snapshot.get('capabilities', [])):
+                raise EngineError('tool_not_authorized', 403)
+            if operation == CATALOG_OPERATION:
+                self._authorize_catalog_task(conn, job, task, image=True)
+            elif any(key in task['input_snapshot'].get('parameters', {}) for key in ('catalog_sku', 'subject')):
                 raise EngineError('tool_not_authorized', 403)
             from .provider_access import revoked
             from .integrations import require_enabled
