@@ -80,8 +80,7 @@ def publication_handlers(config):
     def persist_catalog(context, params):
         context.heartbeat()
         owner = context.lease.owner_id
-        catalog = validate_catalog(params.get('elementos') if isinstance(params, dict) else None
-                                   if False else {'elementos': params['elementos']})
+        catalog = validate_catalog({'elementos': params['elementos']})
         if params.get('idempotency_key') != catalog_idempotency_key(
                 params['business_id'], params['publication_id'], catalog):
             raise EngineError('business_catalog_invalid', 422)
