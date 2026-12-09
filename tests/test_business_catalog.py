@@ -10,6 +10,7 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import pytest
 from flask import Flask
 from sqlalchemy import create_engine, insert, select, text, update
 
@@ -348,12 +349,14 @@ def test_persist_catalog_rejects_a_mismatched_b2b_response():
             raise AssertionError('persist accepted a mismatched response')
 
 
-def test_catalog_chain_end_to_end_offline():
+@pytest.mark.parametrize('product_count', [2, 4])
+def test_catalog_chain_end_to_end_offline(product_count):
     database = create_engine('sqlite://')
     now = now_utc()
     owner = 42
     agent_id, schedule_id, job_id, task_id, result_id = (str(uuid4()) for _ in range(5))
-    limits = dict(max_tool_calls=4, max_duration_seconds=300, max_output_tokens=2500, max_corrections=0)
+    limits = dict(max_tool_calls=3 if product_count == 4 else 4, max_duration_seconds=300,
+                  max_output_tokens=2500, max_corrections=0)
     m.metadata.create_all(database)
     integrations.metadata.create_all(database)
     historical_evidence = {
@@ -401,7 +404,7 @@ def test_catalog_chain_end_to_end_offline():
     def add_child(conn, operation, payload, decision):
         child_schedule, child_job, child_task, child_result = (str(uuid4()) for _ in range(4))
         conn.execute(insert(m.schedules).values(id=child_schedule, agent_id=agent_id, owner_id=owner,
-            timezone='UTC', enabled=False, revision=2, created_at=now,
+            timezone='UTC', enabled=False, revision=2, created_at=now - timedelta(seconds=1),
             definition={**definition, 'business_content_parent': schedule_id, 'business_operation_id': operation}))
         conn.execute(insert(m.jobs).values(id=child_job, owner_id=owner, agent_id=agent_id,
             schedule_id=child_schedule, idempotency_key=f'child-{operation}-{child_job[:8]}', request_hash='b' * 64,
@@ -425,7 +428,12 @@ def test_catalog_chain_end_to_end_offline():
     publication_payload = {**historical_evidence, 'summary': 'https://dpia.site/publicacion/9',
         'findings': [{'text': json.dumps({'publication_id': 9, 'microsite_id': 9,
                                            'url': 'https://dpia.site/publicacion/9'}), 'source_ids': []}]}
-    catalog_payload = {**historical_evidence, 'summary': CATALOG_JSON}
+    items = ELEMENTS if product_count == 2 else ELEMENTS + [
+        element(sku='EMP-3', nombre='Empanada de cebolla'),
+        element(sku='EMP-4', nombre='Empanada de verduras'),
+    ]
+    skus = [item['sku'] for item in items]
+    catalog_payload = {**historical_evidence, 'summary': json.dumps({'elementos': items})}
     with database.begin() as conn:
         add_child(conn, 34, content_payload,
                   {'decision': 'ACCEPT', 'reason': 'BUSINESS_CONTENT_PREPARED', 'task_id': task_id})
@@ -439,7 +447,20 @@ def test_catalog_chain_end_to_end_offline():
         plan = business_progress(historical_lookup)['business']
         entry = plan['operations']['11']
         assert entry['catalog_stage'] == 'images'
-        assert entry['catalog_element_count'] == 2
+        assert entry['catalog_element_count'] == product_count
+        if product_count == 4:
+            assert entry['can_continue'] is False
+            assert entry['error'] == 'business_budget_insufficient'
+            assert (entry['required_tool_calls'], entry['authorized_tool_calls']) == (4, 3)
+            with pytest.raises(EngineError) as error:
+                business_progress(resume)
+            assert error.value.status == 409
+            assert error.value.code == 'business_budget_insufficient'
+            assert error.value.details['authorized_tool_calls'] == 3
+            with database.begin() as conn:
+                conn.execute(update(m.agents).where(m.agents.c.id == agent_id).values(
+                    limits={**limits, 'max_tool_calls': 4}))
+            entry = business_progress(historical_lookup)['business']['operations']['11']
         assert entry['can_continue'] is True
         assert entry['state'] != 'COMPLETED'
         assert plan['operations']['36']['state'] == 'PENDING_INTEGRATION'
@@ -453,7 +474,7 @@ def test_catalog_chain_end_to_end_offline():
             m.schedules.c.definition['business_operation_id'].as_integer() == 11)).scalars().all()
         assert len(rows) == 2
         images_meta = [row for row in rows if row.get('business_catalog_images')][0]['business_catalog_images']
-        assert [item['sku'] for item in images_meta['elementos']] == ['EMP-1', 'EMP-2']
+        assert [item['sku'] for item in images_meta['elementos']] == skus
         assert images_meta['direction'] == 'Empanadas horneadas, luz cálida, fondo claro.'
     responses = {'steps': [{'tool': 'openai.analysis', 'parameters_json': '{}'}]}
     with app.app_context(), patch('agent_engine.provider_access.can_use', return_value=True), \
@@ -466,9 +487,11 @@ def test_catalog_chain_end_to_end_offline():
                 m.jobs.c.schedule_id == first['operations']['11']['schedule_id'])).mappings().one()
             image_tasks = conn.execute(select(m.tasks).where(
                 m.tasks.c.job_id == images_job['id']).order_by(m.tasks.c.position)).mappings().all()
-            assert [task['tool_id'] for task in image_tasks] == ['dpia.business.image'] * 2
-            assert [task['input_snapshot']['parameters']['catalog_sku'] for task in image_tasks] == ['EMP-1', 'EMP-2']
-            assert [task['input_snapshot']['parameters']['position'] for task in image_tasks] == [0, 1]
+            assert [task['tool_id'] for task in image_tasks] == ['dpia.business.image'] * product_count
+            assert [task['input_snapshot']['parameters']['catalog_sku'] for task in image_tasks] == skus
+            assert [task['input_snapshot']['parameters']['position'] for task in image_tasks] == list(range(product_count))
+    if product_count == 4:
+        return
     findings = [{'text': json.dumps(picture(task['input_snapshot']['parameters']['catalog_sku'],
                                              task_id=task['id'])), 'source_ids': []}
                 for task in image_tasks]

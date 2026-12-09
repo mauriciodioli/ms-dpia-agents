@@ -6,7 +6,9 @@ from .configured_task_repository import ConfiguredTaskRepository
 from .errors import EngineError
 from .management import locked_agent, audit_agent
 from .tools import default_registry
-from .task_schedules import schedules_for_task, save_task_schedule
+from .task_schedules import (
+    TASK_LIMITS_KEY, save_task_schedule, schedules_for_task, task_limit_overrides, task_limits, validate_task_limits,
+)
 
 CONFIG_KEY = '_agent_configuration'
 REVISION_KEY = '_configuration_revision'
@@ -57,17 +59,16 @@ class ConfiguredTaskManager:
             schedule = body.get('schedule')
             if 'schedule' in body and not isinstance(schedule,dict):raise EngineError('invalid_contract')
             body = {key:value for key,value in body.items() if key != 'schedule'}
-            validate(AGENT_UPDATE, body)
-            self.registry.validate_agent({key:value for key,value in body.items() if key != 'expected_revision'})
+            overrides = body.get('limits')
+            validate_task_limits(agent, overrides)
+            effective = {**body, 'limits': {**agent['limits'], **overrides}}
+            validate(AGENT_UPDATE, effective)
+            self.registry.validate_agent({key:value for key,value in effective.items() if key != 'expected_revision'})
             if body['expected_revision'] != params.get(REVISION_KEY, 1):
                 raise EngineError('revision_conflict', 409)
-            configuration = {key:value for key,value in body.items() if key != 'expected_revision'}
-            from .execution_manager import automatic_request
-            candidate={'limits':configuration['limits'],'pipeline':[{'tool':tool,'parameters':{}} for tool in configuration['capabilities']]}
-            configuration={**configuration,'limits':automatic_request(agent,candidate)['limits']}
-            from .dispatcher import validate_request_budget
-            validate_request_budget(agent, {'limits':configuration['limits']})
+            configuration = {key:value for key,value in body.items() if key not in ('expected_revision', 'limits')}
             params[CONFIG_KEY] = configuration
+            params[TASK_LIMITS_KEY] = overrides
             params[REVISION_KEY] = body['expected_revision'] + 1
             self.repository.save(row, name=body['name'].strip(), parameters=params, now=now_utc())
             audit_agent(self.conn, self.principal, agent, 'TASK_CONFIGURATION_UPDATED',
@@ -90,6 +91,9 @@ class ConfiguredTaskManager:
             task['video_configuration'] = configuration(params)
         task['configuration'] = params.get(CONFIG_KEY) or task_editor_configuration(
             self.conn, row, agent, self.registry, self.repository.capabilities(agent))
+        task['configuration'] = {**task['configuration'], 'limits': task_limits(row, agent)}
+        task['limit_overrides'] = task_limit_overrides(params)
+        task['agent_limits'] = agent['limits']
         return task
 
     def update_schedule(self, agent_id, task_id, command, *, administrative=False):

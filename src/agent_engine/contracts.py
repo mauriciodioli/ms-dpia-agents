@@ -19,6 +19,7 @@ LIMITS = {
         'max_corrections': {'type': 'integer', 'minimum': 0, 'maximum': 2},
     },
 }
+TASK_LIMITS = {key: value for key, value in LIMITS.items() if key != 'required'}
 AGENT_CREATE = {
     '$id': 'urn:dpia:agents:v1:agent-create', 'type': 'object', 'additionalProperties': False,
     'required': ['name', 'instructions', 'capabilities', 'timezone', 'limits'],

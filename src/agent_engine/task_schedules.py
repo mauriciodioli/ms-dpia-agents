@@ -1,22 +1,37 @@
 """Connect existing B2B task schedules to the existing Dispatcher; never submit jobs."""
 from uuid import uuid5, NAMESPACE_URL
 from .auth import now_utc
-from .contracts import SCHEDULE_CREATE, REQUEST_CREATE, validate
+from .contracts import SCHEDULE_CREATE, REQUEST_CREATE, TASK_LIMITS, validate
 from .configured_task_repository import ConfiguredTaskRepository
 from .errors import EngineError
 from .management import audit_agent
 from .scheduling import next_occurrence, delivery_time
 
-VIDEO_EXECUTION_SECONDS = 1800
+TASK_LIMITS_KEY = '_execution_limits'
+
+
+def task_limit_overrides(parameters):
+    return parameters.get(TASK_LIMITS_KEY, (parameters.get('_agent_configuration') or {}).get('limits', {}))
+
+
+def task_limits(task, agent):
+    overrides = task_limit_overrides(task['parametros'] or {})
+    return {key: min(value, overrides.get(key, value)) for key, value in agent['limits'].items()}
+
+
+def validate_task_limits(agent, limits):
+    validate(TASK_LIMITS, limits)
+    from .dispatcher import validate_request_budget
+    validate_request_budget(agent, {'limits': limits})
 
 
 def execution_agent(task, agent):
     """Use the configured task instructions without mutating the shared agent."""
+    agent = {**agent, 'limits': task_limits(task, agent)}
     if task['tipo']=='VIDEO_GENERAR':
         from .video_configuration import configuration
         video=configuration(task['parametros'] or {})
-        limits={**agent['limits'],'max_duration_seconds':max(agent['limits']['max_duration_seconds'],VIDEO_EXECUTION_SECONDS)}
-        return {**agent,'limits':limits,'_video_task_id':task['id'],'_execution_sources':None,
+        return {**agent,'_video_task_id':task['id'],'_execution_sources':None,
                 'instructions':video.get('editor',{}).get('objective') or task['nombre']}
     parameters = task['parametros'] or {}
     configuration = parameters.get('_agent_configuration') or {}
@@ -55,13 +70,14 @@ def execution_agent(task, agent):
 
 
 def task_request(task, agent, fallback=None):
+    agent = {**agent, 'limits': task_limits(task, agent)}
     if task['tipo'] == 'VIDEO_GENERAR':
         from .video_plan import plan
         return plan(task,agent)
     parameters=task['parametros'] or {}
     configuration=parameters.get('_agent_configuration')
     if configuration:
-        return dict(instructions=configuration['instructions'],limits=configuration['limits'],
+        return dict(instructions=configuration['instructions'],limits=agent['limits'],
             pipeline=[{'tool':tool,'parameters':configuration.get('tool_parameters',{}).get(tool,{})}
                       for tool in configuration['capabilities']])
     context=parameters.get('query_context')
@@ -73,7 +89,7 @@ def task_request(task, agent, fallback=None):
         return dict(objective=objective[:4000],limits=agent['limits'])
     if parameters.get('execution_sources'):
         return dict(objective=(task['nombre'] or task['tipo'])[:4000], limits=agent['limits'])
-    if fallback:return fallback
+    if fallback:return {**fallback, 'limits': agent['limits']}
     if task['tipo']=='PRODUCTOS_NUEVOS':
         return dict(instructions=task['nombre'] or agent['instructions'],limits=agent['limits'],
             pipeline=[{'tool':tool,'parameters':values} for tool,values in agent['search_parameters'].items()])
@@ -116,8 +132,9 @@ def synchronize(conn, principal, agent, task_id, *, default_schedule=None, defau
     validate(REQUEST_CREATE,request)
     from .dispatcher import request_hash, validate_request_budget
     from .execution_manager import automatic_request
-    request=automatic_request(agent,request)
-    validate_request_budget(agent,{**request,'pipeline':[]})
+    effective = {**agent, 'limits': task_limits(task, agent)}
+    request=automatic_request(effective,request)
+    validate_request_budget(effective,{**request,'pipeline':[]})
     definition={**timing,'request':request,'request_hash':request_hash(request),
                 'author':{'kind':'SESSION','actor_id':str(agent['owner_id'])}}
     if managed:definition['configured_task_schedule']=True
@@ -196,8 +213,9 @@ def save_task_schedule(conn, principal, agent, task, command, *, now=None):
     request = task_request(task,agent)
     validate(REQUEST_CREATE,request)
     from .execution_manager import automatic_request
-    request=automatic_request(agent,request)
-    validate_request_budget(agent,{**request,'pipeline':[]})
+    effective = {**agent, 'limits': task_limits(task, agent)}
+    request=automatic_request(effective,request)
+    validate_request_budget(effective,{**request,'pipeline':[]})
     if any(step['tool'].startswith('mcp.') for step in request.get('pipeline',[])):
         principal.require('mcp:execute')
     definition = {**timing,'request':request,'request_hash':request_hash(request),

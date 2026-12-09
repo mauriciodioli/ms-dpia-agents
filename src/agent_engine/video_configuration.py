@@ -65,6 +65,7 @@ def configuration(parameters):
 def edit(manager, agent_id, task_id, section, body=None, administrative=False):
     from .auth import now_utc
     from .management import audit_agent
+    from .task_schedules import TASK_LIMITS_KEY, task_limit_overrides, validate_task_limits
     principal, agent = manager.access(agent_id, administrative)
     rows = manager.repository.rows(agent, task_id)
     if (not rows or rows[0]['tipo'] != 'VIDEO_GENERAR'
@@ -78,7 +79,11 @@ def edit(manager, agent_id, task_id, section, body=None, administrative=False):
         raise EngineError('invalid_video_configuration', 422)
     if body is not None:
         principal.require('agents:write')
-        values = validate_editor(body) if section == 'settings' else preferences(section, body)
+        editor_body = {k:v for k,v in body.items() if k != 'limits'} if isinstance(body, dict) else body
+        values = validate_editor(editor_body) if section == 'settings' else preferences(section, body)
+        if section == 'settings' and 'limits' in body:
+            validate_task_limits(agent, body['limits'])
+            params[TASK_LIMITS_KEY] = body['limits']
         if values.get('commercial_approval') and manager.principal.owner_id != agent['owner_id']:
             raise EngineError('SERVICE_OWNER_APPROVAL_REQUIRED', 403)
         if body['expected_revision'] != revision:
@@ -106,7 +111,8 @@ def edit(manager, agent_id, task_id, section, body=None, administrative=False):
     if body is not None and section=='settings':row={**row,'nombre':values['name'].strip()}
     from .video_plan import EXECUTION_AVAILABLE
     return {'settings':editor_values(row,video), 'id': task_id, 'revision': revision, 'video_configuration': video,
-            'execution_available': EXECUTION_AVAILABLE}
+            'execution_available': EXECUTION_AVAILABLE, 'agent_limits': agent['limits'],
+            'limit_overrides': task_limit_overrides(params)}
 
 
 KINDS = {'news':'Noticiero','explanatory':'Explicativo','promotional':'Promocional','summary':'Resumen'}

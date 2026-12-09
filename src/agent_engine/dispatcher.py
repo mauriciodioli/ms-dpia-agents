@@ -36,9 +36,14 @@ def validate_request_budget(agent, body):
     """Shared preflight for saved schedules and dispatch; never invokes tools."""
     for name, value in body['limits'].items():
         if value > agent['limits'].get(name, 0):
-            raise EngineError('agent_budget_exceeded', 403)
+            raise EngineError('agent_budget_exceeded', 403, details={
+                'limit': name, 'requested': value, 'authorized': agent['limits'].get(name, 0),
+            })
     if 'pipeline' in body and len(body['pipeline']) > body['limits']['max_tool_calls']:
-        raise EngineError('tool_call_budget_exceeded')
+        raise EngineError('tool_call_budget_exceeded', details={
+            'required_tool_calls': len(body['pipeline']),
+            'authorized_tool_calls': body['limits']['max_tool_calls'],
+        })
 
 
 class Dispatcher:
@@ -190,12 +195,7 @@ class Dispatcher:
                     raise EngineError('task_paused',409)
                 from .task_schedules import execution_agent
                 agent = execution_agent(tasks[0], agent)
-                if tasks[0]['tipo']=='VIDEO_GENERAR':
-                    from .video_plan import is_plan
-                    from .task_schedules import VIDEO_EXECUTION_SECONDS
-                    if is_plan(body) and 'deadline_at' not in body:
-                        body={**body,'limits':{**body['limits'],
-                            'max_duration_seconds':max(body['limits']['max_duration_seconds'],VIDEO_EXECUTION_SECONDS)}}
+                body = {**body, 'limits': agent['limits']}
         definition = schedule['definition'] if schedule_id is not None else {}
         if principal.kind == 'BOT421_SERVICE':
             if (not enabled() or definition.get('operation') != OPERATION
