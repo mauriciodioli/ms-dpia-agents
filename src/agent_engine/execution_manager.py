@@ -59,6 +59,29 @@ class ExecutionManager:
             accepted = task['tool_id'] == PUBLISH and not following and any(
                 publication_finding(finding['text']) for finding in output.get('findings', ()))
             return ('ACCEPT', 'BUSINESS_PUBLICATION_READY') if accepted else ('REJECT', 'BUSINESS_PUBLICATION_INVALID')
+        # Operación 11: el Manager valida cada etapa antes de autorizar la
+        # siguiente. El catálogo solo avanza si su JSON es válido, cada
+        # imagen lleva el sku de su elemento y la persistencia devuelve
+        # exactamente los elementos pedidos en el micrositio pedido.
+        if snapshot.get('business_operation_id') == 11:
+            from .catalog import TOOL as CATALOG, catalog_finding
+            if task['tool_id'] == IMAGE:
+                expected_sku = (task.get('input_snapshot') or {}).get('parameters', {}).get('catalog_sku')
+                picture = next((image_finding(finding['text']) for finding in output.get('findings', ())
+                                if image_finding(finding['text'])), None)
+                if (picture and picture.get('catalog_sku')
+                        and (expected_sku is None or picture['catalog_sku'] == expected_sku)):
+                    return ('CONTINUE', 'BUSINESS_CATALOG_IMAGE_READY') if following else ('ACCEPT', 'BUSINESS_CATALOG_IMAGES_READY')
+                return 'REJECT', 'BUSINESS_CATALOG_IMAGE_INVALID'
+            if task['tool_id'] == CATALOG:
+                persisted = next((catalog_finding(finding['text']) for finding in output.get('findings', ())
+                                  if catalog_finding(finding['text'])), None)
+                parameters = (task.get('input_snapshot') or {}).get('parameters', {})
+                wanted = {element['sku'] for element in parameters.get('elementos', [])}
+                if (persisted and not following and persisted['publication_id'] == parameters.get('publication_id')
+                        and wanted and {element['sku'] for element in persisted['elementos']} == wanted):
+                    return 'ACCEPT', 'BUSINESS_CATALOG_PERSISTED'
+                return 'REJECT', 'BUSINESS_CATALOG_INVALID'
         if snapshot.get('business_author') == PREPARATION:
             summary = output.get('summary')
             if task['tool_id'] != 'openai.analysis' or following:
@@ -66,6 +89,13 @@ class ExecutionManager:
             if snapshot.get('business_operation_id', CONTENT) == CONTENT:
                 return ('ACCEPT', 'BUSINESS_CONTENT_PREPARED') if content_from_summary(summary) else (
                     'REJECT', 'BUSINESS_CONTENT_INVALID')
+            if snapshot.get('business_operation_id') == 11:
+                from .catalog import validate_catalog
+                try:
+                    validate_catalog(summary)
+                except EngineError:
+                    return 'REJECT', 'BUSINESS_CATALOG_INVALID'
+                return 'ACCEPT', 'BUSINESS_CATALOG_PREPARED'
             if isinstance(summary, str) and summary.strip():
                 return 'ACCEPT', 'BUSINESS_DRAFT_PREPARED'
             return 'REJECT', 'BUSINESS_CONTENT_INVALID'
@@ -192,7 +222,7 @@ class ExecutionManager:
             bindings=dict(snapshot.get('dependency_bindings',{}));bindings[next_task['id']]=binding
             snapshot['dependency_bindings']=bindings
             conn.execute(update(m.jobs).where(m.jobs.c.id==job['id'],m.jobs.c.owner_id==job['owner_id'])
-                .values(configuration_snapshot=snapshot))
+                .values(configuration_snapshot={**snapshot,'dependency_bindings':bindings}))
             conn.execute(update(m.tasks).where(m.tasks.c.owner_id==job['owner_id'],
                 m.tasks.c.id==next_task['id']).values(state='PENDING',
                     input_snapshot={**next_task['input_snapshot'],'parameters':parameters}))
@@ -282,7 +312,15 @@ class ExecutionManager:
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 
     def prepare(self, agent, body, job_id=None, *, automatic=False, reasoning_provider=None,
-                script_adjustment=None, business_images=None, business_publication=None):
+                script_adjustment=None, business_images=None, business_publication=None,
+                business_catalog_images=None, business_catalog_persist=None):
+        if business_catalog_persist is not None:
+            from .catalog import plan_business_catalog
+            return plan_business_catalog(body, business_catalog_persist)
+        if business_catalog_images is not None:
+            from .catalog import plan_catalog_images
+            return plan_catalog_images(body, business_catalog_images['direction'],
+                                       business_catalog_images['elementos'])
         if business_publication is not None:
             return Planner.plan_business_publication(body, business_publication)
         if business_images is not None:
@@ -314,12 +352,12 @@ class ExecutionManager:
             body = {key: value for key, value in body.items() if key != 'pipeline'}
             body['objective'] = body.get('objective') or request['user_message']
             agent = {**agent, '_task_context': {**agent.get('_task_context', {}), **request}}
-            permitted = {step['tool'] for step in pipeline if step['tool'] != TOOL} | DEPENDENCIES
+            permitted = {step['tool' for step in pipeline if step['tool'] != TOOL} | DEPENDENCIES
             result = self._plan(agent, body, permitted_tools=permitted, reasoning_provider=reasoning_provider)
         else:
             result = body if 'pipeline' in body else self._plan(agent, body, reasoning_provider=reasoning_provider)
         from .provider_access import ensure_access
-        selected={step['tool'] for step in result['pipeline']}
+        selected={step['tool' for step in result['pipeline']}
         if TOOL in selected: selected.update(DEPENDENCIES)
         for provider,spec in PROVIDERS.items():
             if spec['tool'] in selected and (provider not in ENGINE_PROVIDERS or provider == BY_PROVIDER[reasoning_provider]):
@@ -343,7 +381,7 @@ class ExecutionManager:
             body = automatic_request(agent, body)
             if len(body['pipeline']) > body['limits']['max_tool_calls']:
                 # Never truncate required steps or silently increase the agent budget.
-                body = self._plan(agent, body, permitted_tools=[step['tool'] for step in body['pipeline']],
+                body = self._plan(agent, body, permitted_tools=[step['tool' for step in body['pipeline']],
                                   reasoning_provider=reasoning_provider)
                 self.optimized = True
                 body = automatic_request(agent, body)
