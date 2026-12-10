@@ -2,6 +2,12 @@
 
 AI agent orchestration and execution service for the [DPIA platform](https://dpia.site).
 
+## Microservices, infrastructure and security
+
+DPIA Agents is a microservice within the DPIA ecosystem, deployed alongside independently running workers and companion services using Docker, AWS and platform-level Nginx reverse proxy with HTTPS/TLS. Security controls include job-level permissions, tool grants, budget checks, isolated execution and authorized provider credentials.
+
+This describes the platform architecture; live infrastructure and security effectiveness have not been independently audited for this README. Internal addresses, credentials and deployment secrets are intentionally omitted.
+
 ## Overview
 
 DPIA Agents coordinates structured AI workflows, separating planning, reasoning, tool execution and result delivery. It is designed to support business research and automation through configurable providers and controlled tool access.
