@@ -51,6 +51,22 @@ class MCPHandler:
             from .provider_handlers import clean_text
             value=secret['value'] if isinstance(secret,dict) else secret or '\x00'
             summary=clean_text('\n'.join(texts),value,20000) or EMPTY_MCP_SUMMARY
+            relationships = job['configuration_snapshot'].get('business_relationships')
+            if relationships:
+                # FastMCP wraps list results in structuredContent.result.
+                raw = result.get('structuredContent')
+                if raw is None and len(texts) == 1:
+                    try:
+                        raw = json.loads(texts[0])
+                    except (ValueError, RecursionError):
+                        pass
+                if isinstance(raw, dict) and set(raw) == {'result'}:
+                    raw = raw['result']
+                if not isinstance(raw, (dict, list)):
+                    raise EngineError('business_relationships_invalid_evidence', 502)
+                summary = json.dumps(raw, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+                if len(summary) > 20000 or (secret and value in summary):
+                    raise EngineError('business_relationships_invalid_evidence', 502)
             output=dict(schema_version='agents.result.v1',summary=summary,findings=[],sources=[],
                         warnings=['Respuesta de una herramienta MCP autorizada; costos no informados por el proveedor.'])
             from .result_presentation import present_result, text_records
@@ -59,7 +75,8 @@ class MCPHandler:
                 try:structured=json.loads(clean_text(json.dumps(result['structuredContent'],ensure_ascii=False),value,200000))
                 except (ValueError,TypeError):pass
             if not structured:structured=text_records(clean_text('\n'.join(texts),value,200000) or '')
-            output=present_result(output,structured,retrieved_at=iso(now_utc()))
+            if not relationships:
+                output=present_result(output,structured,retrieved_at=iso(now_utc()))
             validate(RESULT,output)
             context.mark_submitted(execution_id)
             with self.engine.begin() as conn:

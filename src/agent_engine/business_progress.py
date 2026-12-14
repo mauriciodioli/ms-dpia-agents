@@ -19,9 +19,11 @@ PREPARATION = 'business-content-preparation'
 CONTENT = 34
 IMAGES = 35
 PUBLICATION = 10
+RELATIONSHIPS = 13
 DEPENDENCIES = ('7', '8', '9')
 FOLLOWUPS = {
     11: ((8, 10, 15, 16, 34), 'Prepará el catálogo de productos y servicios como un objeto JSON sin markdown con la clave exacta "elementos": una lista de 1 a 10 elementos. Cada elemento debe tener exactamente estas claves: tipo (fisico, digital o servicio), estado (borrador o publicado), nombre (hasta 150 caracteres), descripcion (hasta 4000 caracteres), precio (número mayor o igual a 0, con como máximo 2 decimales), precio_promocional (número menor o igual al precio, o null), moneda (EUR, USD, MXN, ARS, COP, CLP, PEN o BRL), sku (texto único en el catálogo, hasta 100 caracteres), imagen (dirección visual específica para la foto de ese elemento, no una URL) y destacado (true o false). Usá solo precios y monedas respaldados por la evidencia; si un producto no tiene precio o moneda respaldados, omitilo, no inventes datos ni uses null para el precio. No publiques ni generes imágenes en esta etapa.'),
+    RELATIONSHIPS: ((7, 10, 11), 'Relacionar productos, insumos y proveedores.'),
     23: ((34,), 'Prepará un borrador de campaña con mensajes y canales. No actives campañas.'),
     24: ((34, 23), 'Prepará un calendario basado en la campaña existente. No programes publicaciones.'),
     25: ((34,), 'Identificá segmentos y oportunidades usando la evidencia. No recopiles datos personales.'),
@@ -193,11 +195,15 @@ def _project(conn, schedule):
         # below only where the persisted output identifies the section.
         jobs = conn.execute(select(m.jobs).where(m.jobs.c.owner_id == owner,
             m.jobs.c.schedule_id == registration['id'])
-            .order_by(m.jobs.c.created_at, m.jobs.c.id)).mappings()
+            .order_by(m.jobs.c.created_at, m.jobs.c.id)).mappings().all()
         runs = [execution_details(conn, job, None if is_root else operation) for job in jobs]
         last = runs[-1] if runs else None
         failure = _schedule_error(conn, registration) if not last else None
         state = last['state'] if last else 'FAILED' if failure else 'SCHEDULED' if registration['enabled'] else 'CANCELLED'
+        if operation == RELATIONSHIPS:
+            # Show only the latest attempt's state. Prior tasks/results remain
+            # in executions and must not keep a scheduled retry uncertain.
+            operations[str(operation)] = {}
         entry = operations.setdefault(str(operation), {})
         entry.update(state=state, schedule_id=registration['id'], job_id=last['id'] if last else None,
                      error=last['error'] if last else failure)
@@ -297,6 +303,18 @@ def _project(conn, schedule):
                                   if catalog_finding(finding['text'])), None)
                 if persisted is not None:
                     entry['catalog_persisted'] = persisted
+        elif operation == RELATIONSHIPS:
+            workflow = jobs[-1]['configuration_snapshot'].get('business_relationships', {})
+            if workflow.get('verified') and state in ('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY', 'DELIVERED'):
+                verified = workflow['verified']
+                entry.update(state='COMPLETED', relationships_persisted=verified,
+                             completion_basis='BUSINESS_MCP_READBACK',
+                             text=json.dumps(verified, ensure_ascii=False))
+            elif workflow.get('pending'):
+                entry.update(text=json.dumps({'pendientes': workflow['pending']}, ensure_ascii=False))
+            if not workflow.get('verified') and entry['state'] in (
+                    'REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY', 'COMPLETED', 'DELIVERED'):
+                entry.update(state='FAILED', error='business_relationships_unverified')
         elif not registration['definition'].get('business_monitor'):
             summary = (assessment.get('result') or {}).get('summary')
             if decision == 'ACCEPT' and isinstance(summary, str) and summary.strip():
@@ -314,7 +332,7 @@ def _project(conn, schedule):
         # La operación 11 solo está completa cuando el catálogo está
         # persistido con sus imágenes definitivas; el análisis aceptado
         # de la primera etapa no basta para darla por completada.
-        if key == '11' and not entry.get('catalog_persisted'):
+        if key == str(RELATIONSHIPS) or (key == '11' and not entry.get('catalog_persisted')):
             continue
         if (entry.get('state') in ('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY')
                 and entry.get('text') and assessment.get('manager_decision') == 'ACCEPT'
@@ -334,6 +352,33 @@ def _project(conn, schedule):
         entry['waiting_for'] = missing
         entry['can_continue'] = (not missing and not entry.get('text') and not entry.get('submission_uncertain') and
             (not registered or entry.get('state') in ('FAILED', 'CANCELLED')))
+        if operation == RELATIONSHIPS:
+            from .business_relationships import MIN_CALLS, context_from_plan, request_text
+            missing = [key for key in dependencies if
+                       not operations.get(str(key), {}).get({7: 'text', 10: 'publication', 11: 'catalog_persisted'}[key])]
+            entry['waiting_for'] = missing
+            if missing:
+                entry['can_continue'] = False
+            if not missing:
+                try:
+                    context = context_from_plan(operations)
+                    entry['request_preview'] = request_text(context)
+                except EngineError as error:
+                    entry.update(error=error.code, can_continue=False)
+                else:
+                    entry['can_continue'] = (not entry.get('relationships_persisted')
+                                             and (not registered or entry['state'] in ('FAILED', 'CANCELLED')))
+                    if entry['can_continue'] and limits['max_tool_calls'] < MIN_CALLS:
+                        # Frozen retries compute their precise remaining budget
+                        # when the existing inventory is read again.
+                        previous = conn.execute(select(m.jobs.c.configuration_snapshot).where(
+                            m.jobs.c.owner_id == owner, m.jobs.c.id == entry.get('job_id'))).scalar() or {}
+                        if not previous.get('business_relationships', {}).get('payload'):
+                            entry.update(can_continue=False, error='business_budget_insufficient',
+                                         **tool_call_budget(MIN_CALLS, limits['max_tool_calls']))
+            if not entry.get('state'):
+                entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
+            continue
         if operation == IMAGES:
             from .image_worker import configured
             if not configured():
@@ -443,7 +488,8 @@ def tool_call_budget(required, authorized):
 def _continue_operation(conn, schedule, plan, operation, publication_context=None):
     entry = plan['operations'][str(operation)]
     catalog_stage = entry.get('catalog_stage') if operation == 11 else None
-    if operation == 11 and catalog_stage == 'done':
+    if (operation == 11 and catalog_stage == 'done'
+            or operation == RELATIONSHIPS and entry.get('relationships_persisted')):
         return
     if entry.get('error') == 'business_budget_insufficient':
         raise EngineError('business_budget_insufficient', 409, details=tool_call_budget(
@@ -464,7 +510,7 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
     from .pause_control import require_unpaused
     from .provider_access import can_use
     require_unpaused(conn, agent)
-    if not (operation == PUBLICATION or (operation == 11 and catalog_stage == 'persist')) and not can_use(conn, agent, 'codex'):
+    if not (operation in (PUBLICATION, RELATIONSHIPS) or (operation == 11 and catalog_stage == 'persist')) and not can_use(conn, agent, 'codex'):
         raise EngineError('business_codex_unavailable', 409)
     root = schedule['id']
     attempts = conn.execute(select(m.schedules.c.id).where(
@@ -474,6 +520,36 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
             m.schedules.c.definition['business_operation_id'].as_integer().is_(None) if operation == CONTENT else False))
         .with_for_update()).scalars().all()
     dependencies = {str(key): plan['operations'][str(key)] for key in entry['dependencies']}
+    if operation == RELATIONSHIPS:
+        from .business_relationships import SKILL, context_from_plan
+        from .skills import resolve
+        context = context_from_plan(plan['operations'])
+        context['business_id'] = root
+        old = conn.execute(select(m.jobs.c.configuration_snapshot).where(
+            m.jobs.c.owner_id == owner, m.jobs.c.id == entry.get('job_id'))).scalar() or {}
+        previous = old.get('business_relationships', {})
+        if previous.get('payload'):
+            if previous['publication_id'] != context['publication_id'] or previous['products'] != context['products']:
+                raise EngineError('business_relationships_catalog_unverified', 409)
+            context.update(payload=previous['payload'], write_confirmed=previous.get('write_confirmed', False),
+                           skill=previous['skill'], target=previous['target'])
+        else:
+            skill = resolve({'skill': True, 'skill_id': SKILL}, conn, owner)
+            context['skill'] = {'id': skill.id, 'version': skill.version, 'instructions': skill.instructions}
+        now = now_utc()
+        when = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        definition = _definition('Relacionar productos, insumos y proveedores del negocio.',
+                                 {**agent['limits'], 'max_corrections': 0}, when)
+        definition['request'].update(skill_id=SKILL, instructions=entry['request_preview'])
+        child, created = Dispatcher(conn, now=now).create_schedule(principal, agent['id'], definition,
+            f'business-content:{root}:{operation}:{len(attempts)}')
+        if created:
+            metadata = {**child['definition'], 'business_content_parent': root, 'business_operation_id': operation,
+                        'business_relationships': context,
+                        'business_input_results': {key: value.get('result_id') for key, value in dependencies.items()}}
+            conn.execute(update(m.schedules).where(m.schedules.c.owner_id == owner, m.schedules.c.id == child['id'])
+                         .values(definition=metadata))
+        return
     evidence = '\n'.join(f'Operación {key}: {value["text"][:1500]}' for key, value in dependencies.items())
     objective = schedule['definition']['request']['objective']
     now = now_utc()

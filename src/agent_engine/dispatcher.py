@@ -208,6 +208,11 @@ class Dispatcher:
                 and author.get('actor_id') == PREPARATION and definition.get('business_content_parent')):
             business_author = PREPARATION
             business_operation = definition.get('business_operation_id', CONTENT)
+        from .business_relationships import OPERATION as RELATIONSHIPS, SKILL as RELATIONSHIPS_SKILL
+        relationships = (definition.get('business_relationships')
+            if body.get('skill_id') == RELATIONSHIPS_SKILL and author.get('kind') == 'PWA_SERVICE'
+            and author.get('actor_id') == PREPARATION and definition.get('business_content_parent')
+            and definition.get('business_operation_id') == RELATIONSHIPS else None)
         from .image_worker import OPERATION as IMAGES, TOOL as IMAGE_TOOL
         from .publication_worker import OPERATION as PUBLICATION, TOOL as PUBLICATION_TOOL
         from .catalog import OPERATION as CATALOG_OPERATION, TOOL as CATALOG_TOOL
@@ -242,7 +247,12 @@ class Dispatcher:
                 raise EngineError('provider_not_authorized', 403)
         agent, context_match = (agent, {}) if adjustment else manager.resolve_context(agent, body)
         automatic = legacy_task_id is not None
-        if business_catalog_persist is not None:
+        relationship_versions = {}
+        if relationships is not None:
+            from .business_relationships import start_plan
+            effective_body, relationships, relationship_versions = start_plan(
+                manager, agent, body, relationships, reasoning_provider)
+        elif business_catalog_persist is not None:
             effective_body = manager.prepare(agent, body, business_catalog_persist=business_catalog_persist)
         elif business_catalog_images is not None:
             effective_body = manager.prepare(agent, body, business_catalog_images=business_catalog_images)
@@ -260,7 +270,7 @@ class Dispatcher:
         if is_plan(effective_body):principal.require('rest:write')
         prepared, allowed = self._prepare(agent, effective_body, check_budget=schedule_id is None,
                                           script_adjustment=bool(adjustment), business_tool=business_tool)
-        if not adjustment and not business_tool:
+        if not adjustment and not business_tool and relationships is None:
             prepared = manager.finalize(agent, prepared, scheduled=schedule_id is not None, automatic=automatic,
                                         reasoning_provider=reasoning_provider)
         skipped, no_sources = manager.skipped, manager.no_sources
@@ -275,7 +285,7 @@ class Dispatcher:
         deadline = utc(body['deadline_at']) if 'deadline_at' in body else execution+timedelta(seconds=prepared['limits']['max_duration_seconds'])
         if deadline <= execution:
             raise EngineError('invalid_deadline')
-        mcp_versions={}
+        mcp_versions = dict(relationship_versions)
         for step in prepared['pipeline']:
             if step['tool'].startswith('mcp.'):
                 from .mcp_catalog import require_tool
@@ -296,7 +306,9 @@ class Dispatcher:
                 # /integrations; in-flight jobs keep this value for their entire
                 # lifecycle even if an admin later flips the global switch.
                 'reasoning_provider': reasoning_provider,
-                **({'business_author': business_author, 'business_operation_id': business_operation} if business_author else {})},
+                **({'business_author': business_author, 'business_operation_id': business_operation} if business_author else {}),
+                **({'business_operation_id': RELATIONSHIPS, 'business_relationships': relationships}
+                   if relationships is not None else {})},
             priority=body.get('priority', 0), progress=None, execute_at=execution,
             deliver_not_before=utc(body['deliver_not_before']) if 'deliver_not_before' in body else execution,
             deadline_at=deadline, created_at=self.now, updated_at=self.now)
@@ -322,6 +334,8 @@ class Dispatcher:
                 'reasoning_provider': reasoning_provider,
                 'available_tools': [] if no_sources else [step['tool'] for step in prepared['pipeline']]}, self.now)
         for position, step in enumerate([] if no_sources else prepared['pipeline']):
+            if relationships is not None:
+                step = {**step, 'business_step': ('businesses', 'resources_before', 'costs_before')[position]}
             self.conn.execute(insert(m.tasks).values(id=str(uuid4()), owner_id=principal.owner_id,
                 job_id=job_id, position=position, tool_id=step['tool'],
                 state='PENDING' if position == 0 else 'WAITING_DEPENDENCY', input_snapshot=step))

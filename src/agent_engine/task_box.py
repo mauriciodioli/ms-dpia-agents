@@ -546,6 +546,12 @@ class TaskBox:
             self._rearm(conn, job, task, due)
         self._event(conn, job, 'TASK_UNCERTAIN' if uncertain else 'TASK_RECOVERED' if recovery else 'TASK_RETRY_SCHEDULED',
                     reason_code=error_code or ('LEASE_EXPIRED' if recovery else 'HANDLER_FAILED'))
+        if uncertain and job['configuration_snapshot'].get('business_relationships'):
+            # Explicit retry uses the immutable Business payload or only reads.
+            # Never republish an ambiguous write automatically.
+            current = self._job(conn, job['owner_id'], job['id'])
+            self._fail(conn, current, error_code or 'PROVIDER_CONFIRMATION_REQUIRED')
+
 
     def defer_integration(self, lease, reason_code='integration_disabled'):
         with self.engine.begin() as conn:

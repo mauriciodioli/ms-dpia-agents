@@ -81,3 +81,4 @@ Thumbs.db
 !/tests/
 /tests/*
 !/tests/test_dynamic_mcp_planning.py
+!/tests/test_business_relationships.py

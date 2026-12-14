@@ -165,6 +165,13 @@ class ExecutionManager:
         from .result_consolidation import consolidate
         completed = conn.execute(select(m.tasks).where(m.tasks.c.owner_id==job['owner_id'],
             m.tasks.c.job_id==job['id'],m.tasks.c.state=='COMPLETED').order_by(m.tasks.c.position)).mappings().all()
+        if job['configuration_snapshot'].get('business_relationships'):
+            from .business_relationships import advance
+            job, evaluation = advance(box, conn, job, task, completed, following)
+            following = conn.execute(select(m.tasks).where(m.tasks.c.owner_id == job['owner_id'],
+                m.tasks.c.job_id == job['id'], m.tasks.c.position > task['position'],
+                m.tasks.c.state.in_(['WAITING_DEPENDENCY', 'PENDING']))
+                .order_by(m.tasks.c.position).with_for_update()).mappings().all()
         try: normalized = consolidate([step['output'] for step in completed])
         except EngineError: normalized = None
         decision, reason = evaluation or self.evaluate_step(job, {**task,'output':output}, normalized or output, following)
