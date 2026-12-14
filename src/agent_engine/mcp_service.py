@@ -226,7 +226,11 @@ class MCPService:
             access(conn,principal,'mcp:write');repo=MCPRepository(conn);current=repo.server(identifier,principal,lock=True)
             if current['revision']!=row['revision']:raise EngineError('revision_conflict',409)
             values=dict(last_health_status='ERROR' if error else 'HEALTHY',last_error_code=error.code if error else None,last_checked_at=now_utc())
-            if error:values['enabled']=False
+            # Health observations share the server lock, but only configuration and
+            # catalog changes invalidate an administrator's expected revision.
+            bump_revision = bool(error and current['enabled'])
+            if bump_revision:
+                values['enabled'] = False
             if discover and not error:
                 values['last_discovered_at']=now_utc()
                 existing={t['tool_name']:t for t in repo.tools(identifier)}
@@ -237,13 +241,20 @@ class MCPService:
                     fields=dict(description=definition.get('description',''),input_schema=definition['inputSchema'],discovered_at=now_utc())
                     if old:
                         if changed:
+                            bump_revision = True
                             fields.update(enabled=False,risk_level='HIGH');repo.revoke_tool(old['id'])
                         repo.change_tool(old['id'],**fields)
-                    else:repo.insert(m.tools,dict(id=str(uuid5(NAMESPACE_URL,identifier+':'+name)),server_id=identifier,tool_name=name,
-                        enabled=False,risk_level='HIGH',capability='mcp',updated_at=now_utc(),**fields))
+                    else:
+                        bump_revision = True
+                        repo.insert(m.tools,dict(id=str(uuid5(NAMESPACE_URL,identifier+':'+name)),server_id=identifier,tool_name=name,
+                            enabled=False,risk_level='HIGH',capability='mcp',updated_at=now_utc(),**fields))
                 for name,old in existing.items():
                     if name not in names:
-                        repo.change_tool(old['id'],enabled=False);repo.revoke_tool(old['id'])
+                        if old['enabled']:
+                            repo.change_tool(old['id'], enabled=False)
+                            bump_revision = True
+                        if repo.revoke_tool(old['id']):
+                            bump_revision = True
                 # Fill missing/empty templates automatically from discovery.
                 # Preserve nonempty administrator-defined templates verbatim.
                 templates=dict(current['connection_template'] or {})
@@ -251,11 +262,12 @@ class MCPService:
                     name=definition['name']
                     if not templates.get(name):
                         templates[name]=template_from_schema(definition['inputSchema'])
-                if len(json.dumps(templates))<=65536:
-                    values['connection_template']=templates
-                else:
+                if len(json.dumps(templates))>65536:
                     raise EngineError('mcp_template_too_large',422)
-            current=repo.change_server(current,principal.actor_id,**values)
+                if templates != (current['connection_template'] or {}):
+                    values['connection_template'] = templates
+                    bump_revision = True
+            current=repo.change_server(current,principal.actor_id,bump_revision=bump_revision,**values)
             repo.event(identifier,principal.actor_id,'TOOLS_DISCOVERED' if discover else 'SERVER_TESTED',reason=error.code if error else None)
             response=dict(server=public_server(current),tools=[public_tool(t) for t in repo.tools(identifier)])
         if error:return response,error.status

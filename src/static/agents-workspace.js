@@ -1912,9 +1912,41 @@
     const action=(path,method,body)=>api('/mcp'+path,{method,body:JSON.stringify(body),headers:{'X-DPIA-Action':'manage-mcp'}});
     let cursor=null,busy=false;
     const more=btn('Cargar más servidores',()=>load(false));section.append(more);
-    async function run(fn){if(busy)return;busy=true;section.setAttribute('aria-busy','true');section.querySelectorAll('button, input[role="switch"]').forEach(b=>b.disabled=true);status.className='help';status.textContent='Procesando…';try{await fn();status.textContent='Cambio confirmado.';await load();}catch(e){status.textContent=e.message;status.className='error';}finally{busy=false;section.removeAttribute('aria-busy');section.querySelectorAll('button, input[role="switch"]').forEach(b=>b.disabled=false);}}
-    async function load(reset=true){if(reset){list.replaceChildren();cursor=null;}const data=await api('/mcp/servers?limit=25'+(cursor?'&after='+encodeURIComponent(cursor):''));
-      if(!data.items.length&&!cursor)list.append(node('p','No hay servidores MCP registrados.','help'));
+    async function run(fn, onConflict) {
+      if (busy) return;
+      busy = true;
+      const controls = 'button, input[role="switch"]';
+      section.setAttribute('aria-busy', 'true');
+      section.querySelectorAll(controls).forEach(control => control.disabled = true);
+      status.className = 'help';
+      status.textContent = 'Procesando…';
+      try {
+        await fn();
+        await load();
+        status.textContent = 'Cambio confirmado.';
+      } catch (error) {
+        status.className = 'error';
+        status.textContent = error.message;
+        if (error.data?.error === 'revision_conflict') {
+          onConflict?.();
+          try {
+            await load();
+            status.textContent = 'La configuración cambió. Se actualizó el catálogo. Revisá los datos antes de repetir la acción.';
+          } catch (refreshError) {
+            status.textContent += ' ' + refreshError.message;
+          }
+        }
+      } finally {
+        busy = false;
+        section.removeAttribute('aria-busy');
+        section.querySelectorAll(controls).forEach(control => control.disabled = false);
+      }
+    }
+    async function load(reset=true){
+      const after = reset ? null : cursor;
+      const data = await api('/mcp/servers?limit=25'+(after?'&after='+encodeURIComponent(after):''));
+      if (reset) list.replaceChildren();
+      if(!data.items.length&&!after)list.append(node('p','No hay servidores MCP registrados.','help'));
       for(const server of data.items){const card=node('article',undefined,'mcp-server agent-card'),actions=node('div',undefined,'agent-actions');card.dataset.mcpServer=server.id;
         card.append(node('h3',server.name),node('p',server.description||'Sin descripción'),node('p',server.endpoint_url,'help'),node('p',(server.enabled?'Activo':'Pausado')+' · '+server.last_health_status+' · '+(server.last_error_code||'Sin errores')+' · Revisión '+server.revision));
         card.append(node('p','Última comprobación: '+date(server.last_checked_at),'help'));
@@ -1953,7 +1985,7 @@
         try { body.connection_template=JSON.parse(template.value); if(!body.connection_template || Array.isArray(body.connection_template) || typeof body.connection_template!=='object' || Object.values(body.connection_template).some(v=>!v || Array.isArray(v) || typeof v!=='object')) throw Error(); }
         catch (_) { status.textContent='La plantilla debe ser un objeto JSON que asocie nombres de herramientas con objetos de argumentos.'; status.className='error'; return; }
         if(server)body.expected_revision=server.revision;
-        run(async()=>{const saved=await action('/servers'+(server?'/'+server.id:''),server?'PATCH':'POST',body);credential.value='';if(auth.value==='oauth'&&connectRequested){const result=await action('/servers/'+saved.server.id+'/oauth/authorize','POST',{});window.location.assign(result.authorization_url);}formHost.replaceChildren();});};formHost.replaceChildren(form);name.focus();
+        run(async()=>{const saved=await action('/servers'+(server?'/'+server.id:''),server?'PATCH':'POST',body);credential.value='';if(auth.value==='oauth'&&connectRequested){const result=await action('/servers/'+saved.server.id+'/oauth/authorize','POST',{});window.location.assign(result.authorization_url);}formHost.replaceChildren();}, () => formHost.replaceChildren());};formHost.replaceChildren(form);name.focus();
     }
     await load();
   }

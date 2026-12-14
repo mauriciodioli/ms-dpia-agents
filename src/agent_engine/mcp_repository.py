@@ -43,9 +43,11 @@ class MCPRepository:
     def insert(self, table, values):
         self.conn.execute(insert(table).values(**values))
 
-    def change_server(self, row, actor, **values):
+    def change_server(self, row, actor, *, bump_revision=True, **values):
+        if bump_revision:
+            values.update(revision=row['revision']+1, updated_by=actor, updated_at=now_utc())
         changed=self.conn.execute(update(m.servers).where(m.servers.c.id==row['id'],m.servers.c.revision==row['revision'])
-            .values(revision=row['revision']+1,updated_by=actor,updated_at=now_utc(),**values)).rowcount
+            .values(**values)).rowcount
         if changed!=1:raise EngineError('revision_conflict',409)
         return self.server(row['id'],deleted=True)
 
@@ -114,4 +116,6 @@ class MCPRepository:
         self.conn.execute(update(m.executions).where(m.executions.c.id==identifier).values(**values))
 
     def revoke_tool(self, identifier):
-        self.conn.execute(update(m.grants).where(m.grants.c.tool_id==identifier).values(enabled=False,updated_at=now_utc()))
+        revoked = self.conn.execute(update(m.grants).where(m.grants.c.tool_id==identifier, m.grants.c.enabled.is_(True))
+            .values(enabled=False, updated_at=now_utc())).rowcount
+        return revoked > 0
