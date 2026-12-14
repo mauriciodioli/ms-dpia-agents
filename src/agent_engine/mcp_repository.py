@@ -1,6 +1,6 @@
 """MCP persistence; centrally enabled LOW read-only tools, explicit grants for sensitive tools."""
 from uuid import uuid4
-from sqlalchemy import select, insert, update, and_
+from sqlalchemy import select, insert, update, and_, func, literal
 from sqlalchemy import inspect
 from . import mcp_models as m
 from . import models as engine
@@ -78,7 +78,7 @@ class MCPRepository:
                        engine.agent_capabilities.c.agent_id==agent_id,engine.agent_capabilities.c.tool_id==cap)).first()
             if not exists:self.insert(engine.agent_capabilities,dict(owner_id=owner,agent_id=agent_id,tool_id=cap))
 
-    def catalog(self, owner=None):
+    def catalog(self, owner=None, *, agent_id=None):
         if not inspect(self.conn).has_table('ae_mcp_servers'):return []
         q=select(m.tools,m.servers.c.revision.label('server_revision'),m.servers.c.priority).join(m.servers).where(
             m.servers.c.deleted_at.is_(None),m.servers.c.enabled.is_(True),m.tools.c.enabled.is_(True))
@@ -89,9 +89,21 @@ class MCPRepository:
                     connections.c.owner_id==owner,connections.c.server_id==m.servers.c.id,
                     connections.c.resource_url==m.servers.c.endpoint_url,connections.c.status=='CONNECTED').exists())
             else:q=q.where(m.servers.c.auth_type!='oauth')
-        # Central LOW catalog is shared across agents; higher-risk tools still require explicit grants.
-        if owner is not None:q=q.where(((m.tools.c.risk_level=='LOW') & m.tools.c.tool_name.in_(['web_search_exa', 'web_fetch_exa'])) | select(m.grants.c.tool_id).where(m.grants.c.owner_id==owner,
-            m.grants.c.tool_id==m.tools.c.id,m.grants.c.enabled.is_(True)).exists())
+        # Exa retains its existing shared LOW policy. Other tools need an
+        # active grant and capability for the exact agent when planning.
+        if owner is not None:
+            grant = select(m.grants.c.tool_id).where(
+                m.grants.c.owner_id == owner, m.grants.c.tool_id == m.tools.c.id,
+                m.grants.c.enabled.is_(True))
+            if agent_id is not None:
+                capability = select(engine.agent_capabilities.c.tool_id).where(
+                    engine.agent_capabilities.c.owner_id == owner,
+                    engine.agent_capabilities.c.agent_id == agent_id,
+                    engine.agent_capabilities.c.tool_id == literal('mcp.') + func.replace(m.tools.c.id, '-', '')
+                ).correlate(m.tools).exists()
+                grant = grant.where(m.grants.c.agent_id == agent_id, capability)
+            central = (m.tools.c.risk_level == 'LOW') & m.tools.c.tool_name.in_(['web_search_exa', 'web_fetch_exa'])
+            q = q.where(central | grant.exists())
         return self.conn.execute(q.order_by(m.servers.c.priority,m.tools.c.tool_name)).mappings().all()
 
     def authorized(self, owner, agent_id, tool_uuid):

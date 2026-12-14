@@ -77,3 +77,7 @@ Thumbs.db
 !.github/workflows/
 .github/workflows/*
 !.github/workflows/aws.yml
+
+!/tests/
+/tests/*
+!/tests/test_dynamic_mcp_planning.py

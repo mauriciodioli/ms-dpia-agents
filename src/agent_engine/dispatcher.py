@@ -314,7 +314,7 @@ class Dispatcher:
                 'planned_calls':len(prepared['pipeline'])}, self.now)
         logging.getLogger(__name__).info('Execution plan job=%s engine=%s tools=%s skill=%s',
             job_id, reasoning_provider, [step['tool'] for step in prepared['pipeline']] if not no_sources else [],
-            manager.planning_skill)
+            {key: manager.planning_skill[key] for key in ('id', 'version')} if manager.planning_skill else None)
         if skipped:
             audit_agent(self.conn, principal, agent, 'SCHEDULE_CONNECTIONS_CHECKED', {
                 'schedule_id': schedule_id, 'job_id': job_id, 'skipped': skipped,

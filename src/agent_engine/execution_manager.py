@@ -308,7 +308,7 @@ class ExecutionManager:
         skill = self.resolved_skill or getattr(planner, 'selected_skill', None)
         if skill is not None:
             self.resolved_skill = skill
-            self.planning_skill = {'id': skill.id, 'version': skill.version}
+            self.planning_skill = {'id': skill.id, 'version': skill.version, 'instructions': skill.instructions}
         self.plan_omissions = planner.omitted_steps if hasattr(planner,'omitted_steps') else []
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 

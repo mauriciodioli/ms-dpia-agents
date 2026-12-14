@@ -13,6 +13,9 @@ from . import mcp_models as mm
 from . import models as m
 
 
+EMPTY_MCP_SUMMARY = 'La herramienta MCP devolvió contenido sin representación textual.'
+
+
 class MCPHandler:
     def __init__(self,engine,config,*,client_factory=MCPClient):
         self.service=MCPService(engine,config,client_factory=client_factory)
@@ -47,7 +50,7 @@ class MCPHandler:
             if 'structuredContent' in result:texts.append(json.dumps(result['structuredContent'],ensure_ascii=False))
             from .provider_handlers import clean_text
             value=secret['value'] if isinstance(secret,dict) else secret or '\x00'
-            summary=clean_text('\n'.join(texts),value,20000) or 'La herramienta MCP devolvió contenido sin representación textual.'
+            summary=clean_text('\n'.join(texts),value,20000) or EMPTY_MCP_SUMMARY
             output=dict(schema_version='agents.result.v1',summary=summary,findings=[],sources=[],
                         warnings=['Respuesta de una herramienta MCP autorizada; costos no informados por el proveedor.'])
             from .result_presentation import present_result, text_records
