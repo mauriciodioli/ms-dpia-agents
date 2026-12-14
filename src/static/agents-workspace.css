@@ -690,6 +690,22 @@ td:first-child {
   font-size: 44px
 }
 
+.login-cookie-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 16px 0;
+  cursor: pointer;
+}
+
+.login-cookie-consent input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--primary, #7952e8);
+}
+
 #google-login {
   margin: 20px 0
 }

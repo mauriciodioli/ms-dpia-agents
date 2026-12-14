@@ -2402,14 +2402,39 @@
       status = node('p', 'Preparando acceso…', 'help');
     mount.id = 'google-login';
     status.setAttribute('role', 'status');
+    const consentKey = 'dpia-session-cookies';
+    const consentVersion = 'accepted-v1';
+    const consentMessage = 'Aceptá las cookies de sesión para continuar.';
+    const consentLabel = node('label', undefined, 'login-cookie-consent');
+    const consent = document.createElement('input');
+    consent.type = 'checkbox';
+    consentLabel.append(consent, node('span', 'Acepto guardar cookies para mantener mi sesión iniciada.'));
+    try {
+      consent.checked = localStorage.getItem(consentKey) === consentVersion;
+    } catch {}
+    mount.hidden = !consent.checked;
+    consent.onchange = () => {
+      mount.hidden = !consent.checked;
+      if (consent.checked && status.textContent === consentMessage) status.textContent = '';
+      try {
+        if (consent.checked) localStorage.setItem(consentKey, consentVersion);
+        else localStorage.removeItem(consentKey);
+      } catch {}
+    };
+    function requireCookieConsent() {
+      if (consent.checked) return true;
+      status.textContent = consentMessage;
+      consent.focus();
+      return false;
+    }
     panel.append(node('h2', 'Ingresá a tu espacio'), node('p',
-      'Usá tu cuenta de Google para continuar de forma segura.', 'muted'), mount, status);
+      'Usá tu cuenta de Google para continuar de forma segura.', 'muted'), consentLabel, mount, status);
     const emailDetails=node('details',undefined,'email-login'), emailSummary=node('summary','Ingresar con correo DPIA'),emailForm=node('form'),emailInput=document.createElement('input'),emailSubmit=node('button','Login','secondary'),codeForm=node('form'),codeInput=document.createElement('input'),codeSubmit=node('button','Ingresar','secondary');
     emailInput.type='email';emailInput.required=true;emailInput.maxLength=120;emailInput.placeholder='Correo electrónico';emailInput.autocomplete='email';
     codeInput.inputMode='numeric';codeInput.pattern='[0-9]{8}';codeInput.maxLength=8;codeInput.required=true;codeInput.placeholder='Código recibido';codeInput.autocomplete='one-time-code';
     emailForm.append(emailInput,emailSubmit);codeForm.append(codeInput,codeSubmit);codeForm.hidden=true;emailDetails.append(emailSummary,emailForm,codeForm);panel.append(emailDetails);
-    emailForm.onsubmit=async event=>{event.preventDefault();emailSubmit.disabled=true;try{const value=await request('/api/auth/email/start',{method:'POST',headers:{'X-DPIA-Action':'email-login'},body:JSON.stringify({email:emailInput.value})});status.textContent=value.message;codeForm.hidden=false;codeInput.focus();}catch(error){status.textContent=error.message;}finally{emailSubmit.disabled=false;}};
-    codeForm.onsubmit=async event=>{event.preventDefault();codeSubmit.disabled=true;try{await request('/api/auth/email/verify',{method:'POST',headers:{'X-DPIA-Action':'email-login'},body:JSON.stringify({code:codeInput.value})});await render();}catch(error){status.textContent=error.message;}finally{codeSubmit.disabled=false;}};
+    emailForm.onsubmit=async event=>{event.preventDefault();if(!requireCookieConsent())return;emailSubmit.disabled=true;try{const value=await request('/api/auth/email/start',{method:'POST',headers:{'X-DPIA-Action':'email-login'},body:JSON.stringify({email:emailInput.value})});status.textContent=value.message;codeForm.hidden=false;codeInput.focus();}catch(error){status.textContent=error.message;}finally{emailSubmit.disabled=false;}};
+    codeForm.onsubmit=async event=>{event.preventDefault();if(!requireCookieConsent())return;codeSubmit.disabled=true;try{await request('/api/auth/email/verify',{method:'POST',headers:{'X-DPIA-Action':'email-login'},body:JSON.stringify({code:codeInput.value})});await render();}catch(error){status.textContent=error.message;}finally{codeSubmit.disabled=false;}};
     section.append(panel);
     root.replaceChildren(section);
     const run = version;
@@ -2449,6 +2474,7 @@
       window.google.accounts.id.initialize({
         client_id: config.client_id,
         callback: async response => {
+          if (run !== version || !requireCookieConsent()) return;
           status.textContent = 'Verificando tu cuenta…';
           try {
             await request('/api/auth/google', {
