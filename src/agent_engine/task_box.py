@@ -218,12 +218,8 @@ class TaskBox:
         if task['tool_id'].startswith('mcp.'):
             from .mcp_catalog import uuid_for_tool
             from .mcp_repository import MCPRepository
-            try:
-                server, mcp_tool = MCPRepository(conn).authorized(job['owner_id'], job['agent_id'], uuid_for_tool(task['tool_id']))
-                centrally_enabled_mcp = (mcp_tool['risk_level'] == 'LOW' and
-                    mcp_tool['tool_name'] in ('web_search_exa', 'web_fetch_exa'))
-            except EngineError:
-                pass
+            server, mcp_tool = MCPRepository(conn).authorized(job['owner_id'], job['agent_id'], uuid_for_tool(task['tool_id']))
+            centrally_enabled_mcp = True
         if (capability is None and not centrally_enabled_mcp) or task['tool_id'] not in job['configuration_snapshot'].get('capabilities', []):
             raise EngineError('tool_authorization_revoked', 403)
         registry=self.registry.using(conn) if hasattr(self.registry,'using') else self.registry

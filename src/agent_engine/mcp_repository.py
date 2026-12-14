@@ -1,11 +1,18 @@
-"""MCP persistence; centrally enabled LOW read-only tools, explicit grants for sensitive tools."""
+"""MCP persistence; centrally enabled LOW tools; higher-risk execution is pending policy."""
 from uuid import uuid4
-from sqlalchemy import select, insert, update, and_, func, literal
+from sqlalchemy import select, insert, update, and_
 from sqlalchemy import inspect
 from . import mcp_models as m
 from . import models as engine
 from .auth import now_utc
 from .errors import EngineError
+
+
+def authorization_notice(tool):
+    name, risk = tool["tool_name"], tool["risk_level"]
+    return {"tool_name": name, "risk_level": risk, "message": (
+        f"La herramienta {name} requiere autorización debido a su nivel de riesgo {risk}. "
+        "La política de autorización para este nivel todavía no está implementada")}
 
 
 def tool_id(value):
@@ -78,7 +85,7 @@ class MCPRepository:
                        engine.agent_capabilities.c.agent_id==agent_id,engine.agent_capabilities.c.tool_id==cap)).first()
             if not exists:self.insert(engine.agent_capabilities,dict(owner_id=owner,agent_id=agent_id,tool_id=cap))
 
-    def catalog(self, owner=None, *, agent_id=None):
+    def catalog(self, owner=None, *, agent_id=None, include_restricted=False):
         if not inspect(self.conn).has_table('ae_mcp_servers'):return []
         q=select(m.tools,m.servers.c.revision.label('server_revision'),m.servers.c.priority).join(m.servers).where(
             m.servers.c.deleted_at.is_(None),m.servers.c.enabled.is_(True),m.tools.c.enabled.is_(True))
@@ -89,21 +96,8 @@ class MCPRepository:
                     connections.c.owner_id==owner,connections.c.server_id==m.servers.c.id,
                     connections.c.resource_url==m.servers.c.endpoint_url,connections.c.status=='CONNECTED').exists())
             else:q=q.where(m.servers.c.auth_type!='oauth')
-        # Exa retains its existing shared LOW policy. Other tools need an
-        # active grant and capability for the exact agent when planning.
-        if owner is not None:
-            grant = select(m.grants.c.tool_id).where(
-                m.grants.c.owner_id == owner, m.grants.c.tool_id == m.tools.c.id,
-                m.grants.c.enabled.is_(True))
-            if agent_id is not None:
-                capability = select(engine.agent_capabilities.c.tool_id).where(
-                    engine.agent_capabilities.c.owner_id == owner,
-                    engine.agent_capabilities.c.agent_id == agent_id,
-                    engine.agent_capabilities.c.tool_id == literal('mcp.') + func.replace(m.tools.c.id, '-', '')
-                ).correlate(m.tools).exists()
-                grant = grant.where(m.grants.c.agent_id == agent_id, capability)
-            central = (m.tools.c.risk_level == 'LOW') & m.tools.c.tool_name.in_(['web_search_exa', 'web_fetch_exa'])
-            q = q.where(central | grant.exists())
+        if not include_restricted:
+            q = q.where(m.tools.c.risk_level == 'LOW')
         return self.conn.execute(q.order_by(m.servers.c.priority,m.tools.c.tool_name)).mappings().all()
 
     def authorized(self, owner, agent_id, tool_uuid):
@@ -111,10 +105,12 @@ class MCPRepository:
         if not server_id:raise EngineError('mcp_tool_revoked',403)
         server=self.server(server_id,lock=True)
         tool=self.tool(tool_uuid,lock=True)
-        grant=self.conn.execute(select(m.grants).where(m.grants.c.owner_id==owner,m.grants.c.agent_id==agent_id,
-            m.grants.c.tool_id==tool_uuid,m.grants.c.enabled.is_(True)).with_for_update()).mappings().first()
-        if not server['enabled'] or not tool['enabled'] or (not (tool['risk_level']=='LOW' and tool['tool_name'] in ('web_search_exa','web_fetch_exa')) and not grant):
+        if not server['enabled'] or not tool['enabled']:
             raise EngineError('mcp_tool_revoked',403)
+        if not self.agent(owner, agent_id):
+            raise EngineError('agent_not_found',404)
+        if tool['risk_level'] != 'LOW':
+            raise EngineError('mcp_authorization_pending',403,details=authorization_notice(tool))
         if server['auth_type']=='oauth':
             from .mcp_oauth.models import connections
             authorized=self.conn.execute(select(connections.c.server_id).where(

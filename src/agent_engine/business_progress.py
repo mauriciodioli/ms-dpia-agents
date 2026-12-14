@@ -310,8 +310,10 @@ def _project(conn, schedule):
                 entry.update(state='COMPLETED', relationships_persisted=verified,
                              completion_basis='BUSINESS_MCP_READBACK',
                              text=json.dumps(verified, ensure_ascii=False))
-            elif workflow.get('pending'):
-                entry.update(text=json.dumps({'pendientes': workflow['pending']}, ensure_ascii=False))
+            elif workflow.get('pending') or workflow.get('blocked_tools'):
+                entry.update(text=json.dumps({'pendientes': workflow.get('pending', []),
+                    'autorizaciones_pendientes': list(workflow.get('blocked_tools', {}).values()),
+                    'borrador': workflow.get('draft'), 'payload': workflow.get('payload')}, ensure_ascii=False))
             if not workflow.get('verified') and entry['state'] in (
                     'REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY', 'COMPLETED', 'DELIVERED'):
                 entry.update(state='FAILED', error='business_relationships_unverified')

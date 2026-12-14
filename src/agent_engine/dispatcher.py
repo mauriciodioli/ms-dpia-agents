@@ -82,7 +82,7 @@ class Dispatcher:
         # Centrally enabled LOW MCP tools do not require per-agent capability rows.
         from .mcp_repository import MCPRepository, tool_id
         allowed.update(tool_id(row['id']) for row in MCPRepository(self.conn).catalog(agent['owner_id'])
-                       if row['risk_level']=='LOW' and row['tool_name'] in ('web_search_exa','web_fetch_exa'))
+                       if row['risk_level']=='LOW')
         from .task_sources import allowed_tools
         selected = allowed_tools(self.conn, agent, self.registry)
         if selected is not None:
@@ -268,6 +268,23 @@ class Dispatcher:
         if any(step['tool'].startswith('mcp.') for step in effective_body['pipeline']):principal.require('mcp:execute')
         from .video_plan import is_plan
         if is_plan(effective_body):principal.require('rest:write')
+        # Explicit mixed pipelines retain executable steps and record denied MCP actions.
+        blocked_mcp = []
+        executable = []
+        from .mcp_catalog import require_tool
+        for step in effective_body['pipeline']:
+            if step['tool'].startswith('mcp.'):
+                try:
+                    require_tool(self.conn, agent['owner_id'], agent['id'], step['tool'])
+                except EngineError as error:
+                    if error.code != 'mcp_authorization_pending':
+                        raise
+                    blocked_mcp.append(error.details)
+                    continue
+            executable.append(step)
+        if blocked_mcp and not executable:
+            raise EngineError('mcp_authorization_pending', 403, details={'blocked_tools': blocked_mcp})
+        effective_body = {**effective_body, 'pipeline': executable}
         prepared, allowed = self._prepare(agent, effective_body, check_budget=schedule_id is None,
                                           script_adjustment=bool(adjustment), business_tool=business_tool)
         if not adjustment and not business_tool and relationships is None:
@@ -300,6 +317,7 @@ class Dispatcher:
                 'prior_user_feedback':manager.prior_user_feedback,
                 'context_matching': {**context_match, 'tool_contexts': [] if adjustment else prepared['pipeline']},
                 'plan_omissions':getattr(manager,'plan_omissions',[]),
+                'mcp_authorization_pending': blocked_mcp,
                 'planning_skill':manager.planning_skill,
                 'capabilities': sorted(allowed), 'revision': agent['revision'], 'mcp_tools':mcp_versions,
                 # Snapshotted once at creation from the global engine toggle in
@@ -335,7 +353,7 @@ class Dispatcher:
                 'available_tools': [] if no_sources else [step['tool'] for step in prepared['pipeline']]}, self.now)
         for position, step in enumerate([] if no_sources else prepared['pipeline']):
             if relationships is not None:
-                step = {**step, 'business_step': ('businesses', 'resources_before', 'costs_before')[position]}
+                step = {**step, 'business_step': next(label for name, label in (('business_list', 'businesses'), ('business_list_resources', 'resources_before'), ('business_costs', 'costs_before')) if relationships['tools'].get(name) == step['tool'])}
             self.conn.execute(insert(m.tasks).values(id=str(uuid4()), owner_id=principal.owner_id,
                 job_id=job_id, position=position, tool_id=step['tool'],
                 state='PENDING' if position == 0 else 'WAITING_DEPENDENCY', input_snapshot=step))

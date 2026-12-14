@@ -115,25 +115,28 @@ def request_text(context):
 def authorized_tools(conn, agent, *, pending_write=True):
     """Select one registered Business-compatible server by its authorized tool contract."""
     from .mcp_repository import MCPRepository, tool_id
+    from .mcp_repository import authorization_notice
     expected = (*READS, WRITE) if pending_write else READS
     servers = {}
-    for row in MCPRepository(conn).catalog(agent['owner_id'], agent_id=agent['id']):
-        if row['tool_name'] in expected and (row['tool_name'] != WRITE or row['risk_level'] in ('HIGH', 'CRITICAL')):
-            servers.setdefault(row['server_id'], {})[row['tool_name']] = tool_id(row['id'])
-    candidates = [tools for tools in servers.values() if set(tools) == set(expected)]
+    for row in MCPRepository(conn).catalog(agent['owner_id'], agent_id=agent['id'], include_restricted=True):
+        if row['tool_name'] in expected:
+            servers.setdefault(row['server_id'], {})[row['tool_name']] = row
+    candidates = [rows for rows in servers.values() if set(rows) == set(expected)]
     if len(candidates) != 1:
         raise EngineError('business_relationships_mcp_required', 409)
-    tools = candidates[0]
+    rows = candidates[0]
+    tools = {name: tool_id(row['id']) for name, row in rows.items() if row['risk_level'] == 'LOW'}
+    blocked = {name: authorization_notice(row) for name, row in rows.items() if row['risk_level'] != 'LOW'}
     authorized = {identifier: require_tool(conn, agent['owner_id'], agent['id'], identifier)
                   for identifier in tools.values()}
-    server = next(iter(authorized.values()))[0]
+    server = MCPRepository(conn).server(next(iter(rows.values()))['server_id'])
     target = {'server_id': server['id'], 'endpoint_hash': sha256(server['endpoint_url'].encode()).hexdigest()}
-    return tools, {identifier: values[2] for identifier, values in authorized.items()}, target
+    return tools, {identifier: values[2] for identifier, values in authorized.items()}, target, blocked
 
 
 def start_plan(manager, agent, body, context, reasoning_provider):
     from .skills import Skill, planning_instructions
-    tools, versions, target = authorized_tools(manager.conn, agent, pending_write=not context.get('write_confirmed'))
+    tools, versions, target, blocked = authorized_tools(manager.conn, agent, pending_write=not context.get('write_confirmed'))
     if context.get('target', target) != target:
         raise EngineError('business_relationships_mcp_target_changed', 409)
     skill = context['skill']
@@ -148,11 +151,14 @@ def start_plan(manager, agent, body, context, reasoning_provider):
         ensure_access(manager.conn, agent, planner.engine_key)
     publication_id = context['publication_id']
     steps = [
-        {'tool': tools['business_list'], 'parameters': {}},
-        {'tool': tools['business_list_resources'], 'parameters': {'publicacion_id': publication_id}},
-        {'tool': tools['business_costs'], 'parameters': {'publicacion_id': publication_id}},
+        {'tool': tools.get('business_list'), 'parameters': {}},
+        {'tool': tools.get('business_list_resources'), 'parameters': {'publicacion_id': publication_id}},
+        {'tool': tools.get('business_costs'), 'parameters': {'publicacion_id': publication_id}},
     ]
-    workflow = {**context, 'tools': tools, 'target': target}
+    steps = [step for step in steps if step['tool']]
+    if not steps:
+        raise EngineError('mcp_authorization_pending', 403, details={'blocked_tools': list(blocked.values())})
+    workflow = {**context, 'tools': tools, 'target': target, 'blocked_tools': blocked}
     return {**body, 'pipeline': steps, 'instructions': planning_instructions(body, Skill(**skill))}, workflow, versions
 
 
@@ -326,6 +332,10 @@ def advance(box, conn, job, task, completed, following):
         ] + [step('costs_after', 'business_costs', {'publicacion_id': pub})]
 
     def write_or_verify():
+        if not workflow.get('write_confirmed') and WRITE in workflow.get('blocked_tools', {}):
+            raise EngineError('mcp_authorization_pending', 403)
+        if workflow.get('blocked_tools'):
+            raise EngineError('mcp_authorization_pending', 403)
         data = workflow['payload']['datos']
         checks = verify_steps()
         budget(len(checks) + len(data['recursos']) + (0 if workflow.get('write_confirmed') else 1))
@@ -336,7 +346,10 @@ def advance(box, conn, job, task, completed, following):
     decision, reason = 'CONTINUE', 'BUSINESS_RELATIONSHIPS_NEXT_STEP'
     try:
         evidence = collected(completed)
-        if label == 'businesses':
+        if any(name in workflow.get('blocked_tools', {}) for name in READS):
+            if not following:
+                raise EngineError('mcp_authorization_pending', 403)
+        elif label == 'businesses':
             if pub not in _rows(evidence[label], 'publicacion_id'):
                 raise EngineError('business_relationships_catalog_unverified', 409)
         elif label == 'costs_before':
@@ -359,6 +372,7 @@ def advance(box, conn, job, task, completed, following):
                 if any(row.get('recurso_id') != rid for row in rows.values()):
                     raise EngineError('business_relationships_invalid_evidence', 422)
                 suppliers.extend(rows.values())
+            workflow['draft'] = evidence[label]
             payload, pending = build_payload(workflow, evidence[label], resources,
                                              _rows(evidence['costs_before'], 'producto_id'), suppliers)
             if pending:
@@ -387,7 +401,7 @@ def advance(box, conn, job, task, completed, following):
             decision, reason = 'ACCEPT', 'BUSINESS_RELATIONSHIPS_PERSISTED'
         budget(len(more))
         if decision == 'CONTINUE' and not following and not more:
-            raise EngineError('business_relationships_invalid_plan', 422)
+            raise EngineError('mcp_authorization_pending' if workflow.get('blocked_tools') else 'business_relationships_invalid_plan', 409)
         registry = box.registry.using(conn) if hasattr(box.registry, 'using') else box.registry
         for future in more:
             registry.validate_step(future, set(snapshot['capabilities']))

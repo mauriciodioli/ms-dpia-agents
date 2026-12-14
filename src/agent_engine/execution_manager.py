@@ -175,6 +175,8 @@ class ExecutionManager:
         try: normalized = consolidate([step['output'] for step in completed])
         except EngineError: normalized = None
         decision, reason = evaluation or self.evaluate_step(job, {**task,'output':output}, normalized or output, following)
+        if job['configuration_snapshot'].get('mcp_authorization_pending'):
+            decision, reason = ('CONTINUE', 'MCP_LOW_STEPS_REMAIN') if following else ('REJECT', 'mcp_authorization_pending')
         if job['deadline_at'] and job['deadline_at'] <= box.now():
             decision,reason='REJECT','JOB_DEADLINE_EXCEEDED'
         snapshot = dict(job['configuration_snapshot'])
