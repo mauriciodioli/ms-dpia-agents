@@ -230,7 +230,19 @@ class ProviderHandlers:
         if type(token_bound) is not int:raise EngineError('analysis_input_limit',409)
         input_bytes=min(24000,token_bound-len(analysis_instructions.encode('utf-8'))-2048)
         if input_bytes<512:raise EngineError('analysis_input_limit',409)
-        inputs, compaction = compact(instructions['request_instructions'], context.previous_outputs,max_bytes=input_bytes)
+        with context.box.engine.begin() as conn:
+            job, task = context.box._owned(conn, context.lease)
+            workflow = job['configuration_snapshot'].get('business_relationships')
+            if workflow and task['input_snapshot'].get('business_step') == 'draft':
+                from .business_relationships import minimal_analysis_context, INSTRUCTIONS
+                rows = conn.execute(select(m.tasks).where(
+                    m.tasks.c.job_id == job['id'], m.tasks.c.owner_id == job['owner_id'],
+                    m.tasks.c.state == 'COMPLETED', m.tasks.c.position < task['position']
+                )).mappings().all()
+                inputs, compaction = minimal_analysis_context(workflow, rows, input_bytes)
+                analysis_instructions = INSTRUCTIONS
+            else:
+                inputs, compaction = compact(instructions['request_instructions'], context.previous_outputs,max_bytes=input_bytes)
         from sqlalchemy import update
         with context.box.engine.begin() as conn:
             _, task = context.box._owned(conn, context.lease)
