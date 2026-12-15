@@ -795,7 +795,7 @@
     return input;
   }
   const executionLimitFields = {
-    max_tool_calls: ['Máximo de llamadas a herramientas', 3, 1, 20],
+    max_tool_calls: ['Máximo de llamadas a herramientas', 3, 1, 100],
     max_corrections: ['Máximo de correcciones', 1, 0, 2],
     max_output_tokens: ['Máximo de tokens de salida', 2000, 1, 16000],
     max_duration_seconds: ['Duración máxima (segundos)', 300, 1, 3600]
