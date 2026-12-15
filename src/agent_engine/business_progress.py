@@ -537,6 +537,8 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
                 raise EngineError('business_relationships_catalog_unverified', 409)
             context.update(payload=previous['payload'], write_confirmed=previous.get('write_confirmed', False),
                            skill=previous['skill'], target=previous['target'])
+            if 'write_payload' in previous:
+                context['write_payload'] = previous['write_payload']
         else:
             skill = resolve({'skill': True, 'skill_id': SKILL}, conn, owner)
             context['skill'] = {'id': skill.id, 'version': skill.version, 'instructions': skill.instructions}
