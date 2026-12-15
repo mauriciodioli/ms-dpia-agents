@@ -492,6 +492,10 @@ class TaskBox:
 
     def _retry_or_block(self, conn, job, task, *, recovery=False, error_code=None):
         uncertain = task['provider_submission_state'] != 'NOT_SUBMITTED'
+        if error_code == 'insufficient_quota':
+            # Explicit provider rejection: do not automatically submit again.
+            self._fail(conn, job, error_code)
+            return
         if uncertain and task['tool_id']=='dpia.video.script' and task['provider_job_id'] and error_code in ('VIDEO_SCRIPT_INVALID_RESPONSE','VIDEO_SCRIPT_INVALID_REFERENCE','VIDEO_SCRIPT_DURATION_EXCEEDED','VIDEO_SCRIPT_SOURCE_LIMIT','invalid_token_usage','invalid_task_output','invalid_contract'):
             self._fail(conn,job,error_code);return
         if uncertain and task['tool_id']=='dpia.video.produce' and task['provider_job_id']:

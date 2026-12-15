@@ -187,3 +187,13 @@ def test_unix_roundtrip_and_concurrency(bridge, monkeypatch):
         bridge.stop()
         server.join(timeout=3)
     assert not server.is_alive()
+
+
+@pytest.mark.parametrize('event,expected', [
+    ({'type': 'error', 'message': "You've hit your usage limit. Try again later."}, 'insufficient_quota'),
+    ({'type': 'turn.failed', 'error': {'code': 'insufficient_quota'}}, 'insufficient_quota'),
+    ({'type': 'item.completed', 'item': {'text': 'insufficient_quota'}}, 'codex_execution_error'),
+    ({'type': 'error', 'message': 'temporary rate limit'}, 'codex_execution_error'),
+])
+def test_codex_failure_classification(event, expected):
+    assert bridge_module.codex_failure_code(json.dumps(event).encode()) == expected

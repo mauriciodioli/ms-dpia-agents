@@ -43,6 +43,7 @@
     'dpia.test.echo': 'Prueba interna (sin APIs)'
   };
   const errors = {
+    insufficient_quota: 'Saldo o cuota del proveedor de IA agotados. Volvé a intentar cuando haya cuota disponible.',
     VIDEO_COST_NOT_VERIFIABLE:'No se pudo verificar el costo del video. Contactá al administrador para revisar la configuración.',
     VIDEO_COST_RATE_NOT_CONFIGURED:'Falta configurar el valor de un punto en USD.',
     VIDEO_PROVIDER_BALANCE_INSUFFICIENT:'No se puede generar el video en este momento. Contactá al administrador.',

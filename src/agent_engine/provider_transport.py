@@ -78,6 +78,21 @@ class ProviderHTTP:
                         'Accept': 'application/json', 'Content-Type': 'application/json'},
                         params=params, data=serialized, timeout=(min(5, timeout), timeout),
                         allow_redirects=False, stream=True) as response:
+                    if response.status_code == 429 and url.startswith(OPENAI_BASE + '/'):
+                        # Read a bounded error envelope; never expose its contents.
+                        raw = bytearray()
+                        for chunk in response.iter_content(4096):
+                            raw.extend(chunk)
+                            if len(raw) > 16384 or time.monotonic() - started > timeout + 5:
+                                break
+                        if len(raw) <= 16384:
+                            try:
+                                envelope = json.loads(raw)
+                                detail = envelope.get('error') if isinstance(envelope, dict) else None
+                                if isinstance(detail, dict) and detail.get('code') in ('insufficient_quota', 'billing_hard_limit_reached'):
+                                    raise EngineError('insufficient_quota', 429)
+                            except (ValueError, UnicodeError):
+                                pass
                     if response.status_code != 200:
                         raise EngineError(HTTP_ERRORS.get(response.status_code, 'provider_unavailable'), 502)
                     chunks, length = [], 0
