@@ -485,9 +485,11 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
     if (operation == 11 and catalog_stage == 'done'
             or operation == RELATIONSHIPS and entry.get('relationships_persisted')):
         return
-    if entry.get('error') == 'business_budget_insufficient':
-        raise EngineError('business_budget_insufficient', 409, details=tool_call_budget(
-            entry['required_tool_calls'], entry['authorized_tool_calls']))
+    if (not entry['can_continue'] and entry.get('error') == 'business_budget_insufficient'):
+        details = {}
+        if 'required_tool_calls' in entry and 'authorized_tool_calls' in entry:
+            details = tool_call_budget(entry['required_tool_calls'], entry['authorized_tool_calls'])
+        raise EngineError('business_budget_insufficient', 409, details=details)
     if not entry['can_continue']:
         if entry.get('submission_uncertain'):
             raise EngineError('business_operation_not_ready', 409)
