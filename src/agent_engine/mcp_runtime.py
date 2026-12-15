@@ -2,6 +2,7 @@
 import json
 import time
 from uuid import uuid4
+from .mcp_content import evidence_summary
 from .mcp_catalog import require_tool
 from .mcp_repository import MCPRepository
 from .mcp_service import MCPService
@@ -14,6 +15,36 @@ from . import models as m
 
 
 EMPTY_MCP_SUMMARY = 'La herramienta MCP devolvió contenido sin representación textual.'
+
+
+def presentation_content(result, secret):
+    """Keep the text fallback for rich content and the existing redaction limits."""
+    from .provider_handlers import clean_text
+    from .result_presentation import text_records
+
+    texts = [block['text'] for block in result['content'] if isinstance(block, dict)
+             and block.get('type') == 'text' and isinstance(block.get('text'), str)]
+    structured = None
+    if 'structuredContent' in result:
+        encoded = json.dumps(result['structuredContent'], ensure_ascii=False)
+        try:
+            structured = json.loads(clean_text(encoded, secret, 200000))
+        except (ValueError, TypeError):
+            pass
+        # Prefer the authoritative document over its text mirror. Keep other notes.
+        texts = [encoded] + [text for text in texts if not _same_json(text, result['structuredContent'])]
+    text = '\n'.join(texts)
+    if not structured:
+        structured = text_records(clean_text(text, secret, 200000) or '')
+    return clean_text(text, secret, 20000) or EMPTY_MCP_SUMMARY, structured
+
+
+def _same_json(text, value):
+    try:
+        decoded = json.loads(text)
+        return json.dumps(decoded, sort_keys=True) == json.dumps(value, sort_keys=True)
+    except (ValueError, RecursionError):
+        return False
 
 
 class MCPHandler:
@@ -46,37 +77,22 @@ class MCPHandler:
             submitted=True
         try:
             result=self.client_factory(server,secret).initialize().call(tool['tool_name'],parameters,before_call=before_call)
-            texts=[entry.get('text','') for entry in result['content'] if isinstance(entry,dict) and entry.get('type')=='text' and isinstance(entry.get('text'),str)]
-            if 'structuredContent' in result:texts.append(json.dumps(result['structuredContent'],ensure_ascii=False))
-            from .provider_handlers import clean_text
-            value=secret['value'] if isinstance(secret,dict) else secret or '\x00'
-            summary=clean_text('\n'.join(texts),value,20000) or EMPTY_MCP_SUMMARY
+            value = secret['value'] if isinstance(secret, dict) else secret
             relationships = job['configuration_snapshot'].get('business_relationships')
             if relationships:
-                # FastMCP wraps list results in structuredContent.result.
-                raw = result.get('structuredContent')
-                if raw is None and len(texts) == 1:
-                    try:
-                        raw = json.loads(texts[0])
-                    except (ValueError, RecursionError):
-                        pass
-                if isinstance(raw, dict) and set(raw) == {'result'}:
-                    raw = raw['result']
-                if not isinstance(raw, (dict, list)):
-                    raise EngineError('business_relationships_invalid_evidence', 502)
-                summary = json.dumps(raw, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-                if len(summary) > 20000 or (secret and value in summary):
-                    raise EngineError('business_relationships_invalid_evidence', 502)
+                from .business_relationships import evidence_contract
+                contract = evidence_contract(task['input_snapshot']['business_step'])
+                try:
+                    summary = evidence_summary(result, value, **contract)
+                except (ValueError, TypeError, RecursionError, OverflowError):
+                    raise EngineError('business_relationships_invalid_evidence', 502) from None
+            else:
+                summary, structured = presentation_content(result, value)
             output=dict(schema_version='agents.result.v1',summary=summary,findings=[],sources=[],
                         warnings=['Respuesta de una herramienta MCP autorizada; costos no informados por el proveedor.'])
-            from .result_presentation import present_result, text_records
-            structured=None
-            if 'structuredContent' in result:
-                try:structured=json.loads(clean_text(json.dumps(result['structuredContent'],ensure_ascii=False),value,200000))
-                except (ValueError,TypeError):pass
-            if not structured:structured=text_records(clean_text('\n'.join(texts),value,200000) or '')
             if not relationships:
-                output=present_result(output,structured,retrieved_at=iso(now_utc()))
+                from .result_presentation import present_result
+                output = present_result(output, structured, retrieved_at=iso(now_utc()))
             validate(RESULT,output)
             context.mark_submitted(execution_id)
             with self.engine.begin() as conn:
