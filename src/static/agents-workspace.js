@@ -1963,8 +1963,49 @@
         actions.append(btn('Editar configuración',()=>edit(server)),btn('Probar conexión',()=>run(()=>action('/servers/'+server.id+'/test','POST',{expected_revision:server.revision}))),btn('Descubrir herramientas',()=>run(()=>action('/servers/'+server.id+'/discover','POST',{expected_revision:server.revision}))),btn('Eliminar MCP',()=>{if(window.confirm('¿Eliminar este servidor MCP? Se revocarán sus herramientas y se conservará el historial.'))run(()=>action('/servers/'+server.id,'DELETE',{expected_revision:server.revision,confirm:true}));},'agent-delete'));
         card.append(actions);const details=node('details'),summary=node('summary','Herramientas y permisos'),host=node('div');details.append(summary,host);card.append(details);list.append(card);
         details.addEventListener('toggle',async()=>{if(!details.open)return;host.replaceChildren(node('p','Cargando herramientas…'));try{const data=await api('/mcp/servers/'+server.id+'/tools');host.replaceChildren();
+          const canApprove=context.session.scopes.includes('mcp:approve');
+          const saveAll=(field,value,description)=>{
+            if(!window.confirm(server.name+' · '+data.items.length+' herramientas. '+description+
+              ' El cambio se aplica a todos los agentes, incluidos los de B2B. Las herramientas LOW habilitadas pueden ejecutarse automáticamente, incluso las de escritura. ¿Guardar?'))return;
+            run(()=>action('/servers/'+server.id+'/tools','PATCH',{expected_revision:data.catalog_version,[field]:value}));
+          };
+          function bulkCheck(title,field,on,off){
+            const label=node('label'),check=document.createElement('input');
+            check.type='checkbox';
+            const reset=()=>{
+              check.checked=data.items.every(item=>item[field]===on);
+              check.indeterminate=!check.checked&&!data.items.every(item=>item[field]===off);
+            };
+            reset();
+            check.disabled=field==='risk_level'&&!canApprove;
+            check.addEventListener('change',()=>{
+              const value=check.checked?on:off;
+              reset();
+              if(!busy)saveAll(field,value,field==='enabled'?(value?'Habilitar todas.':'Deshabilitar todas.'):'Cambiar todas a '+value+'.');
+            });
+            label.append(check,node('span',title));
+            return label;
+          }
+          if(data.items.length){
+            const bulk=node('section',undefined,'panel');
+            bulk.append(node('h4','Todas las herramientas de este servidor'),
+              bulkCheck('Habilitar todas · desmarcar para deshabilitar todas','enabled',true,false),
+              bulkCheck('Todas en LOW · desmarcar para poner todas en HIGH','risk_level','LOW','HIGH'),
+              node('p','Una marca parcial indica valores mixtos. Cada casilla guarda solo su ajuste tras confirmar. Afecta a todos los agentes, incluidos los de B2B que pasan por Dispatcher.','help'));
+            host.append(bulk);
+          }
           for(const tool of data.items){const row=node('section',undefined,'panel'),risk=document.createElement('select');['LOW','MEDIUM','HIGH','CRITICAL'].forEach(value=>{const option=node('option',value);option.value=value;risk.append(option);});risk.value=tool.risk_level;risk.setAttribute('aria-label','Nivel de riesgo de '+tool.tool_name);risk.disabled=!context.session.scopes.includes('mcp:approve');
-            row.append(node('h4',tool.tool_name),node('p',tool.description||'Sin descripción'),node('code',tool.catalog_id),risk,btn(tool.enabled?'Deshabilitar herramienta':'Habilitar herramienta',()=>{if(tool.risk_level==='HIGH'||tool.risk_level==='CRITICAL'){if(!confirm('Esta herramienta tiene riesgo alto. ¿Confirmás habilitarla? Se aplicarán las políticas de seguridad del motor.'))return;}run(()=>action('/tools/'+tool.id,'PATCH',{expected_revision:data.catalog_version,enabled:!tool.enabled,risk_level:risk.value}));}));
+            const save=(enabled,risk_level)=>run(()=>action('/tools/'+tool.id,'PATCH',{expected_revision:data.catalog_version,enabled,risk_level}));
+            row.append(node('h4',tool.tool_name),node('p',tool.description||'Sin descripción'),node('code',tool.catalog_id),risk);
+            if(canApprove)row.append(btn('Guardar riesgo',()=>{
+              if(risk.value===tool.risk_level)return;
+              if(window.confirm('¿Guardar '+risk.value+' para '+tool.tool_name+' en todos los agentes? Las herramientas LOW habilitadas pueden ejecutarse automáticamente.'))save(tool.enabled,risk.value);
+            }));
+            row.append(btn(tool.enabled?'Deshabilitar herramienta':'Habilitar herramienta',()=>{
+              if(risk.value!==tool.risk_level){window.alert('Guardá el riesgo o restaurá el valor anterior antes de cambiar la habilitación.');return;}
+              if(!tool.enabled&&!window.confirm('¿Habilitar '+tool.tool_name+' con riesgo '+tool.risk_level+' para todos los agentes?'))return;
+              save(!tool.enabled,tool.risk_level);
+            }));
             host.append(row);
           }
           if(!data.items.length)host.append(node('p','No hay herramientas descubiertas.'));

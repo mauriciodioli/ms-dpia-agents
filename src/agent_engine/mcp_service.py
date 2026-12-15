@@ -283,6 +283,39 @@ class MCPService:
             safe_schema(item.get('inputSchema'));names.add(item['name'])
         return definitions
 
+    def update_server_tools(self, principal, server_id, body):
+        # Each operation changes one property, preserving mixed values of the other.
+        if set(body) == {'expected_revision', 'enabled'} and type(body['enabled']) is bool:
+            field = 'enabled'
+        elif set(body) == {'expected_revision', 'risk_level'} and body['risk_level'] in ('LOW', 'HIGH'):
+            field = 'risk_level'
+        else:
+            raise EngineError('invalid_contract')
+        with self.engine.begin() as conn:
+            access(conn, principal, 'mcp:write')
+            if field == 'risk_level':
+                access(conn, principal, 'mcp:approve')
+            repo = MCPRepository(conn)
+            server = repo.server(server_id, principal, lock=True)
+            if server['revision'] != self.revision(body):
+                raise EngineError('revision_conflict', 409)
+            if body.get('enabled') and not server['last_discovered_at']:
+                raise EngineError('mcp_not_ready', 409)
+            changed = 0
+            for tool in repo.tools(server_id):
+                if tool[field] == body[field]:
+                    continue
+                if field == 'risk_level':
+                    repo.revoke_tool(tool['id'])
+                values = dict(enabled=tool['enabled'], risk_level=tool['risk_level'])
+                values[field] = body[field]
+                repo.change_tool(tool['id'], **values)
+                repo.event(server_id, principal.actor_id, 'TOOL_UPDATED', tool=tool['id'], details=values)
+                changed += 1
+            if changed:
+                server = repo.change_server(server, principal.actor_id)
+            return dict(server=public_server(server), changed=changed)
+
     def update_tool(self, principal, identifier, body):
         if set(body)!={'expected_revision','enabled','risk_level'} or type(body['enabled']) is not bool or body['risk_level'] not in ('LOW','MEDIUM','HIGH','CRITICAL'):raise EngineError('invalid_contract')
         with self.engine.begin() as conn:

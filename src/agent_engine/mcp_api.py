@@ -59,6 +59,13 @@ def mcp_tools(conn,principal,repo,server_id):
     return {'items':detail['tools'],'catalog_version':detail['server']['revision']}
 
 
+@api.patch('/mcp/servers/<server_id>/tools')
+@endpoint()
+def mcp_bulk_tools(conn, principal, repo, server_id):
+    arguments();identifier(server_id);write(principal)
+    return service().update_server_tools(principal, server_id, json_body())
+
+
 @api.patch('/mcp/tools/<tool_id>')
 @endpoint()
 def mcp_tool(conn,principal,repo,tool_id):
