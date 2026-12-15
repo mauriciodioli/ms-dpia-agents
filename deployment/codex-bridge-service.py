@@ -69,6 +69,28 @@ def strict_json(data):
     return json.loads(data.decode('utf-8'), parse_constant=reject_constant, object_pairs_hook=unique_object)
 
 
+def codex_failure_code(output):
+    """Classify only CLI error events, never assistant messages or prompt text."""
+    for line in output.splitlines():
+        try:
+            event = strict_json(line)
+        except (ValueError, UnicodeError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get('type') not in ('error', 'turn.failed'):
+            continue
+        detail = event.get('error', event)
+        if not isinstance(detail, dict):
+            continue
+        code = detail.get('code')
+        message = detail.get('message')
+        message = message.lower() if isinstance(message, str) else ''
+        if code in ('insufficient_quota', 'usage_limit_reached', 'billing_hard_limit_reached') or any(
+                phrase in message for phrase in ('you have hit your usage limit', "you've hit your usage limit",
+                    'you exceeded your current quota', 'insufficient_quota', 'usage_limit_reached')):
+            return 'insufficient_quota'
+    return 'codex_execution_error'
+
+
 def error(code):
     return {'error': True, 'error_code': code}
 
@@ -628,8 +650,9 @@ class CodexBridgeService:
                 data, min(timeout, self.config.timeout_seconds), self.config.max_response_bytes,
             )
             if code:
-                logger.warning('Codex CLI exited with status %d', code)
-                return error('codex_execution_error')
+                reason = codex_failure_code(output)
+                logger.warning('Codex CLI exited with status %d reason=%s', code, reason)
+                return error(reason)
             payload = parse_codex_events(output)
             return {'error': False, 'output': payload, 'model': model,
                     'latency_ms': int((time.monotonic() - started) * 1000)}
