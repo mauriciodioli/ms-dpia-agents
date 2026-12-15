@@ -82,6 +82,14 @@ def _decimal(value):
         return None
 
 
+def evidence_contract(label):
+    """Steps consumed by _rows accept direct records or a FastMCP list envelope."""
+    if label in {'businesses', 'resources_before', 'resources_after', 'costs_before', 'costs_after'} or (
+            label.startswith(('supplier_before:', 'supplier_after:'))):
+        return {'collection': True, 'envelope': 'result'}
+    return {}
+
+
 def _rows(value, key):
     if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
         raise EngineError('business_relationships_invalid_evidence', 422)
