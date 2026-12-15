@@ -450,6 +450,14 @@ def _project(conn, schedule):
         'waiting_for': [operation for operation in (CONTENT, PUBLICATION)
                         if not _dependency_ready(operations.get(str(operation), {}), operation)],
         'can_continue': False, 'error': 'business_video_sponsorship_unavailable'}
+    # A rejected AI request is an operational wait, not a failed business.
+    # Keep the terminal execution and its evidence intact; manual continuation
+    # follows the existing eligibility/idempotency checks above.
+    for entry in operations.values():
+        if entry.get('state') == 'FAILED' and entry.get('error') in (
+                'insufficient_quota', 'codex_bridge_unavailable', 'codex_disabled',
+                'business_codex_unavailable'):
+            entry['state'] = 'PENDING_INTEGRATION'
     content = operations[str(CONTENT)]
     plan['content'] = {'available': not content['waiting_for'], 'state': content['state'], 'error': content.get('error')}
     return plan
