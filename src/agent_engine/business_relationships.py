@@ -202,6 +202,8 @@ def build_payload(context, proposal, resources, costs, suppliers):
         pending.append(f'Composición pendiente: {products[product_id]["nombre"]}')
     # Use current names/units from Business for existing resources.
     known = {_normalized(row.get('nombre')): row for row in resources.values()}
+    if len(known) != len(resources):
+        raise EngineError('business_relationships_invalid_evidence', 422)
     names = [_normalized(row['nombre']) for row in proposal['recursos']]
     if len(set(names)) != len(names) or '' in names:
         raise EngineError('business_relationships_invalid_plan', 422)
@@ -266,6 +268,53 @@ def build_payload(context, proposal, resources, costs, suppliers):
     data['clave_idempotencia'] = 'agents-op13-' + sha256(
         (context['business_id'] + ':' + fingerprint).encode()).hexdigest()
     return {'publicacion_id': context['publication_id'], 'datos': data}, []
+
+
+def missing_payload(payload, resources, costs, suppliers):
+    """Keep the full verification target, but submit only missing associations."""
+    data = payload['datos']
+    known = {_normalized(row['nombre']): row for row in resources.values()}
+    if len(known) != len(resources):
+        raise EngineError('business_relationships_invalid_evidence', 422)
+    references = {}
+    changed = set()
+    for resource in data['recursos']:
+        ref = resource['referencia']
+        existing = known.get(_normalized(resource['nombre']))
+        if existing and existing.get('activo') is not True:
+            raise EngineError('business_relationships_pending', 409)
+        providers = []
+        for provider in resource['proveedores']:
+            matches = [row for row in suppliers if existing and
+                       row.get('recurso_id') == existing['id'] and
+                       row.get('comercio_id') == provider['comercio_id']]
+            if matches:
+                if any(row.get('activo') is not True for row in matches):
+                    raise EngineError('business_relationships_pending', 409)
+            else:
+                providers.append(provider)
+        references[ref] = {**resource, 'proveedores': providers}
+        if not existing or providers:
+            changed.add(ref)
+    products = []
+    for product in data['productos']:
+        prior = {row['recurso_id']: row for row in costs[product['catalogo_elemento_id']].get('recursos', [])}
+        lines = []
+        for line in product['recursos']:
+            ref = line['referencia']
+            existing = known.get(_normalized(references[ref]['nombre']))
+            if not existing or existing['id'] not in prior:
+                lines.append(line)
+                changed.add(ref)
+        if lines:
+            products.append({**product, 'recursos': lines})
+    if not changed and not products:
+        return None
+    delta = {'recursos': [references[ref] for ref in sorted(changed)], 'productos': products}
+    fingerprint = json.dumps(delta, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    delta['clave_idempotencia'] = 'agents-op13-' + sha256(
+        (data['clave_idempotencia'] + ':' + fingerprint).encode()).hexdigest()
+    return {'publicacion_id': payload['publicacion_id'], 'datos': delta}
 
 
 def collected(tasks):
@@ -348,7 +397,7 @@ def advance(box, conn, job, task, completed, following):
         budget(len(checks) + len(data['recursos']) + (0 if workflow.get('write_confirmed') else 1))
         if workflow.get('write_confirmed'):
             return checks
-        return [step('initialize', WRITE, workflow['payload'])] + checks
+        return [step('initialize', WRITE, workflow.get('write_payload', workflow['payload']))] + checks
 
     decision, reason = 'CONTINUE', 'BUSINESS_RELATIONSHIPS_NEXT_STEP'
     try:
@@ -369,6 +418,8 @@ def advance(box, conn, job, task, completed, following):
             else:
                 more = [step('supplier_before:' + str(rid), 'business_list_suppliers',
                              {'publicacion_id': pub, 'recurso_id': rid}) for rid in sorted(resources)]
+                more.extend(step('composition_before:' + str(row['id']), 'business_get_composition',
+                                 {'publicacion_id': pub, 'producto_id': row['id']}) for row in workflow['products'])
                 more.append(step('draft', ANALYSIS, {'instructions': INSTRUCTIONS}))
         elif label == 'draft':
             resources = _rows(evidence['resources_before'], 'id')
@@ -385,6 +436,20 @@ def advance(box, conn, job, task, completed, following):
                 workflow['pending'] = pending
                 raise EngineError('business_relationships_pending', 409)
             workflow['payload'] = payload
+            costs = _rows(evidence['costs_before'], 'producto_id')
+            for product in workflow['products']:
+                pid = product['id']
+                composition = evidence['composition_before:' + str(pid)]
+                if (not isinstance(composition, dict) or composition.get('producto_id') != pid
+                        or composition.get('publicacion_id') != pub):
+                    raise EngineError('business_relationships_invalid_evidence', 422)
+                costs[pid] = {**costs[pid], 'recursos': list(_rows(composition.get('recursos'), 'recurso_id').values())}
+            delta = missing_payload(payload, resources, costs, suppliers)
+            if delta is None:
+                workflow['write_confirmed'] = True
+                workflow['no_write_required'] = True
+            else:
+                workflow['write_payload'] = delta
             more = write_or_verify()
         elif label == 'initialize':
             result = evidence[label]
