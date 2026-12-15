@@ -355,7 +355,7 @@ def _project(conn, schedule):
         entry['can_continue'] = (not missing and not entry.get('text') and not entry.get('submission_uncertain') and
             (not registered or entry.get('state') in ('FAILED', 'CANCELLED')))
         if operation == RELATIONSHIPS:
-            from .business_relationships import MIN_CALLS, context_from_plan, request_text
+            from .business_relationships import context_from_plan, request_text
             missing = [key for key in dependencies if
                        not operations.get(str(key), {}).get({7: 'text', 10: 'publication', 11: 'catalog_persisted'}[key])]
             entry['waiting_for'] = missing
@@ -370,14 +370,6 @@ def _project(conn, schedule):
                 else:
                     entry['can_continue'] = (not entry.get('relationships_persisted')
                                              and (not registered or entry['state'] in ('FAILED', 'CANCELLED')))
-                    if entry['can_continue'] and limits['max_tool_calls'] < MIN_CALLS:
-                        # Frozen retries compute their precise remaining budget
-                        # when the existing inventory is read again.
-                        previous = conn.execute(select(m.jobs.c.configuration_snapshot).where(
-                            m.jobs.c.owner_id == owner, m.jobs.c.id == entry.get('job_id'))).scalar() or {}
-                        if not previous.get('business_relationships', {}).get('payload'):
-                            entry.update(can_continue=False, error='business_budget_insufficient',
-                                         **tool_call_budget(MIN_CALLS, limits['max_tool_calls']))
             if not entry.get('state'):
                 entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
             continue
