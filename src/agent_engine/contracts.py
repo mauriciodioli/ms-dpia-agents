@@ -13,7 +13,7 @@ LIMITS = {
     'type': 'object', 'additionalProperties': False,
     'required': ['max_tool_calls', 'max_output_tokens', 'max_duration_seconds', 'max_corrections'],
     'properties': {
-        'max_tool_calls': {'type': 'integer', 'minimum': 1, 'maximum': 20},
+        'max_tool_calls': {'type': 'integer', 'minimum': 1, 'maximum': 100},
         'max_output_tokens': {'type': 'integer', 'minimum': 1, 'maximum': 16000},
         'max_duration_seconds': {'type': 'integer', 'minimum': 1, 'maximum': 3600},
         'max_corrections': {'type': 'integer', 'minimum': 0, 'maximum': 2},
