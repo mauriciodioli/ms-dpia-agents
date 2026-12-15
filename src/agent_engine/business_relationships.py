@@ -322,6 +322,47 @@ def collected(tasks):
             for step in tasks if step['state'] == 'COMPLETED'}
 
 
+def minimal_analysis_context(workflow, tasks, max_bytes):
+    """Project only decision-relevant fields; original evidence stays in tasks."""
+    evidence = collected(tasks)
+    def pick(row, keys):
+        return {key: row[key] for key in keys if key in row and row[key] is not None}
+    try:
+        resources = _rows(evidence['resources_before'], 'id')
+        products = []
+        for product in workflow['products']:
+            pid = product['id']
+            composition = evidence['composition_before:' + str(pid)]
+            if composition.get('producto_id') != pid or composition.get('publicacion_id') != workflow['publication_id']:
+                raise EngineError('business_relationships_invalid_evidence', 422)
+            products.append({**pick(product, ('id', 'nombre')),
+                'recursos': [pick(row, ('recurso_id', 'cantidad', 'porcentaje_merma', 'activo', 'recurso_activo'))
+                             for row in composition['recursos']],
+                'componentes': [pick(row, ('componente_id', 'catalogo_elemento_id', 'producto_componente_id',
+                                           'producto_id', 'nombre', 'cantidad', 'activo'))
+                                for row in composition.get('componentes', [])]})
+        suppliers = []
+        for rid in resources:
+            for row in _rows(evidence['supplier_before:' + str(rid)], 'id').values():
+                if row.get('recurso_id') != rid:
+                    raise EngineError('business_relationships_invalid_evidence', 422)
+                suppliers.append(pick(row, ('recurso_id', 'comercio_id', 'nombre_comercio', 'precio_actual',
+                                            'moneda', 'activo', 'preferido', 'estado_verificacion')))
+        value = {'productos': products,
+                 'recursos': [pick(row, ('id', 'nombre', 'tipo', 'unidad_medida', 'costo_interno',
+                                        'moneda_costo_interno', 'activo')) for row in resources.values()],
+                 'proveedores': suppliers,
+                 'evidencia_operacion_7': workflow['supplier_evidence']}
+        result = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise EngineError('business_relationships_invalid_evidence', 422) from None
+    size = len(result.encode('utf-8'))
+    if size > max_bytes:
+        raise EngineError('analysis_input_limit', 409)
+    return result, {'strategy': 'business_op13_projection', 'final_bytes': size,
+                    'final_sha256': sha256(result.encode('utf-8')).hexdigest()}
+
+
 def verify(context, evidence):
     """Compare persisted Business reads with the frozen write, never with prose."""
     payload = context['payload']['datos']
