@@ -27,8 +27,10 @@ INSTRUCTIONS = (
     'Usá exclusivamente las lecturas de Business y la evidencia aportada por la operación 7. '
     'No inventes cantidades, precios, unidades, productos ni comercio_id. '
     'Un comercio_id debe provenir de business_list_suppliers y nombrar al mismo comercio. '
-    'Incluí en recursos todos los insumos de las recetas, aunque no tengan proveedor confirmado: '
-    'en ese caso comercio_id, proveedor, precio y moneda van en null. '
+    'Incluí en recursos todos los insumos de las recetas. Para cada uno nombrá en proveedor el proveedor '
+    'que encontró la operación 7 y, si figuran, agregá proveedor_sitio (URL), proveedor_telefono y '
+    'proveedor_direccion. comercio_id va en null salvo que provenga de business_list_suppliers; '
+    'si no hay proveedor, proveedor, precio y moneda van en null. '
     'Dejá cada faltante en pendientes. Conservá las composiciones, costos y preferencias existentes. '
     'Devolvé solo JSON con recursos, productos y pendientes. Cada recurso contiene nombre, '
     'tipo, unidad_medida, comercio_id, proveedor, precio, moneda y evidencia_precio. '
@@ -63,14 +65,22 @@ def string_schema(limit, minimum=1):
 
 IDENTIFIER = {'type': 'integer', 'minimum': 1}
 NUMBER = {'type': 'string', 'maxLength': 19, 'pattern': r'^[0-9]{1,12}(\.[0-9]{1,6})?$'}
+def _optional(schema, **fields):
+    # Contact fields may be omitted; everything else stays required.
+    return {**schema, 'properties': {**schema['properties'], **fields}}
+
+
+NULLABLE_TEXT = lambda limit: {'anyOf': [string_schema(limit, 0), {'type': 'null'}]}
 DRAFT = object_schema(
-    recursos=array_schema(object_schema(
+    recursos=array_schema(_optional(object_schema(
         nombre=string_schema(150), tipo={'enum': RESOURCE_TYPES}, unidad_medida=string_schema(20),
         comercio_id={'anyOf': [IDENTIFIER, {'type': 'null'}]},
-        proveedor={'anyOf': [string_schema(150, 0), {'type': 'null'}]},
+        proveedor=NULLABLE_TEXT(150),
         precio={'anyOf': [NUMBER, {'type': 'null'}]},
         moneda={'anyOf': [{'type': 'string', 'pattern': '^[A-Z]{3}$'}, {'type': 'null'}]},
-        evidencia_precio=string_schema(1000, 0)), 20),
+        evidencia_precio=string_schema(1000, 0)),
+        proveedor_sitio=NULLABLE_TEXT(2048), proveedor_telefono=NULLABLE_TEXT(50),
+        proveedor_direccion=NULLABLE_TEXT(500)), 20),
     productos=array_schema(object_schema(
         catalogo_elemento_id=IDENTIFIER, recursos=array_schema(object_schema(
             nombre=string_schema(150), cantidad=NUMBER, evidencia_cantidad=string_schema(1000, 0)), 20)), 10),
@@ -357,7 +367,7 @@ def normalize_draft(proposal):
     return draft
 
 
-def build_payload(context, proposal, resources, costs, suppliers):
+def build_payload(context, proposal, resources, costs, suppliers, registered=None):
     """Bind the untrusted draft to persisted IDs and sourced values before any write."""
     proposal = normalize_draft(proposal)
     try:
@@ -396,6 +406,7 @@ def build_payload(context, proposal, resources, costs, suppliers):
     by_commerce = {(row['comercio_id'], _normalized(row.get('nombre_comercio')))
                    for row in suppliers if _identifier(row.get('comercio_id')) and row.get('activo') is True}
     suppliers_to_register = []
+    linked = []
     for item in proposal['recursos']:
         name = _normalized(item['nombre'])
         existing = known.get(name, {})
@@ -404,10 +415,20 @@ def build_payload(context, proposal, resources, costs, suppliers):
             continue
         providers = []
         supplier = (item.get('proveedor') or '').strip()
-        if item['comercio_id'] is None or (item['comercio_id'], _normalized(supplier)) not in by_commerce:
-            # Suppliers found on the web are rarely DPIA commerces. The resource
-            # and its recipes are still written; the supplier is listed for the
-            # owner to register, without blocking the operation.
+        offer = (registered or {}).get(name)
+        if offer and (item['comercio_id'] is None
+                      or (item['comercio_id'], _normalized(supplier)) not in by_commerce):
+            # DPIA catalog offer, or web supplier registered as a public commerce.
+            providers = [{'comercio_id': offer['comercio_id'], 'preferido': True,
+                          **({'precio': offer['precio'], 'moneda': offer['moneda']} if offer.get('precio') else {}),
+                          **({'url_fuente': offer['url_fuente']} if offer.get('url_fuente') else {})}]
+            sources[name] = offer['origen']
+            linked.append({'recurso': item['nombre'].strip(), 'proveedor': offer['proveedor'],
+                           'origen': offer['origen'], 'comercio_id': offer['comercio_id'],
+                           'precio': offer.get('precio'), 'moneda': offer.get('moneda')})
+        elif item['comercio_id'] is None or (item['comercio_id'], _normalized(supplier)) not in by_commerce:
+            # No supplier could be identified: the resource and its recipes are
+            # still written, and the gap is listed without blocking.
             suppliers_to_register.append(f'Proveedor por registrar en Business: {item["nombre"].strip()}'
                                          + (f' ({supplier})' if supplier else ''))
         else:
@@ -417,6 +438,8 @@ def build_payload(context, proposal, resources, costs, suppliers):
                 suppliers_to_register.append(f'Precio de proveedor sin evidencia: {item["nombre"].strip()}')
             else:
                 sources[name] = 'proveedor_guardado' if saved is not None else 'operacion_7'
+                linked.append({'recurso': item['nombre'].strip(), 'proveedor': supplier, 'origen': 'dpia',
+                               'comercio_id': item['comercio_id'], 'precio': item['precio'], 'moneda': item['moneda']})
                 providers = [{'comercio_id': item['comercio_id'],
                               **({'precio': item['precio'], 'moneda': item['moneda'], 'preferido': True}
                                  if saved is None else {})}]
@@ -480,6 +503,7 @@ def build_payload(context, proposal, resources, costs, suppliers):
               'minimo': str(MIN_CONFIRMED_RATIO), 'pendientes': pending[:30], 'cantidades_estimadas': estimated[:50],
               'origen_precios': sources}
     report['proveedores_por_registrar'] = len(suppliers_to_register)
+    report['proveedores'] = linked[:20]
     if not relations or (blocking and ratio < MIN_CONFIRMED_RATIO):
         return None, pending[:30], report
     data = {'recursos': [valid[name] for name in sorted(used_names)], 'productos': sorted(
@@ -691,8 +715,18 @@ def advance(box, conn, job, task, completed, following):
                     raise EngineError('business_relationships_invalid_evidence', 422)
                 suppliers.extend(rows.values())
             workflow['draft'] = evidence[label]
+            from sqlalchemy.exc import SQLAlchemyError
+            from .business_suppliers import resolve
+            try:
+                # Isolated: a supplier lookup problem must not lose the job update.
+                with conn.begin_nested():
+                    registered = resolve(conn, job['owner_id'], workflow, normalize_draft(evidence[label]),
+                                         lambda price: _price_supported(workflow['supplier_evidence'], price))
+            except SQLAlchemyError:
+                registered = {}
             payload, pending, report = build_payload(workflow, evidence[label], resources,
-                                                     _rows(evidence['costs_before'], 'producto_id'), suppliers)
+                                                     _rows(evidence['costs_before'], 'producto_id'), suppliers,
+                                                     registered)
             workflow['pending'] = pending
             workflow['coverage'] = report
             if payload is None:
@@ -732,7 +766,8 @@ def advance(box, conn, job, task, completed, following):
                 raise EngineError('business_relationships_unverified', 409)
             report = workflow.get('coverage') or {}
             workflow['verified'] = {**verify(workflow, evidence), **{key: report[key] for key in (
-                'cobertura', 'pendientes', 'cantidades_estimadas', 'origen_precios') if key in report}}
+                'cobertura', 'pendientes', 'cantidades_estimadas', 'origen_precios', 'proveedores')
+                if key in report}}
             decision, reason = 'ACCEPT', 'BUSINESS_RELATIONSHIPS_PERSISTED'
         budget(len(more))
         if decision == 'CONTINUE' and not following and not more:

@@ -263,6 +263,23 @@ class OperationThirteenDiagnosticsFlow(unittest.TestCase):
         self.assertIn('Datos confirmados: 1 de 2 (50%). Mínimo para guardar: 80%.', joined)
         self.assertIn('Proveedor por registrar en Business: Harina', joined)
 
+    def test_manager_path_registers_the_web_supplier_in_the_shared_commerce_table(self):
+        with self.engine.begin() as conn:
+            conn.execute(text('CREATE TABLE comercios (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, '
+                              'nombre VARCHAR(255) NOT NULL, ambito VARCHAR(100), activo BOOL NOT NULL, fecha_alta DATETIME)'))
+            conn.execute(text('CREATE TABLE publicacion (id INTEGER PRIMARY KEY, user_id INTEGER)'))
+            conn.execute(text('CREATE TABLE micrositio_catalogo_elemento (id INTEGER PRIMARY KEY, publicacion_id INTEGER, '
+                              'estado VARCHAR(20), nombre VARCHAR(150), precio DECIMAL(14,2), moneda VARCHAR(3))'))
+        draft = {'recursos': [{'nombre': 'Harina', 'tipo': 'materia_prima', 'unidad_medida': 'kg', 'comercio_id': None,
+                               'proveedor': 'Harinas Guadalupe', 'precio': None, 'moneda': None,
+                               'evidencia_precio': ''}],
+                 'productos': [{'catalogo_elemento_id': 5, 'recursos': [
+                     {'nombre': 'Harina', 'cantidad': '0', 'evidencia_cantidad': ''}]}], 'pendientes': []}
+        self.fail_operation_thirteen(draft)
+        with self.engine.connect() as conn:
+            rows = conn.execute(text('SELECT nombre, user_id, activo FROM comercios')).all()
+        self.assertEqual([tuple(row) for row in rows], [('Harinas Guadalupe', None, 1)])
+
     def test_other_operations_keep_their_view(self):
         with self.engine.begin() as conn:
             root = self.schedule(conn, {})
@@ -447,3 +464,66 @@ def test_supplier_less_write_passes_readback_and_missing_payload():
             {'recurso_id': 11, 'cantidad': quantity, 'porcentaje_merma': '0', 'activo': True, 'recurso_activo': True}]}
     verified = verify({'payload': payload, 'publication_id': 9}, evidence)
     assert verified['resource_ids'] == [11] and verified['product_ids'] == [5, 6]
+
+
+# --- suppliers from existing DPIA data, then the web -------------------------
+
+def supplier_db():
+    engine = create_engine('sqlite://')
+    with engine.begin() as conn:
+        conn.execute(text('CREATE TABLE comercios (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, '
+                          'nombre VARCHAR(255) NOT NULL, telefono VARCHAR(50), email VARCHAR(255), '
+                          'direccion VARCHAR(500), ambito VARCHAR(100), categoria_id INTEGER, '
+                          'activo BOOL NOT NULL, fecha_alta DATETIME)'))
+        conn.execute(text('CREATE TABLE publicacion (id INTEGER PRIMARY KEY, user_id INTEGER, titulo TEXT)'))
+        conn.execute(text('CREATE TABLE micrositio_catalogo_elemento (id INTEGER PRIMARY KEY, publicacion_id INTEGER, '
+                          'estado VARCHAR(20), nombre VARCHAR(150), precio DECIMAL(14,2), moneda VARCHAR(3))'))
+        conn.execute(text("INSERT INTO comercios (id, user_id, nombre, activo) VALUES "
+                          "(70, 7, 'Harinera DPIA', 1), (80, 8, 'Otra DPIA', 1), (90, 99, 'Mi negocio', 1)"))
+        conn.execute(text("INSERT INTO publicacion VALUES (700, 7, 'Harinera'), (800, 8, 'Otra'), (9, 99, 'Mío')"))
+        conn.execute(text("INSERT INTO micrositio_catalogo_elemento VALUES "
+                          "(1, 700, 'publicado', 'Harina de trigo 000 x 25 kg', 15000, 'MXN'), "
+                          "(2, 800, 'publicado', 'Harina de trigo integral', 18000, 'MXN'), "
+                          "(3, 800, 'borrador', 'Sal fina', 10, 'MXN'), "
+                          "(4, 9, 'publicado', 'Harina de trigo propia', 1, 'MXN')"))
+    return engine
+
+
+def test_dpia_catalog_suppliers_come_first_and_web_suppliers_are_public_and_reused():
+    from agent_engine.business_suppliers import resolve
+    engine = supplier_db()
+    workflow = {'publication_id': 9, 'supplier_scope': {'ambito': 'Gastronomía'}}
+    draft = valid_draft(recursos=[
+        resource('Harina de trigo', 'Harinas Guadalupe', None, '1200.50'),
+        dict(resource('Sal', 'Sal Fina SA', None, '999'), proveedor_sitio='https://salfina.example/precios',
+             proveedor_telefono='+52 33 1234'),
+        dict(resource('Agua', None, None, None), proveedor=None, moneda=None)])
+    with engine.begin() as conn:
+        first = resolve(conn, 99, workflow, draft, lambda price: price == '1200.50')
+        again = resolve(conn, 99, workflow, draft, lambda price: False)
+        commerces = conn.execute(text('SELECT id, user_id, nombre, ambito, telefono FROM comercios ORDER BY id')).all()
+    harina, sal = first['harina de trigo'], first['sal']
+    assert (harina['origen'], harina['comercio_id'], harina['precio']) == ('dpia', 70, '15000.00')  # cheapest, not own
+    assert sal['origen'] == 'internet' and sal['precio'] is None  # 999 is not in the evidence
+    assert sal['url_fuente'] == 'https://salfina.example/precios'
+    assert 'agua' not in first  # no supplier named: nothing invented
+    web = [row for row in commerces if row.nombre == 'Sal Fina SA']
+    assert len(web) == 1 and web[0].user_id is None and web[0].ambito == 'Gastronomía' and web[0].telefono == '+52 33 1234'
+    assert again['sal']['comercio_id'] == sal['comercio_id']  # reused, no duplicate
+
+
+def test_registered_suppliers_are_written_and_listed_by_origin():
+    registered = {'harina': {'comercio_id': 70, 'proveedor': 'Harinera DPIA', 'precio': '15000.00', 'moneda': 'MXN',
+                             'origen': 'dpia'},
+                  'sal': {'comercio_id': 101, 'proveedor': 'Sal Fina SA', 'precio': None, 'moneda': None,
+                          'url_fuente': 'https://salfina.example', 'origen': 'internet'}}
+    proposal = valid_draft(
+        recursos=[resource('Harina', 'Harinas Guadalupe', None, '1'), resource('Sal', 'Sal Fina SA', None, '2')],
+        productos=[{'catalogo_elemento_id': 5, 'recursos': [line('Harina', '0.5'), line('Sal', '0.01')]},
+                   {'catalogo_elemento_id': 6, 'recursos': [line('Harina', '0.3')]}])
+    payload, pending, report = build_payload(context(), proposal, {}, {5: {}, 6: {}}, [], registered)
+    providers = {row['referencia']: row['proveedores'] for row in payload['datos']['recursos']}
+    assert providers['harina'] == [{'comercio_id': 70, 'preferido': True, 'precio': '15000.00', 'moneda': 'MXN'}]
+    assert providers['sal'] == [{'comercio_id': 101, 'preferido': True, 'url_fuente': 'https://salfina.example'}]
+    assert pending == [] and report['proveedores_por_registrar'] == 0
+    assert [(row['recurso'], row['origen']) for row in report['proveedores']] == [('Harina', 'dpia'), ('Sal', 'internet')]
