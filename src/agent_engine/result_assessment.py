@@ -20,7 +20,8 @@ REASONS = {'BUSINESS_CONTENT_PREPARED':'El borrador cumple el formato de prepara
            'PARTIAL_JOB_RESULTS':'Hay resultados útiles, pero no cumplen todos los requisitos solicitados.',
            'SEARCH_NO_MATCH':'La búsqueda terminó sin coincidencias para los criterios solicitados.',
            'RESULT_OBJECTIVE_NOT_SATISFIED':'Los resultados no satisfacen los criterios de la solicitud.',
-           'BUSINESS_RELATIONSHIPS_PERSISTED':'Las relaciones de productos, insumos y proveedores quedaron registradas en Business y se verificaron leyéndolas de nuevo.'}
+           'BUSINESS_RELATIONSHIPS_PERSISTED':'Las relaciones de productos, insumos y proveedores quedaron registradas en Business y se verificaron leyéndolas de nuevo.',
+           'BUSINESS_BUDGET_PERSISTED':'El presupuesto comercial quedó guardado en Business y se verificó leyéndolo de nuevo.'}
 ERRORS = {'DISPATCH_DEADLINE_EXCEEDED':'El trabajo no pudo iniciarse antes de su fecha u hora límite.',
           'JOB_DEADLINE_EXCEEDED':'La ejecución superó su fecha u hora límite.',
           'TASK_ATTEMPT_BUDGET_EXCEEDED':'Se agotó el límite de intentos permitido para completar la tarea.'}
@@ -38,7 +39,7 @@ def classification(job, payload):
     if reason == 'PARTIAL_JOB_RESULTS': category = 'PARTIAL'
     elif reason == 'SEARCH_NO_MATCH': category = 'NO_MATCH'
     elif reason in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','VIDEO_COMPLETED','SCRIPT_ADJUSTED',
-                    'BUSINESS_RELATIONSHIPS_PERSISTED'):
+                    'BUSINESS_RELATIONSHIPS_PERSISTED','BUSINESS_BUDGET_PERSISTED'):
         category = 'SATISFIED'
     elif reason == 'MANAGER_SEMANTIC_REJECT':
         category = 'INSUFFICIENT_EVIDENCE' if semantic.get('missing_information') else 'DIVERGENT'
@@ -60,8 +61,25 @@ def _corrected(assessment):
     return assessment
 
 
+def budget_result(snapshot, payload):
+    """Readable operation 18 result from the verified Business budget."""
+    verified=(snapshot.get('business_budget') or {}).get('verified')
+    if not isinstance(verified,dict):return payload
+    lines=['Presupuesto guardado en Business para la publicación '+str(verified.get('publication_id'))+
+           ' ('+str(verified.get('productos'))+' productos, moneda '+str(verified.get('moneda'))+').']
+    for row in verified.get('escenarios') or []:
+        lines.append('Escenario '+str(row.get('nombre'))+': ingresos '+str(row.get('ingresos_mensuales'))+
+                     ', costos '+str(row.get('costos_mensuales'))+', ganancia mensual '+str(row.get('ganancia_mensual'))+'.')
+    pending=verified.get('pendientes') or []
+    if pending:lines.append('Pendientes: '+'; '.join(str(item) for item in pending[:30])+'.')
+    lines.append('Clave de idempotencia: '+str(verified.get('idempotency_key'))+'.')
+    return {**(payload or {}),'summary':' '.join(lines),'items':[],'findings':[],'warnings':[],
+            'sources':(payload or {}).get('sources',[])}
+
+
 def relationships_result(snapshot, payload):
     """Readable operation 13 result from the Business read-back instead of the last raw MCP read."""
+    if snapshot.get('business_budget'):return budget_result(snapshot,payload)
     workflow=snapshot.get('business_relationships') or {}
     verified=workflow.get('verified')
     if not isinstance(verified,dict):return payload
@@ -101,7 +119,7 @@ def persist(conn, job, result_id, payload):
     snapshot = dict(current['configuration_snapshot'])
     snapshot['result_assessment'] = {**classification(current, payload), 'result_id':result_id}
     conn.execute(update(m.jobs).where(m.jobs.c.id==job['id'],m.jobs.c.owner_id==job['owner_id']).values(configuration_snapshot=snapshot))
-    if snapshot.get('business_relationships'):
+    if snapshot.get('business_relationships') or snapshot.get('business_budget'):
         from .trace_log import record
         assessment=snapshot['result_assessment']
         record(conn,current,'CLASSIFICATION',status=assessment['result_classification'],

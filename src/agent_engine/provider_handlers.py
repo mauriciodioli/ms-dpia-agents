@@ -232,9 +232,10 @@ class ProviderHandlers:
         if input_bytes<512:raise EngineError('analysis_input_limit',409)
         with context.box.engine.begin() as conn:
             job, task = context.box._owned(conn, context.lease)
-            workflow = job['configuration_snapshot'].get('business_relationships')
+            from .business_workflows import of as business_workflow
+            _, workflow_module, workflow = business_workflow(job['configuration_snapshot'])
             if workflow and task['input_snapshot'].get('business_step') == 'draft':
-                from .business_relationships import minimal_analysis_context, INSTRUCTIONS
+                minimal_analysis_context, INSTRUCTIONS = workflow_module.minimal_analysis_context, workflow_module.INSTRUCTIONS
                 rows = conn.execute(select(m.tasks).where(
                     m.tasks.c.job_id == job['id'], m.tasks.c.owner_id == job['owner_id'],
                     m.tasks.c.state == 'COMPLETED', m.tasks.c.position < task['position']
