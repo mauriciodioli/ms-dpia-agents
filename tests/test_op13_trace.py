@@ -271,3 +271,91 @@ class OperationThirteenTrace(unittest.TestCase):
         self.assertIn('error', trace['base_business'])
         self.assertTrue(any(err['servicio'] == 'Base de datos' and 'No se pudo leer' in err['detalle']
                             for err in trace['errores']))
+
+
+class OperationThirteenTraceLog(OperationThirteenTrace):
+    """Append-only log: MCP request/response/error, Manager decision and classification."""
+
+    def handler_call(self, result=None, error=None, label='initialize'):
+        from unittest.mock import MagicMock
+        from agent_engine.mcp_runtime import MCPHandler
+        context, factory = MagicMock(), MagicMock()
+        job = {'id': 'job-log', 'owner_id': 99, 'correlation_id': 'corr-log', 'deadline_at': None, 'agent_id': 'a',
+               'configuration_snapshot': {'mcp_tools': {'fixture': {'enabled': True}},
+                                          'business_relationships': {'active': True}}}
+        context.lease.tool_id, context.lease.task_id = 'fixture', 'task-log'
+        context.box._owned.return_value = job, {'input_snapshot': {'business_step': label}}
+        parameters = {'publicacion_id': 1521, 'datos': {'clave_idempotencia': 'agents-op13-log', 'recursos': []}}
+
+        def call(name, params, before_call):
+            before_call()
+            if error:
+                raise error
+            return {'isError': False, 'content': [{'type': 'text', 'text': json.dumps(result)}]}
+
+        factory.return_value.initialize.return_value.call.side_effect = call
+        with patch('agent_engine.mcp_runtime.require_tool',
+                   return_value=({'timeout_seconds': 5, 'revision': 1}, {'tool_name': 'business_initialize', 'id': 't'}, None)), \
+                patch('agent_engine.mcp_runtime.MCPRepository'):
+            handler = MCPHandler(self.engine, {}, client_factory=factory)
+            handler.service = MagicMock()
+            handler.service.credential.return_value = 'fixture-secret'
+            return handler(context, parameters)
+
+    def lines(self, job_id):
+        with self.engine.connect() as conn:
+            return [dict(row) for row in conn.execute(select(m.trace_log).where(m.trace_log.c.job_id == job_id)
+                                                      .order_by(m.trace_log.c.created_at, m.trace_log.c.id)).mappings()]
+
+    def test_mcp_write_logs_request_and_response_with_idempotency_key(self):
+        self.handler_call(result={'estado': 'completado', 'publicacion_id': 1521})
+        rows = self.lines('job-log')
+        self.assertEqual([row['phase'] for row in rows], ['REQUEST', 'RESPONSE'])
+        self.assertTrue(all(row['clave_idempotencia'] == 'agents-op13-log' and row['tool_name'] == 'business_initialize'
+                            and row['correlation_id'] == 'corr-log' and row['task_id'] == 'task-log' for row in rows))
+        self.assertEqual(rows[0]['mcp_execution_id'], rows[1]['mcp_execution_id'])
+        self.assertEqual(rows[0]['detail']['parametros']['publicacion_id'], 1521)
+        self.assertEqual(rows[1]['detail']['respuesta']['estado'], 'completado')
+        self.assertEqual(len(rows[1]['digest']), 64)
+        self.assertNotIn('fixture-secret', json.dumps([row['detail'] for row in rows]))
+
+    def test_mcp_failure_is_logged_and_still_raised(self):
+        from agent_engine.errors import EngineError
+        with self.assertRaises(EngineError):
+            self.handler_call(error=EngineError('mcp_timeout', 504))
+        rows = self.lines('job-log')
+        self.assertEqual([row['phase'] for row in rows], ['REQUEST', 'ERROR'])
+        self.assertEqual(rows[1]['status'], 'mcp_timeout')
+        self.assertTrue(rows[1]['detail']['enviado'])
+
+    def test_missing_table_never_breaks_the_call_and_view_says_so(self):
+        with self.engine.begin() as conn:
+            conn.execute(text('DROP TABLE ae_trace_log'))
+        output = self.handler_call(result={'estado': 'completado', 'publicacion_id': 1521})
+        self.assertIn('completado', output['summary'])
+        _, job_id = self.accepted_without_write()
+        registro = self.trace(job_id)['registro']
+        self.assertFalse(registro['disponible'])
+        self.assertIn('ae_trace_log', registro['nota'])
+
+    def test_manager_decision_and_classification_are_logged_and_served(self):
+        from agent_engine.result_assessment import persist
+        self.test_rejected_draft_values_are_never_served()
+        with self.engine.connect() as conn:
+            job_id = conn.execute(select(m.jobs.c.id).where(m.jobs.c.state == 'FAILED')
+                                  .order_by(m.jobs.c.created_at.desc())).scalars().first()
+        decision = [row for row in self.lines(job_id) if row['phase'] == 'DECISION']
+        self.assertEqual(len(decision), 1)
+        self.assertEqual((decision[0]['step'], decision[0]['status']), ('draft', 'REJECT'))
+        self.assertEqual(decision[0]['detail']['fallo'], 'business_relationships_invalid_plan')
+        self.assertNotIn(SECRET_SUPPLIER, json.dumps(decision[0]['detail'], ensure_ascii=False))
+        _, accepted = self.accepted_without_write()
+        with self.engine.begin() as conn:
+            job = conn.execute(select(m.jobs).where(m.jobs.c.id == accepted)).mappings().one()
+            persist(conn, job, 'result-1', {'items': []})
+        classified = [row for row in self.lines(accepted) if row['phase'] == 'CLASSIFICATION']
+        self.assertEqual(classified[0]['status'], 'INSUFFICIENT_EVIDENCE')
+        self.assertEqual(classified[0]['detail']['reason_code'], 'BUSINESS_RELATIONSHIPS_PERSISTED')
+        served = self.trace(accepted)['registro']
+        self.assertTrue(served['disponible'])
+        self.assertEqual([line['phase'] for line in served['lineas']], ['CLASSIFICATION'])

@@ -64,6 +64,13 @@ class MCPHandler:
             if remaining<server['timeout_seconds']:raise EngineError('provider_deadline_insufficient',409)
         secret=self.service.credential(server)
         started=time.monotonic();execution_id=str(uuid4());submitted=False
+        traced=bool(job['configuration_snapshot'].get('business_relationships'))
+        if traced:
+            from .trace_log import clave_of, record_detached
+            step=task['input_snapshot'].get('business_step')
+            trace=dict(task_id=lease.task_id,step=step,tool_id=lease.tool_id,tool_name=tool['tool_name'],
+                       mcp_execution_id=execution_id,clave=clave_of(parameters))
+            record_detached(self.engine,job,'REQUEST',status='SENT',detail={'parametros':parameters},**trace)
         def before_call():
             nonlocal submitted
             # Linearization point shared with revocation; initialization cannot invoke tools.
@@ -95,6 +102,11 @@ class MCPHandler:
                 output = present_result(output, structured, retrieved_at=iso(now_utc()))
             validate(RESULT,output)
             context.mark_submitted(execution_id)
+            if traced:
+                try:received=json.loads(summary)
+                except (TypeError,ValueError):received=summary
+                record_detached(self.engine,job,'RESPONSE',status='SUCCEEDED',detail={'respuesta':received,
+                    'duracion_ms':int((time.monotonic()-started)*1000)},**trace)
             with self.engine.begin() as conn:
                 context.box._owned(conn,lease);repo=MCPRepository(conn)
                 repo.execution(execution_id,status='SUCCEEDED',duration_ms=int((time.monotonic()-started)*1000),finished_at=now_utc())
@@ -109,5 +121,8 @@ class MCPHandler:
                         duration_ms=int((time.monotonic()-started)*1000),error_code=exc.code if isinstance(exc,EngineError) else 'mcp_execution_failed',finished_at=now_utc())
                     repo.insert(m.usage,dict(id=str(uuid4()),owner_id=lease.owner_id,job_id=lease.job_id,provider_id='mcp',
                         provider_record_id=execution_id,verified=False,evidence_source='SUBMISSION_UNCERTAIN',calls=1,created_at=now_utc()))
+            if traced:
+                record_detached(self.engine,job,'ERROR',status=exc.code if isinstance(exc,EngineError) else 'mcp_execution_failed',
+                    detail={'enviado':submitted,'duracion_ms':int((time.monotonic()-started)*1000)},**trace)
             if isinstance(exc,EngineError):raise
             raise EngineError('mcp_execution_failed',502) from None

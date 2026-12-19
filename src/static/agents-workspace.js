@@ -1801,6 +1801,9 @@
       live.push(table(['Insumo','Comercio','Precio','Moneda','Activo'],(lb.proveedores||[]).map(r=>[r.recurso_id,r.comercio||r.comercio_id,r.precio_actual,r.moneda,r.activo])));
       live.push(table(['Producto','Insumo','Cantidad','Merma','Activo'],(lb.composicion||[]).map(r=>[r.catalogo_elemento_id,r.recurso_id,r.cantidad,r.porcentaje_merma,r.activo])));}
     out.push(fold('Base de Business ahora',...live));
+    const reg=trace.registro||{};
+    out.push(fold('Registro de trazabilidad',...(reg.nota?[node('p',reg.nota,'help')]:[]),...((reg.lineas||[]).length?[table(['Hora','Fase','Paso','Herramienta','Estado','Clave','Detalle'],
+      reg.lineas.map(l=>[l.created_at,l.phase,l.step,l.tool_name||l.tool_id,l.status,l.clave_idempotencia,text(l.detail).slice(0,300)]))]:[])));
     out.push(fold('Pasos del Dispatcher',table(['#','Paso','Herramienta','Estado','Intentos','Parámetros','Respuesta'],
       (trace.dispatcher||[]).map(t=>[t.posicion,t.paso,t.herramienta,t.estado,(t.intentos||[]).map(i=>i.number+':'+i.state+(i.error_code?' '+i.error_code:'')).join(' '),t.parametros,t.respuesta]))));
     const disc=node('ul');for(const d of rb.discrepancias||[])disc.append(node('li',d));

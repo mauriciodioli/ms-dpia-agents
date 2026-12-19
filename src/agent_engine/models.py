@@ -185,6 +185,16 @@ events = Table('ae_events', metadata, *identity(),
     Column('correlation_id', String(36), nullable=False), Column('created_at', DateTime, nullable=False),
     tenant_ref('job_id', 'ae_jobs'), UniqueConstraint('owner_id', 'job_id', 'sequence', name='uq_ae_events_job_sequence'))
 
+# Append-only operation 13 traceability: one row per step Agents takes toward Business.
+trace_log = Table('ae_trace_log', metadata, *identity(),
+    Column('job_id', String(36), nullable=False), Column('task_id', String(36)),
+    Column('correlation_id', String(36)), Column('step', String(120)), Column('phase', String(32), nullable=False),
+    Column('tool_id', String(80)), Column('tool_name', String(120)), Column('mcp_execution_id', String(36)),
+    Column('clave_idempotencia', String(128)), Column('status', String(40)), Column('detail', JSON),
+    Column('digest', String(64)), Column('created_at', DateTime, nullable=False),
+    Index('ix_ae_trace_log_job', 'owner_id', 'job_id', 'created_at'),
+    Index('ix_ae_trace_log_clave', 'clave_idempotencia'))
+
 outbox = Table('ae_outbox', metadata, *identity(),
     Column('job_id', String(36), nullable=False), Column('event_key', String(160), nullable=False),
     Column('capability', String(80), nullable=False), Column('task_id', String(36), nullable=False),

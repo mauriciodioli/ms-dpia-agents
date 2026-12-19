@@ -148,6 +148,16 @@ def _readback(workflow, by_step, pub):
             'proveedores_leidos': len(suppliers), 'composiciones_leidas': len(compositions)}
 
 
+def _registro(conn, owner, job_id):
+    from .trace_log import read
+    lines = read(conn, owner, job_id)
+    if lines is None:
+        return {'disponible': False, 'nota': 'El registro todavía no está activado: falta crear la tabla ae_trace_log '
+                                             '(deployment/op13-trace-log.sql).'}
+    return {'disponible': True, 'lineas': _plain(lines),
+            'nota': None if lines else 'Esta ejecución es anterior al registro o no dejó líneas.'}
+
+
 def build(conn, job):
     """Assemble the report for an operation 13 job owned by the caller."""
     snapshot = job['configuration_snapshot'] or {}
@@ -289,6 +299,7 @@ def build(conn, job):
         'etapas': [{'etapa': name, 'ok': ok} for name, ok in stages],
         'flujo_interrumpido_en': next((name for name, ok in stages if not ok), None),
         'errores': errors,
+        'registro': _registro(conn, owner, job_id),
         'eventos': [{key: _plain(row[key]) for key in ('sequence', 'type', 'reason_code', 'created_at')} for row in events],
         'ejecuciones': [{key: _plain(row[key]) for key in ('id', 'state', 'error_code', 'created_at')} for row in siblings],
     }
