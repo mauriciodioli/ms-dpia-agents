@@ -19,7 +19,8 @@ REASONS = {'BUSINESS_CONTENT_PREPARED':'El borrador cumple el formato de prepara
            'STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED':'Los resultados satisfacen los criterios comerciales solicitados.',
            'PARTIAL_JOB_RESULTS':'Hay resultados útiles, pero no cumplen todos los requisitos solicitados.',
            'SEARCH_NO_MATCH':'La búsqueda terminó sin coincidencias para los criterios solicitados.',
-           'RESULT_OBJECTIVE_NOT_SATISFIED':'Los resultados no satisfacen los criterios de la solicitud.'}
+           'RESULT_OBJECTIVE_NOT_SATISFIED':'Los resultados no satisfacen los criterios de la solicitud.',
+           'BUSINESS_RELATIONSHIPS_PERSISTED':'Las relaciones de productos, insumos y proveedores quedaron registradas en Business y se verificaron leyéndolas de nuevo.'}
 ERRORS = {'DISPATCH_DEADLINE_EXCEEDED':'El trabajo no pudo iniciarse antes de su fecha u hora límite.',
           'JOB_DEADLINE_EXCEEDED':'La ejecución superó su fecha u hora límite.',
           'TASK_ATTEMPT_BUDGET_EXCEEDED':'Se agotó el límite de intentos permitido para completar la tarea.'}
@@ -36,7 +37,8 @@ def classification(job, payload):
     explanation = semantic.get('reason') if reason.startswith('MANAGER_SEMANTIC_') else None
     if reason == 'PARTIAL_JOB_RESULTS': category = 'PARTIAL'
     elif reason == 'SEARCH_NO_MATCH': category = 'NO_MATCH'
-    elif reason in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','VIDEO_COMPLETED','SCRIPT_ADJUSTED'):
+    elif reason in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','VIDEO_COMPLETED','SCRIPT_ADJUSTED',
+                    'BUSINESS_RELATIONSHIPS_PERSISTED'):
         category = 'SATISFIED'
     elif reason == 'MANAGER_SEMANTIC_REJECT':
         category = 'INSUFFICIENT_EVIDENCE' if semantic.get('missing_information') else 'DIVERGENT'
@@ -50,8 +52,34 @@ def classification(job, payload):
             'requirements_satisfied':[], 'review_required':category in REVIEWABLE}
 
 
+def _corrected(assessment):
+    """Operation 13 results stored before BUSINESS_RELATIONSHIPS_PERSISTED had its own category."""
+    if assessment.get('reason_code')=='BUSINESS_RELATIONSHIPS_PERSISTED' and assessment.get('result_classification')!='SATISFIED':
+        return {**assessment,'result_classification':'SATISFIED','review_required':False,
+                'classification_reason':REASONS['BUSINESS_RELATIONSHIPS_PERSISTED']}
+    return assessment
+
+
+def relationships_result(snapshot, payload):
+    """Readable operation 13 result from the Business read-back instead of the last raw MCP read."""
+    workflow=snapshot.get('business_relationships') or {}
+    verified=workflow.get('verified')
+    if not isinstance(verified,dict):return payload
+    coverage=verified.get('cobertura') or (workflow.get('coverage') or {}).get('cobertura')
+    pending=verified.get('pendientes') if isinstance(verified.get('pendientes'),list) else workflow.get('pending') or []
+    products=verified.get('product_ids') or [];resources=verified.get('resource_ids') or []
+    lines=['Relaciones verificadas en Business para la publicación '+str(verified.get('publication_id'))+'.',
+           str(len(products))+' productos ('+', '.join(map(str,products))+') y '+str(len(resources))+' insumos ('+', '.join(map(str,resources))+').']
+    if coverage is not None:lines.append('Cobertura: '+str(coverage)+'.')
+    if pending:lines.append('Pendientes: '+'; '.join(str(item) for item in pending[:30])+'.')
+    key=verified.get('idempotency_key') or ((workflow.get('payload') or {}).get('datos') or {}).get('clave_idempotencia')
+    if key:lines.append('Clave de idempotencia: '+str(key)+'.')
+    return {**(payload or {}),'summary':' '.join(lines),'items':[],'findings':[],
+            'warnings':[] ,'sources':(payload or {}).get('sources',[])}
+
+
 def human_review_allows_delivery(job):
-    assessment=job['configuration_snapshot'].get('result_assessment',{})
+    assessment=_corrected(job['configuration_snapshot'].get('result_assessment',{}))
     if not assessment.get('review_required'):return True
     feedback=job['configuration_snapshot'].get('result_reviews',{}).get(assessment.get('result_id'),{})
     return feedback.get('decision')=='ACCEPTED'
@@ -95,6 +123,7 @@ def inspect(conn, job):
         assessment = classification(job, result['payload']) if snapshot.get('manager_decisions') else {
             'result_classification':None,'classification_reason':'Resultado histórico sin clasificación registrada.',
             'manager_decision':None,'review_required':False}
+    assessment = _corrected(assessment)
     review = snapshot.get('result_reviews', {}).get(result['id'], {}) if result else {}
     required = bool(assessment.get('review_required')) and job['state']!='FAILED' and result is not None
     return {**assessment,'job_status':job['state'], 'job_id':job['id'],
@@ -103,7 +132,7 @@ def inspect(conn, job):
             'review_status':review.get('decision', 'PENDING_REVIEW' if required else 'NOT_REQUIRED'),
             'review_required':required and not bool(review),'reviewed_at':review.get('reviewed_at'),'reviewed_by':review.get('reviewed_by'),
             'review_reason':review.get('reason',''), 'review_history':sorted(snapshot.get('result_reviews',{}).values(),key=lambda entry:(entry.get('reviewed_at',''),entry.get('result_id',''))),
-            'result':result['payload'] if result and job['state']!='FAILED' else None,
+            'result':relationships_result(snapshot,result['payload']) if result and job['state']!='FAILED' else None,
             'evidence':result['payload'].get('sources',[]) if result and job['state']!='FAILED' else [],
             'error_code':job['error_code'], 'error_message':ERRORS.get(job['error_code'],'La ejecución falló; consultá el código técnico.') if job['error_code'] else None}
 

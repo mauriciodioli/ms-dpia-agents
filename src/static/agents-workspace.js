@@ -1780,6 +1780,8 @@
     const fold=(title,...children)=>{const d=node('details');d.append(node('summary',title),...children);return d;};
     out.push(node('h4','Trazabilidad de esta ejecución'));
     out.push(node('p',trace.flujo_interrumpido_en?'Flujo interrumpido en: '+trace.flujo_interrumpido_en:'Flujo completo, sin interrupciones.',trace.flujo_interrumpido_en?'error':'help'));
+    if(trace.reintento?.es_reintento)out.push(node('p','Esta ejecución es un reintento: el análisis'+(trace.reintento.borrador_en?' ('+trace.reintento.borrador_en+')':'')+
+      (trace.reintento.escritura_en?' y la escritura ('+trace.reintento.escritura_en+')':'')+' se hicieron en un intento anterior; esta corrida verificó.','help'));
     const stages=node('ul');for(const s of trace.etapas||[])stages.append(node('li',(s.ok?'✓ ':'✗ ')+s.etapa));out.push(stages);
     const errs=svc=>(trace.errores||[]).filter(e=>e.servicio===svc).map(e=>e.detalle).join(' · ')||'—';
     const a=trace.agents||{},mcp=trace.business_mcp||{},rb=trace.lectura_business||{},v=trace.vista_business||{},cov=a.cobertura||{};
@@ -1813,7 +1815,7 @@
         :[r.tipo,r.producto_id,'—','—','—',r.costo_total,r.estado_calculo])),node('h4','Discrepancias'),(rb.discrepancias||[]).length?disc:node('p','Ninguna','help')));
     out.push(fold('Agents: borrador y pendientes',node('pre',text(a.borrador)),node('p','Pendientes: '+text(a.pendientes)),node('p','Diagnóstico: '+text(a.diagnostico_fallo))));
     out.push(fold('Identificadores y ejecuciones',table(['Campo','Valor'],Object.entries(trace.identificadores||{})),
-      table(['Ejecución','Estado','Error','Creada'],(trace.ejecuciones||[]).map(r=>[r.id,r.state,r.error_code,r.created_at]))));
+      table(['Ejecución','Estado','Error','Creada'],(trace.ejecuciones||[]).map(r=>[(r.esta?'▶ ':'')+r.id,r.state,r.error_code,r.created_at]))));
     out.push(btn('Descargar JSON',()=>{const blob=new Blob([JSON.stringify(trace,null,2)],{type:'application/json'}),a=document.createElement('a');
       a.href=URL.createObjectURL(blob);a.download='trazabilidad-op13-'+(trace.identificadores?.job_id||'ejecucion')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);},'quiet'));
     return out;
