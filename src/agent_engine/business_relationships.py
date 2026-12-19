@@ -34,7 +34,13 @@ INSTRUCTIONS = (
     'Cada producto contiene catalogo_elemento_id y recursos. Cada relación contiene nombre, cantidad '
     'y evidencia_cantidad. Usá evidencia_cantidad vacía solo para una cantidad ya persistida. '
     'Las evidencias deben ser citas literales de la operación 7 que incluyan los nombres y los valores usados. '
-    'Los pendientes son textos que identifican el insumo, producto o proveedor faltante.'
+    'Los pendientes son textos que identifican el insumo, producto o proveedor faltante. '
+    'Reglas del JSON: no agregues otras claves; tipo es uno de materia_prima, producto_reventa, componente, '
+    'consumible, mano_obra, energia, transporte, servicio_externo, gasto_indirecto u otro; '
+    'precio y cantidad son textos con punto decimal y hasta 6 decimales, por ejemplo "1.50"; '
+    'moneda son tres letras mayúsculas, por ejemplo "ARS"; comercio_id y catalogo_elemento_id son enteros; '
+    'un recurso sin comercio_id confirmado no va en recursos sino en pendientes; '
+    'como máximo 20 recursos, 10 productos, 20 relaciones por producto y 30 pendientes de hasta 250 caracteres.'
 )
 RESOURCE_TYPES = ('materia_prima', 'producto_reventa', 'componente', 'consumible', 'mano_obra',
                   'energia', 'transporte', 'servicio_externo', 'gasto_indirecto', 'otro')
@@ -247,8 +253,80 @@ def failure_details(error, label, task, workflow):
     return record
 
 
+def _decimal_text(value):
+    # Only lossless representations: a number the contract would accept as text.
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return value
+    try:
+        text = format(Decimal(str(value)), 'f')
+    except InvalidOperation:
+        return value
+    if '.' in text:
+        text = text.rstrip('0').rstrip('.') or '0'
+    return text
+
+
+def _integer(value):
+    return int(value) if isinstance(value, str) and value.strip().isdigit() else value
+
+
+def normalize_draft(proposal):
+    """Repair representation-only deviations of a model draft before strict validation.
+
+    Values are never invented: numbers become their exact decimal text, currency
+    codes are upper-cased, digit strings become identifiers, and a resource
+    without a supplier identifier is moved to pendientes, which is where the
+    contract already sends unconfirmed suppliers. Anything else is left for
+    validation to reject with a diagnostic.
+    """
+    if not isinstance(proposal, dict):
+        return proposal
+    draft = dict(proposal)
+    pending = list(draft.get('pendientes') or []) if isinstance(draft.get('pendientes', []), list) else draft['pendientes']
+    resources = draft.get('recursos')
+    if isinstance(resources, list):
+        kept = []
+        for item in resources:
+            if not isinstance(item, dict):
+                kept.append(item)
+                continue
+            item = dict(item)
+            if item.get('comercio_id') in (None, '', 0) and isinstance(pending, list):
+                label = item.get('proveedor') or item.get('nombre') or 'recurso sin nombre'
+                pending.append(f'Proveedor sin comercio_id confirmado: {label}'[:250])
+                continue
+            item['comercio_id'] = _integer(item.get('comercio_id'))
+            item['precio'] = _decimal_text(item.get('precio'))
+            if isinstance(item.get('moneda'), str):
+                item['moneda'] = item['moneda'].strip().upper()
+            if isinstance(item.get('tipo'), str):
+                item['tipo'] = item['tipo'].strip().casefold().replace(' ', '_')
+            if item.get('evidencia_precio') is None and 'evidencia_precio' in item:
+                item['evidencia_precio'] = ''
+            kept.append(item)
+        draft['recursos'] = kept
+    products = draft.get('productos')
+    if isinstance(products, list):
+        normalized = []
+        for product in products:
+            if isinstance(product, dict):
+                product = dict(product, catalogo_elemento_id=_integer(product.get('catalogo_elemento_id')))
+                if isinstance(product.get('recursos'), list):
+                    product['recursos'] = [
+                        dict(line, cantidad=_decimal_text(line.get('cantidad')),
+                             **({'evidencia_cantidad': ''} if 'evidencia_cantidad' in line
+                                and line['evidencia_cantidad'] is None else {}))
+                        if isinstance(line, dict) else line for line in product['recursos']]
+            normalized.append(product)
+        draft['productos'] = normalized
+    if isinstance(pending, list):
+        draft['pendientes'] = [item[:250] if isinstance(item, str) else item for item in pending]
+    return draft
+
+
 def build_payload(context, proposal, resources, costs, suppliers):
     """Bind the untrusted draft to persisted IDs and sourced values before any write."""
+    proposal = normalize_draft(proposal)
     try:
         validate(DRAFT, proposal)
     except EngineError:
