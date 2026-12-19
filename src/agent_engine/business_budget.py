@@ -38,7 +38,7 @@ INSTRUCTIONS = (
     'Si la evidencia no alcanza para un producto, proponé una estimación prudente para el rubro y anotala en pendientes. '
     'Devolvé solo JSON con escenarios, supuestos y pendientes. escenarios es una lista de exactamente tres objetos '
     'con nombre (bajo, medio o alto), unidades y evidencia. unidades es una lista de objetos con producto_id (entero, '
-    'uno de los productos dados) y cantidad_mensual (texto con un entero mayor o igual a cero, por ejemplo "120"). '
+    'uno de los productos de la lista productos; no estimes los de productos_sin_costo_o_precio) y cantidad_mensual (texto con un entero mayor o igual a cero, por ejemplo "120"). '
     'evidencia es un texto breve que dice de qué operación sale la estimación. supuestos y pendientes son listas de '
     'textos de hasta 250 caracteres, como máximo 20 cada una. No agregues otras claves.'
 )
@@ -89,6 +89,12 @@ def evidence_contract(label):
 
 def collected(tasks):
     return {step['input_snapshot']['business_step']: _read(step) for step in tasks if step['state'] == 'COMPLETED'}
+
+
+def _budgetable(row):
+    normal = row.get('venta_normal') or {}
+    return (row.get('estado_calculo') == 'calculado' and _decimal(row.get('costo_total')) is not None
+            and _decimal(normal.get('precio_venta')) is not None)
 
 
 def _products(rows):
@@ -150,8 +156,11 @@ def minimal_analysis_context(workflow, tasks, max_bytes):
     keys = ('producto_id', 'nombre', 'moneda', 'costo_total', 'estado_calculo', 'precio_equilibrio', 'precio_venta_sugerido')
     try:
         rows = _products(evidence['profitability'])
+        ready = {pid: row for pid, row in rows.items() if _budgetable(row)}
         value = {'productos': [{**{key: row[key] for key in keys if row.get(key) is not None},
-                                'venta_normal': row.get('venta_normal')} for row in rows.values()],
+                                'venta_normal': row.get('venta_normal')} for row in ready.values()],
+                 'productos_sin_costo_o_precio': [{'producto_id': pid, 'nombre': row.get('nombre')}
+                                                  for pid, row in rows.items() if pid not in ready],
                  'evidencia_operacion_16': workflow['evidence']['16'],
                  'evidencia_operacion_17': workflow['evidence']['17']}
         result = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -191,7 +200,7 @@ def build_payload(workflow, profitability, draft):
     for pid, row in sorted(rows.items()):
         normal = row.get('venta_normal') or {}
         cost, price = _decimal(row.get('costo_total')), _decimal(normal.get('precio_venta'))
-        if row.get('estado_calculo') != 'calculado' or cost is None or price is None:
+        if not _budgetable(row):
             pending.append('Producto ' + str(row.get('nombre') or pid) + ': costo o precio sin calcular en Business.')
             continue
         currency = currency or row.get('moneda')
@@ -210,8 +219,14 @@ def build_payload(workflow, profitability, draft):
         for unit in scenario['unidades']:
             line = known.get(unit['producto_id'])
             if line is None:
-                raise EngineError('business_budget_invalid_plan', 422, details={'validation_errors': [
-                    {'path': '/escenarios/unidades/producto_id', 'rule': 'catalog_product_exists'}]})
+                # Not budgetable (no cost/price in Business) or not a Business product: never counted.
+                name = (rows.get(unit['producto_id']) or {}).get('nombre')
+                note = ('Producto ' + str(name) + ': sin costo o precio en Business; no se incluyó en el presupuesto.'
+                        if name else 'Se ignoró una estimación para el producto ' + str(unit['producto_id'])
+                        + ', que no figura en Business.')
+                if note not in pending:
+                    pending.append(note)
+                continue
             quantity = Decimal(unit['cantidad_mensual'])
             line['cantidad_mensual'][scenario['nombre']] = str(quantity)
             income += quantity * Decimal(line['precio_unitario'])
@@ -219,6 +234,9 @@ def build_payload(workflow, profitability, draft):
         scenarios.append({'nombre': scenario['nombre'], 'ingresos_mensuales': _money(income),
                           'costos_mensuales': _money(costs), 'ganancia_mensual': _money(income - costs),
                           'evidencia': scenario['evidencia']})
+    if not any(line['cantidad_mensual'] for line in lines):
+        raise EngineError('business_budget_invalid_plan', 422, details={'validation_errors': [
+            {'path': '/escenarios/unidades', 'rule': 'budgetable_product_required'}]})
     for line in lines:
         if set(line['cantidad_mensual']) != set(SCENARIOS):
             pending.append('Producto ' + str(line['nombre']) + ': sin unidades estimadas en todos los escenarios.')

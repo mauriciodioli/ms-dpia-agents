@@ -85,16 +85,38 @@ def test_invalid_drafts_report_rules(broken, rule):
     assert any(item['rule'] == rule for item in raised.value.details['validation_errors'])
 
 
-def test_unknown_product_and_no_calculated_product_are_rejected():
-    unknown = draft()
-    unknown['escenarios'][0]['unidades'].append({'producto_id': 99, 'cantidad_mensual': '1'})
+def test_units_for_products_outside_the_budget_are_skipped_and_reported():
+    value = draft()
+    value['escenarios'][1]['unidades'] += [{'producto_id': 6, 'cantidad_mensual': '40'},   # no cost in Business
+                                           {'producto_id': 99, 'cantidad_mensual': '1'}]  # not in Business
+    datos = build_payload(WORKFLOW, profitability(), value)['datos']
+    assert [line['producto_id'] for line in datos['lineas']] == [4, 5]
+    medio = next(row for row in datos['escenarios'] if row['nombre'] == 'medio')
+    assert medio['ganancia_mensual'] == '6750.00'  # unchanged: skipped units never count
+    assert any('Combo' in item and 'no se incluyó' in item for item in datos['pendientes'])
+    assert any('99' in item for item in datos['pendientes'])
+
+
+def test_draft_without_any_budgetable_unit_and_no_calculated_product_are_rejected():
+    only_unknown = draft(escenarios=[{'nombre': name, 'evidencia': '', 'unidades': [
+        {'producto_id': 6, 'cantidad_mensual': '5'}]} for name in ('bajo', 'medio', 'alto')])
     with pytest.raises(EngineError) as raised:
-        build_payload(WORKFLOW, profitability(), unknown)
-    assert raised.value.details['validation_errors'][0]['rule'] == 'catalog_product_exists'
+        build_payload(WORKFLOW, profitability(), only_unknown)
+    assert raised.value.details['validation_errors'][0]['rule'] == 'budgetable_product_required'
     with pytest.raises(EngineError) as raised:
         build_payload(WORKFLOW, [profitability()[2]], draft(escenarios=[
             {'nombre': name, 'evidencia': '', 'unidades': []} for name in ('bajo', 'medio', 'alto')]))
     assert raised.value.code == 'business_budget_pending'
+
+
+def test_analysis_only_sees_budgetable_products():
+    from agent_engine.business_budget import minimal_analysis_context
+    task = {'state': 'COMPLETED', 'input_snapshot': {'business_step': 'profitability'},
+            'output': {'summary': json.dumps(profitability())}}
+    raw, _ = minimal_analysis_context(WORKFLOW, [task], 20000)
+    value = json.loads(raw)
+    assert [row['producto_id'] for row in value['productos']] == [4, 5]
+    assert value['productos_sin_costo_o_precio'] == [{'producto_id': 6, 'nombre': 'Combo'}]
 
 
 def test_verify_requires_the_exact_saved_budget():
