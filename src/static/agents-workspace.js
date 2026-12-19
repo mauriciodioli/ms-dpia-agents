@@ -1770,6 +1770,53 @@
   }
   // business-diagnostics:end
 
+  // op13-trace:start
+  function traceView(trace){
+    const out=[],text=v=>v==null||v===''?'—':typeof v==='string'?v:JSON.stringify(v);
+    const table=(head,rows)=>{const wrap=node('div',undefined,'trace-scroll'),t=node('table',undefined,'trace-table'),tr=node('tr');
+      for(const h of head)tr.append(node('th',h));t.append(tr);
+      for(const row of rows){const r=node('tr');for(const cell of row)r.append(node('td',text(cell)));t.append(r);}
+      wrap.append(t);return wrap;};
+    const fold=(title,...children)=>{const d=node('details');d.append(node('summary',title),...children);return d;};
+    out.push(node('h4','Trazabilidad de esta ejecución'));
+    out.push(node('p',trace.flujo_interrumpido_en?'Flujo interrumpido en: '+trace.flujo_interrumpido_en:'Flujo completo, sin interrupciones.',trace.flujo_interrumpido_en?'error':'help'));
+    const stages=node('ul');for(const s of trace.etapas||[])stages.append(node('li',(s.ok?'✓ ':'✗ ')+s.etapa));out.push(stages);
+    const errs=svc=>(trace.errores||[]).filter(e=>e.servicio===svc).map(e=>e.detalle).join(' · ')||'—';
+    const a=trace.agents||{},mcp=trace.business_mcp||{},rb=trace.lectura_business||{},v=trace.vista_business||{},cov=a.cobertura||{};
+    out.push(table(['Servicio','Entrada','Salida','Estado','Evidencia','Errores'],[
+      ['Agents',a.borrador?'Borrador del modelo':'Sin borrador',(a.decision_manager||'—')+' · '+(a.motivo_decision||'—'),a.estado_job,
+        'Cobertura '+text(cov.cobertura)+' ('+text(cov.confirmados)+'/'+text(cov.total)+') · se muestra '+text(a.clasificacion_mostrada),errs('Agents')],
+      ['Dispatcher',(trace.dispatcher||[]).length+' pasos',[...new Set((trace.dispatcher||[]).map(t=>t.estado))].join(', '),'—','Tareas e intentos persistidos',errs('Dispatcher')],
+      ['B2B','Reenvío a Agents','—','Sin registro propio',trace.b2b,'—'],
+      ['Business MCP','business_initialize',mcp.business_initialize,'write_confirmed: '+text(mcp.write_confirmed),text(mcp.respuesta),errs('Business MCP')],
+      ['Base de datos','Lectura posterior',rb.disponible?rb.coincidencias+' coincidencias':'Sin lectura posterior',rb.disponible?'Leída por MCP':'—',
+        (rb.insumos_activos_leidos||0)+' insumos · '+(rb.proveedores_leidos||0)+' proveedores · '+(rb.composiciones_leidas||0)+' composiciones',errs('Base de datos')],
+      ['Business','Vista de progreso',v.texto,v.es_esta_ejecucion===false?'Muestra otra ejecución':'Esta ejecución','—',errs('Business')]]));
+    out.push(node('p','Clasificación mostrada: '+text(a.clasificacion_mostrada)+' · esperada por el código: '+text(a.clasificacion_esperada),'help'));
+    const lb=trace.base_business||{},pe=lb.prueba_escritura||{},ce=lb.cambios_en_ventana||{};
+    const live=[node('p',lb.error?'No se pudo leer Business: '+lb.error:lb.nota||('Escritura comprobada en la base: '+(pe.escritura_confirmada_en_base?'sí':'no')+' · estado actual '+text(lb.estado_actual)),lb.error?'error':'help')];
+    if(!lb.error&&!lb.nota){live.push(table(['operacion_comercial','Tipo','Clave','Resultado','Fecha'],(pe.operacion_comercial||[]).map(o=>[o.id,o.tipo,o.clave_idempotencia,o.resultado,o.created_at])));
+      live.push(node('p','Cambios durante el job: '+(ce.insumos||[]).length+' insumos, '+(ce.proveedores||[]).length+' proveedores, '+(ce.composicion||[]).length+' líneas de receta. '+(ce.nota||''),'help'));
+      live.push(table(['Insumo','Unidad','Activo','Actualizado'],(lb.insumos||[]).map(r=>[r.nombre,r.unidad_medida,r.activo,r.updated_at])));
+      live.push(table(['Insumo','Comercio','Precio','Moneda','Activo'],(lb.proveedores||[]).map(r=>[r.recurso_id,r.comercio||r.comercio_id,r.precio_actual,r.moneda,r.activo])));
+      live.push(table(['Producto','Insumo','Cantidad','Merma','Activo'],(lb.composicion||[]).map(r=>[r.catalogo_elemento_id,r.recurso_id,r.cantidad,r.porcentaje_merma,r.activo])));}
+    out.push(fold('Base de Business ahora',...live));
+    out.push(fold('Pasos del Dispatcher',table(['#','Paso','Herramienta','Estado','Intentos','Parámetros','Respuesta'],
+      (trace.dispatcher||[]).map(t=>[t.posicion,t.paso,t.herramienta,t.estado,(t.intentos||[]).map(i=>i.number+':'+i.state+(i.error_code?' '+i.error_code:'')).join(' '),t.parametros,t.respuesta]))));
+    const disc=node('ul');for(const d of rb.discrepancias||[])disc.append(node('li',d));
+    out.push(fold('Datos leídos de Business',table(['Tipo','Producto','Insumo / recurso','Comercio','Enviado','Leído','Estado'],
+      (rb.filas||[]).map(r=>r.tipo==='proveedor'?[r.tipo,'—',r.insumo,r.comercio_id,r.precio_payload,r.precio_business,r.moneda]
+        :r.tipo==='composicion'?[r.tipo,r.producto_id,r.recurso_id,'—',r.cantidad_payload+' / '+text(r.merma_payload),text(r.cantidad_business)+' / '+text(r.merma_business),'—']
+        :[r.tipo,r.producto_id,'—','—','—',r.costo_total,r.estado_calculo])),node('h4','Discrepancias'),(rb.discrepancias||[]).length?disc:node('p','Ninguna','help')));
+    out.push(fold('Agents: borrador y pendientes',node('pre',text(a.borrador)),node('p','Pendientes: '+text(a.pendientes)),node('p','Diagnóstico: '+text(a.diagnostico_fallo))));
+    out.push(fold('Identificadores y ejecuciones',table(['Campo','Valor'],Object.entries(trace.identificadores||{})),
+      table(['Ejecución','Estado','Error','Creada'],(trace.ejecuciones||[]).map(r=>[r.id,r.state,r.error_code,r.created_at]))));
+    out.push(btn('Descargar JSON',()=>{const blob=new Blob([JSON.stringify(trace,null,2)],{type:'application/json'}),a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);a.download='trazabilidad-op13-'+(trace.identificadores?.job_id||'ejecucion')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);},'quiet'));
+    return out;
+  }
+  // op13-trace:end
+
   let assessmentSerial=0;
   const outcomeLabels={SATISFIED:'Objetivo satisfecho',PARTIAL:'Resultado parcial',DIVERGENT:'Resultado divergente',INSUFFICIENT_EVIDENCE:'Evidencia insuficiente',NO_MATCH:'Sin coincidencias',TECHNICAL_ERROR:'Error técnico'};
   const reviewLabels={PENDING_REVIEW:'Pendiente de tu revisión',ACCEPTED:'Aceptado por el usuario',REJECTED:'Rechazado por el usuario',NOT_REQUIRED:'No requiere revisión humana'};
@@ -1779,6 +1826,7 @@
     const sequence=++assessmentSerial;
     if(!dialog.open)dialog.showModal();host.replaceChildren(node('p','Cargando resultado…'));
     let pollTimer, pollInFlight=false, reviewWriting=false, lastData=null;
+    let traceData=null,traceRequested=false;
     dialog.addEventListener('close',()=>clearTimeout(pollTimer),{once:true});
     function scheduleAssessment(){
       clearTimeout(pollTimer);
@@ -1813,6 +1861,14 @@
         }
         host.append(overview);
         host.append(...businessDiagnostics(data,openTasks));
+        if(data.business.operation_id===13){
+          const mount=node('section',undefined,'trace-section');
+          const run=btn('Actualizar trazabilidad',async()=>{run.disabled=true;mount.replaceChildren(node('p','Leyendo la trazabilidad…'));
+            try{traceData=(await request('/workspace/executions/'+encodeURIComponent(id)+'/trace')).trace;mount.replaceChildren(...traceView(traceData));}
+            catch(e){mount.replaceChildren(node('p',e.message,'error'));}finally{run.disabled=false;}},'secondary');
+          host.append(run,mount);if(traceData)mount.append(...traceView(traceData));
+          else if(!traceRequested){traceRequested=true;run.onclick();}
+        }
       }
       scheduleAssessment();
       const details=node('dl');for(const [label,value] of [['Estado técnico',states[data.job_status]||data.job_status],['Clasificación',outcomeLabels[data.result_classification]||'Sin evaluación final'],['Motivo',data.classification_reason],['Decisión del Manager',data.manager_decision||'Sin decisión final'],['Objetivo original',data.objective],['Revisión humana',reviewLabels[data.review_status]],['Revisado por',data.reviewed_by],['Fecha de revisión',data.reviewed_at?date(data.reviewed_at):null],['Motivo de revisión',data.review_reason]])if(value)details.append(node('dt',label),node('dd',value));host.append(details);

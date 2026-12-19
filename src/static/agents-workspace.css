@@ -1275,3 +1275,4 @@ button.agent-delete:hover { background:#fce8ec; }
 .execution-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: execution-spin .8s linear infinite; }
 @keyframes execution-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .execution-spinner { animation: none; } }
+.trace-scroll{overflow-x:auto;max-width:100%}.trace-table{border-collapse:collapse;font-size:.85rem;min-width:100%}.trace-table th,.trace-table td{border:1px solid #8b78b566;padding:4px 6px;text-align:left;vertical-align:top;word-break:break-word;max-width:28ch}.trace-section pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem}

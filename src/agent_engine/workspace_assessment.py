@@ -83,3 +83,14 @@ def remove_no_match_task(conn,principal,repo,job_id):
     if set(body)!={'confirm'} or body['confirm'] is not True:raise EngineError('confirmation_required')
     from .result_assessment import remove_no_match
     return remove_no_match(conn,principal,job)
+
+
+@admin.route('/workspace/executions/<job_id>/trace', methods=['GET'])
+@endpoint('jobs:read')
+def execution_trace(conn,principal,repo,job_id):
+    """Read-only operation 13 traceability built from what Agents persisted."""
+    arguments()
+    if principal.kind!='SESSION':raise EngineError('reviewer_session_required',403)
+    principal.require('results:read')
+    from .op13_trace import build
+    return {'trace':build(conn,repo.job(identifier(job_id)))}
