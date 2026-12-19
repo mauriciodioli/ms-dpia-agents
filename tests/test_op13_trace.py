@@ -420,6 +420,7 @@ class OperationThirteenPresentation(OperationThirteenTrace):
         self.assertEqual(entry['assessment']['manager_decision'], 'ACCEPT')
         self.assertEqual(entry['state'], 'COMPLETED')
         self.assertEqual(json.loads(entry['text'])['product_ids'], [100])
+        self.assertEqual(plan['operations']['12']['state'], 'WAITING_DEPENDENCY')  # op 12 projected, no microsite yet
         script = (Path(__file__).resolve().parent.parent.parent / 'dpia-scraping-b2b' / 'src' / 'static' / 'intent-chat-gate.js')
         if script.exists():  # B2B renders SATISFIED with its own label
             self.assertIn("SATISFIED:'Objetivo satisfecho'", script.read_text(encoding='utf-8'))

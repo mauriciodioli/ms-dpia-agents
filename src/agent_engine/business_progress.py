@@ -470,6 +470,9 @@ def _project(conn, schedule):
         'waiting_for': [operation for operation in (CONTENT, PUBLICATION)
                         if not _dependency_ready(operations.get(str(operation), {}), operation)],
         'can_continue': False, 'error': 'business_video_sponsorship_unavailable'}
+    # Operation 12: Bot421 cart and checkout, verified read-only (never configured by Agents).
+    from .business_cart import entry as cart_entry
+    operations['12'] = cart_entry(conn, operations)
     # A rejected AI request is an operational wait, not a failed business.
     # Keep the terminal execution and its evidence intact; manual continuation
     # follows the existing eligibility/idempotency checks above.
