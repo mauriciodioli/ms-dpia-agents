@@ -1713,6 +1713,19 @@
           overview.append(node('p',operation+' · '+(states[entry.state]||entry.state||'Pendiente')));
         }
         host.append(overview);
+        for(const execution of data.business.executions||[]){
+          if(!execution.failure_details)continue;
+          const failure=execution.failure_details;
+          const detail=node('details');detail.dataset.businessTask='failure-'+execution.id;
+          detail.open=openTasks.has(detail.dataset.businessTask);
+          detail.append(node('summary','Diagnóstico de operación '+(execution.operation_id||13)+' · '+(failure.code||'Error')),
+            node('p','Paso: '+(failure.step||'No identificado')),
+            node('p','Motivo: '+(failure.code||'No registrado')));
+          for(const item of failure.validation_errors||[]){
+            detail.append(node('p','Campo: '+(item.path||'/')+' · Regla: '+(item.rule||'desconocida')));
+          }
+          host.append(detail);
+        }
         for(const task of data.tasks||[]){
           const detail=node('details');detail.dataset.businessTask=task.id;detail.open=openTasks.has(task.id);
           detail.append(node('summary',task.tool+' · '+(states[task.state]||task.state)));
