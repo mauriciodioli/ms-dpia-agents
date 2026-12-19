@@ -139,6 +139,11 @@ def public_failure(job):
     if not isinstance(stored, dict):
         return None
     record = {key: stored[key] for key in FAILURE_FIELDS if key in stored}
+    if isinstance(stored.get('pending'), list):
+        record['pending'] = [item for item in stored['pending'] if isinstance(item, str)][:30]
+    if isinstance(stored.get('coverage'), dict):
+        record['coverage'] = {key: stored['coverage'][key] for key in ('cobertura', 'confirmados', 'total', 'minimo')
+                              if key in stored['coverage']}
     record['validation_errors'] = [{'path': item.get('path'), 'rule': item.get('rule')}
                                    for item in stored.get('validation_errors') or [] if isinstance(item, dict)]
     return record

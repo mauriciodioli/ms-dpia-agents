@@ -17,6 +17,12 @@
     '/billing': 'Billing & Analytics'
   };
   const states = {
+    COMPLETED: 'Completada',
+    PENDING: 'Pendiente',
+    WAITING_DEPENDENCY: 'Esperando paso anterior',
+    LEASED: 'En proceso',
+    SUCCEEDED: 'Exitoso',
+    TIMED_OUT: 'Tiempo agotado',
     ENABLED: 'Habilitado',
     DISABLED: 'Deshabilitado',
     IDLE: 'Sin actividad',
@@ -1712,6 +1718,16 @@
         for(const item of invalid)list.append(node('li','Campo '+(item.path||'/')+' · Regla '+(item.rule||'desconocida')));
         panel.append(list);
       }else panel.append(node('p','No hay campos inválidos registrados para este error.','help'));
+      if(failure.coverage&&failure.coverage.total){
+        const c=failure.coverage;
+        panel.append(node('p','Datos confirmados: '+c.confirmados+' de '+c.total+' ('+Math.round(Number(c.cobertura)*100)+'%). Mínimo para guardar: '+Math.round(Number(c.minimo)*100)+'%.'));
+      }
+      if((failure.pending||[]).length){
+        panel.append(node('h5','Datos pendientes'));
+        const list=node('ul');
+        for(const item of failure.pending)list.append(node('li',item));
+        panel.append(list);
+      }
       out.push(panel);
     }
     for(const task of data.tasks||[]){
