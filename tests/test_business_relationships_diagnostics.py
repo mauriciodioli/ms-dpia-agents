@@ -251,17 +251,17 @@ class OperationThirteenDiagnosticsFlow(unittest.TestCase):
                                'proveedor': 'Proveedor no registrado', 'precio': '10', 'moneda': 'ARS',
                                'evidencia_precio': ''}],
                  'productos': [{'catalogo_elemento_id': 5, 'recursos': [
-                     {'nombre': 'Harina', 'cantidad': '0.5', 'evidencia_cantidad': ''}]}], 'pendientes': []}
+                     {'nombre': 'Harina', 'cantidad': '0', 'evidencia_cantidad': ''}]}], 'pendientes': []}
         _, _, job_id, draft_id = self.fail_operation_thirteen(draft)
         data = self.assessment(self.client, job_id)
         failure = data['business']['failure_details']
         self.assertEqual(failure['code'], 'business_relationships_pending')
-        self.assertEqual(failure['pending'], ['Proveedor sin comercio_id confirmado: Proveedor no registrado',
-                                              'Recurso pendiente: Harina', 'Composición pendiente: Pan'])
-        self.assertEqual(failure['coverage'], {'cobertura': '0.00', 'confirmados': 0, 'total': 2, 'minimo': '0.8'})
+        self.assertEqual(failure['pending'], ['Cantidad no válida: Pan · Harina', 'Composición pendiente: Pan',
+                                              'Proveedor por registrar en Business: Harina (Proveedor no registrado)'])
+        self.assertEqual(failure['coverage'], {'cobertura': '0.50', 'confirmados': 1, 'total': 2, 'minimo': '0.8'})
         joined = '\n'.join(render(data))
-        self.assertIn('Datos confirmados: 0 de 2 (0%). Mínimo para guardar: 80%.', joined)
-        self.assertIn('Recurso pendiente: Harina', joined)
+        self.assertIn('Datos confirmados: 1 de 2 (50%). Mínimo para guardar: 80%.', joined)
+        self.assertIn('Proveedor por registrar en Business: Harina', joined)
 
     def test_other_operations_keep_their_view(self):
         with self.engine.begin() as conn:
@@ -333,8 +333,7 @@ def test_normalize_draft_repairs_representation_without_inventing_values():
     resource = draft['recursos'][0]
     assert (resource['comercio_id'], resource['precio'], resource['moneda'], resource['tipo']) == \
         (12, '1.5', 'ARS', 'materia_prima')
-    assert len(draft['recursos']) == 1
-    assert 'Proveedor sin comercio_id confirmado: Sin confirmar' in draft['pendientes']
+    assert len(draft['recursos']) == 2 and draft['recursos'][1]['comercio_id'] is None  # kept, supplier to register
     assert draft['productos'][0] == {'catalogo_elemento_id': 5, 'recursos': [
         {'nombre': 'Harina', 'cantidad': '0.25', 'evidencia_cantidad': ''}]}
     assert len(draft['pendientes'][0]) == 250
@@ -378,7 +377,7 @@ def line(name, quantity):
     return {'nombre': name, 'cantidad': quantity, 'evidencia_cantidad': ''}
 
 
-def test_eighty_percent_confirmed_is_written_and_the_rest_stays_pending():
+def test_resources_and_recipes_are_written_without_a_registered_supplier():
     proposal = valid_draft(
         recursos=[resource('Harina', 'Molino Norte', 1, '1200.50'), resource('Sal', 'Sal Fina SA', 2, '300'),
                   resource('Levadura', 'Levaduras Sur', 3, '950'), resource('Aceite', 'Aceites Centro', 4, '2100'),
@@ -387,9 +386,12 @@ def test_eighty_percent_confirmed_is_written_and_the_rest_stays_pending():
                    {'catalogo_elemento_id': 6, 'recursos': [line('Azúcar', '0.1'), line('Manteca', '0.2')]}])
     payload, pending, report = build_payload(context(), proposal, {}, {5: {}, 6: {}}, SUPPLIERS)
     assert payload is not None
-    assert (report['confirmados'], report['total'], report['cobertura']) == (8, 10, '0.80')
-    assert pending == ['Proveedor sin comercio_id confirmado: Lácteos X', 'Recurso pendiente: Manteca']
-    assert {row['referencia'] for row in payload['datos']['recursos']} == {'harina', 'sal', 'azúcar'}
+    assert (report['confirmados'], report['total'], report['cobertura']) == (10, 10, '1.00')
+    assert pending == ['Proveedor por registrar en Business: Manteca (Lácteos X)']
+    assert report['proveedores_por_registrar'] == 1
+    written = {row['referencia']: row for row in payload['datos']['recursos']}
+    assert set(written) == {'harina', 'sal', 'azúcar', 'manteca'}
+    assert written['manteca']['proveedores'] == [] and written['harina']['proveedores'][0]['comercio_id'] == 1
     assert [p['catalogo_elemento_id'] for p in payload['datos']['productos']] == [5, 6]
     assert {'producto': 'Pan', 'recurso': 'Harina', 'cantidad': '0.5'} in report['cantidades_estimadas']
     assert report['origen_precios']['harina'] == 'operacion_7'  # 1.200,50 matched without a literal quote
@@ -397,16 +399,51 @@ def test_eighty_percent_confirmed_is_written_and_the_rest_stays_pending():
 
 def test_below_threshold_keeps_blocking_with_the_pending_list():
     proposal = valid_draft(
-        recursos=[resource('Harina', 'Molino Norte', 1, '1200.50'), resource('Manteca', 'Lácteos X', 99, '5000'),
-                  resource('Crema', 'Lácteos X', 98, '4000')],
-        productos=[{'catalogo_elemento_id': 5, 'recursos': [line('Harina', '0.5'), line('Manteca', '0.2')]}])
+        recursos=[resource('Harina', 'Molino Norte', 1, '1200.50'), resource('Sal', 'Sal Fina SA', 2, '300')],
+        productos=[{'catalogo_elemento_id': 5, 'recursos': [line('Harina', '0.5'), line('Sal', '0')]}])
     payload, pending, report = build_payload(context(), proposal, {}, {5: {}, 6: {}}, SUPPLIERS)
-    assert payload is None and report['cobertura'] < report['minimo']
-    assert 'Composición pendiente: Facturas' in pending
+    # 2 resources + 1 valid line of 2 + Facturas missing: 3 of 5 = 60%
+    assert payload is None and (report['confirmados'], report['total']) == (3, 5)
+    assert 'Composición pendiente: Facturas' in pending and 'Cantidad no válida: Pan · Sal' in pending
+
+
+def test_eighty_percent_writes_the_confirmed_part():
+    lines5 = [line(name, '0.1') for name in ('Harina', 'Sal', 'Levadura', 'Aceite')]
+    proposal = valid_draft(
+        recursos=[resource('Harina', 'Molino Norte', 1, '1200.50'), resource('Sal', 'Sal Fina SA', 2, '300'),
+                  resource('Levadura', 'Levaduras Sur', 3, '950'), resource('Aceite', 'Aceites Centro', 4, '2100')],
+        productos=[{'catalogo_elemento_id': 5, 'recursos': lines5},
+                   {'catalogo_elemento_id': 6, 'recursos': [line('Harina', '0.2'), line('Sal', '0')]}])
+    payload, pending, report = build_payload(context(), proposal, {}, {5: {}, 6: {}}, SUPPLIERS)
+    # 4 resources + 5 valid lines of 6 = 9 of 10
+    assert (report['confirmados'], report['total'], report['cobertura']) == (9, 10, '0.90')
+    assert payload is not None and pending == ['Cantidad no válida: Facturas · Sal']
 
 
 def test_price_absent_from_supplier_evidence_stays_pending():
     proposal = valid_draft(recursos=[resource('Harina', 'Molino Norte', 1, '999')],
                            productos=[{'catalogo_elemento_id': 5, 'recursos': [line('Harina', '1')]}])
+    proposal['productos'].append({'catalogo_elemento_id': 6, 'recursos': [line('Harina', '1')]})
     payload, pending, _ = build_payload(context(), proposal, {}, {5: {}, 6: {}}, SUPPLIERS)
-    assert payload is None and 'Precio de proveedor sin evidencia: Harina' in pending
+    assert pending == ['Precio de proveedor sin evidencia: Harina']
+    assert payload['datos']['recursos'][0]['proveedores'] == []  # resource kept, unsupported price not written
+
+
+def test_supplier_less_write_passes_readback_and_missing_payload():
+    from agent_engine.business_relationships import missing_payload, verify
+    existing = {11: {'id': 11, 'nombre': 'Harina', 'unidad_medida': 'kg', 'tipo': 'materia_prima', 'activo': True,
+                     'publicacion_id': 9}}
+    proposal = valid_draft(recursos=[dict(resource('Harina', None, None, None), proveedor=None, moneda=None)],
+                           productos=[{'catalogo_elemento_id': 5, 'recursos': [line('Harina', '0.5')]},
+                                      {'catalogo_elemento_id': 6, 'recursos': [line('Harina', '0.2')]}])
+    payload, pending, _ = build_payload(context(), proposal, existing, {5: {}, 6: {}}, [])
+    assert pending == ['Proveedor por registrar en Business: Harina']
+    delta = missing_payload(payload, existing, {5: {}, 6: {}}, [])
+    assert [r['proveedores'] for r in delta['datos']['recursos']] == [[]] and len(delta['datos']['productos']) == 2
+    evidence = {'resources_after': list(existing.values()), 'supplier_after:11': [],
+                'costs_after': [{'producto_id': pid, 'estado_calculo': 'calculado', 'costo_total': '1'} for pid in (5, 6)]}
+    for pid, quantity in ((5, '0.5'), (6, '0.2')):
+        evidence[f'composition:{pid}'] = {'producto_id': pid, 'publicacion_id': 9, 'recursos': [
+            {'recurso_id': 11, 'cantidad': quantity, 'porcentaje_merma': '0', 'activo': True, 'recurso_activo': True}]}
+    verified = verify({'payload': payload, 'publication_id': 9}, evidence)
+    assert verified['resource_ids'] == [11] and verified['product_ids'] == [5, 6]
