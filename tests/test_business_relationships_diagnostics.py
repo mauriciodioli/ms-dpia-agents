@@ -61,12 +61,12 @@ def test_invalid_nested_field_reports_json_path():
 
 def test_pattern_violation_reports_rule_but_not_value():
     proposal = valid_draft(recursos=[{'nombre': 'Harina', 'tipo': 'otro', 'unidad_medida': 'kg', 'comercio_id': 3,
-                                      'proveedor': SECRET_SUPPLIER, 'precio': '1.50', 'moneda': 'usd',
+                                      'proveedor': SECRET_SUPPLIER, 'precio': '1.50', 'moneda': 'US$',
                                       'evidencia_precio': ''}])
     with pytest.raises(EngineError) as raised:
         build_payload({'products': []}, proposal, {}, {}, [])
     assert raised.value.details['validation_errors'] == [{'path': '/recursos/0/moneda', 'rule': 'pattern'}]
-    assert SECRET_SUPPLIER not in str(raised.value.details) and 'usd' not in str(raised.value.details)
+    assert SECRET_SUPPLIER not in str(raised.value.details) and 'US$' not in str(raised.value.details)
 
 
 def test_semantic_rejections_also_report_field_and_rule():
@@ -164,7 +164,7 @@ class OperationThirteenDiagnosticsFlow(unittest.TestCase):
             self.task(conn, job_id, 2, 'costs_before', 'mcp.business.costs',
                       [{'producto_id': 5, 'nombre': 'Pan'}], 'business-mcp')
             draft = {'recursos': [{'nombre': 'Harina', 'tipo': 'otro', 'unidad_medida': 'kg', 'comercio_id': 3,
-                                   'proveedor': SECRET_SUPPLIER, 'precio': '1.50', 'moneda': 'usd',
+                                   'proveedor': SECRET_SUPPLIER, 'precio': '1.50', 'moneda': 'US$',
                                    'evidencia_precio': ''}],
                      'productos': [], 'pendientes': [], 'nota': SECRET_NOTE}
             draft_id = self.task(conn, job_id, 3, 'draft', 'openai.analysis', draft, 'openai')
@@ -228,7 +228,7 @@ class OperationThirteenDiagnosticsFlow(unittest.TestCase):
 
         # No provider content leaves the server.
         served = json.dumps(first)
-        for secret in (SECRET_SUPPLIER, SECRET_NOTE, 'usd'):
+        for secret in (SECRET_SUPPLIER, SECRET_NOTE, 'US$'):
             self.assertNotIn(secret, served)
 
         # 3. Presentation: the real renderer from agents-workspace.js.
@@ -296,3 +296,42 @@ def test_both_agents_dialogs_use_the_persisted_diagnostic():
     result_dialog = source[source.index('async function assessedResult'):]
     assert 'businessDiagnostics(data,openTasks)' in result_dialog
     assert 'data.business.executions' not in source  # the PR's unreachable branch is gone
+
+
+# --- representation-only repairs before strict validation --------------------
+
+def test_normalize_draft_repairs_representation_without_inventing_values():
+    from agent_engine.business_relationships import DRAFT, normalize_draft
+    from agent_engine.contracts import validate
+    raw = {'recursos': [
+               {'nombre': 'Harina', 'tipo': 'Materia Prima', 'unidad_medida': 'kg', 'comercio_id': '12',
+                'proveedor': 'Molino', 'precio': 1.5, 'moneda': 'ars ', 'evidencia_precio': None},
+               {'nombre': 'Sal', 'tipo': 'otro', 'unidad_medida': 'kg', 'comercio_id': None,
+                'proveedor': 'Sin confirmar', 'precio': '2', 'moneda': 'ARS', 'evidencia_precio': ''}],
+           'productos': [{'catalogo_elemento_id': '5',
+                          'recursos': [{'nombre': 'Harina', 'cantidad': 0.25, 'evidencia_cantidad': None}]}],
+           'pendientes': ['x' * 300]}
+    draft = normalize_draft(raw)
+    validate(DRAFT, draft)
+    resource = draft['recursos'][0]
+    assert (resource['comercio_id'], resource['precio'], resource['moneda'], resource['tipo']) == \
+        (12, '1.5', 'ARS', 'materia_prima')
+    assert len(draft['recursos']) == 1
+    assert 'Proveedor sin comercio_id confirmado: Sin confirmar' in draft['pendientes']
+    assert draft['productos'][0] == {'catalogo_elemento_id': 5, 'recursos': [
+        {'nombre': 'Harina', 'cantidad': '0.25', 'evidencia_cantidad': ''}]}
+    assert len(draft['pendientes'][0]) == 250
+    assert raw['recursos'][0]['precio'] == 1.5  # the stored draft is not mutated
+
+
+def test_normalize_draft_leaves_real_contract_violations_for_the_diagnostic():
+    from agent_engine.business_relationships import normalize_draft
+    proposal = valid_draft(recursos=[{'nombre': 'Gas', 'tipo': 'combustible', 'unidad_medida': 'm3',
+                                      'comercio_id': 4, 'proveedor': 'P', 'precio': '1e3', 'moneda': 'ARS',
+                                      'evidencia_precio': '', 'extra': 1}])
+    with pytest.raises(EngineError) as raised:
+        build_payload({'products': []}, normalize_draft(proposal), {}, {}, [])
+    rules = {(item['path'], item['rule']) for item in raised.value.details['validation_errors']}
+    assert ('/recursos/0/tipo', 'enum') in rules
+    assert ('/recursos/0/precio', 'pattern') in rules
+    assert ('/recursos/0', 'additionalProperties') in rules
