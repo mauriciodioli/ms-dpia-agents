@@ -560,6 +560,10 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
                 raise EngineError('business_relationships_catalog_unverified', 409)
             context.update(payload=previous['payload'], write_confirmed=previous.get('write_confirmed', False),
                            skill=previous['skill'], target=previous['target'])
+            # Keep the analysis summary and origin so a retry stays traceable.
+            context.update(inherited_from_job=entry.get('job_id'), coverage=previous.get('coverage') or {},
+                           pending=previous.get('pending') or [],
+                           no_write_required=previous.get('no_write_required', False))
             if 'write_payload' in previous:
                 context['write_payload'] = previous['write_payload']
         else:

@@ -115,7 +115,7 @@ class OperationThirteenTrace(unittest.TestCase):
         with self.engine.connect() as conn:
             return {table.name: conn.execute(select(func.count()).select_from(table)).scalar() for table in TABLES}
 
-    def accepted_without_write(self):
+    def accepted_without_write(self, historical=True):
         """Verified ACCEPT where every relationship already existed: initialize is skipped."""
         payload = {'publicacion_id': 1521, 'datos': {'clave_idempotencia': 'agents-op13-k1',
             'recursos': [{'referencia': 'r1', 'nombre': 'Harina', 'unidad_medida': 'kg',
@@ -152,12 +152,20 @@ class OperationThirteenTrace(unittest.TestCase):
             snapshot = {'business_relationships': workflow,
                         'manager_latest_decision': {'task_id': last, 'decision': 'ACCEPT',
                                                     'reason': 'BUSINESS_RELATIONSHIPS_PERSISTED'}}
-            # The stored assessment comes from the real classifier.
-            snapshot['result_assessment'] = classification({'configuration_snapshot': snapshot}, {'items': []})
+            # Stored before the fix, or produced by the real (fixed) classifier.
+            snapshot['result_assessment'] = ({'result_classification': 'INSUFFICIENT_EVIDENCE', 'manager_decision': 'ACCEPT',
+                'reason_code': 'BUSINESS_RELATIONSHIPS_PERSISTED', 'review_required': True, 'requirements_pending': [],
+                'requirements_satisfied': [], 'classification_reason': 'No hay una evaluación suficiente del cumplimiento del objetivo.',
+                'result_id': 'res-1'} if historical else {**classification({'configuration_snapshot': snapshot}, {'items': []}),
+                                                       'result_id': 'res-1'})
+            conn.execute(m.results.insert().values(id='res-1', owner_id=99, job_id=job_id, version=1,
+                schema_version='agents.result.v1', evidence_status='UNVERIFIED', created_at=now_utc(),
+                payload={'schema_version': 'agents.result.v1', 'summary': '[]', 'findings': [], 'sources': [],
+                         'warnings': ['Respuesta de una herramienta MCP autorizada; costos no informados por el proveedor.']}))
             conn.execute(m.jobs.update().where(m.jobs.c.id == job_id).values(configuration_snapshot=snapshot))
         return older, job_id
 
-    def test_accept_shown_as_insufficient_evidence_is_located_and_write_skip_reported(self):
+    def test_historical_insufficient_evidence_is_shown_corrected_and_write_skip_reported(self):
         older, job_id = self.accepted_without_write()
         before = self.counts()
         trace = self.trace(job_id)
@@ -166,13 +174,12 @@ class OperationThirteenTrace(unittest.TestCase):
         agents = trace['agents']
         self.assertEqual((agents['decision_manager'], agents['motivo_decision']),
                          ('ACCEPT', 'BUSINESS_RELATIONSHIPS_PERSISTED'))
-        self.assertEqual(agents['clasificacion_mostrada'], 'INSUFFICIENT_EVIDENCE')
-        self.assertIn('sin categoría propia', agents['clasificacion_esperada'])
+        self.assertEqual(agents['clasificacion_guardada'], 'INSUFFICIENT_EVIDENCE')
+        self.assertEqual(agents['clasificacion_mostrada'], 'SATISFIED')
+        self.assertIn('antes de la corrección', agents['nota_clasificacion'])
         self.assertEqual(agents['cobertura']['confirmados'], 17)
-        self.assertEqual(trace['flujo_interrumpido_en'], 'Presentación coherente con la decisión')
-        self.assertTrue(all(stage['ok'] for stage in trace['etapas'][:-1]))
-        self.assertTrue(any(err['servicio'] == 'Agents' and 'BUSINESS_RELATIONSHIPS_PERSISTED' in err['detalle']
-                            for err in trace['errores']))
+        self.assertIsNone(trace['flujo_interrumpido_en'])
+        self.assertTrue(all(stage['ok'] for stage in trace['etapas']))
 
         self.assertTrue(trace['business_mcp']['business_initialize'].startswith('Omitido'))
         self.assertEqual([step['herramienta'] for step in trace['dispatcher']],
@@ -352,10 +359,96 @@ class OperationThirteenTraceLog(OperationThirteenTrace):
         _, accepted = self.accepted_without_write()
         with self.engine.begin() as conn:
             job = conn.execute(select(m.jobs).where(m.jobs.c.id == accepted)).mappings().one()
-            persist(conn, job, 'result-1', {'items': []})
+            persist(conn, job, 'res-1', {'items': []})
         classified = [row for row in self.lines(accepted) if row['phase'] == 'CLASSIFICATION']
-        self.assertEqual(classified[0]['status'], 'INSUFFICIENT_EVIDENCE')
+        self.assertEqual(classified[0]['status'], 'SATISFIED')
         self.assertEqual(classified[0]['detail']['reason_code'], 'BUSINESS_RELATIONSHIPS_PERSISTED')
         served = self.trace(accepted)['registro']
         self.assertTrue(served['disponible'])
         self.assertEqual([line['phase'] for line in served['lineas']], ['CLASSIFICATION'])
+
+
+class OperationThirteenPresentation(OperationThirteenTrace):
+    """Fixed classification, readable result, retries and what B2B receives."""
+
+    def assessment(self, job_id):
+        response = self.client.get('/workspace/executions/' + job_id + '/assessment', headers=HEADERS)
+        self.assertEqual(response.status_code, 200, response.json)
+        return response.json['assessment']
+
+    def test_new_classification_is_satisfied_without_human_review(self):
+        _, job_id = self.accepted_without_write(historical=False)
+        data = self.assessment(job_id)
+        self.assertEqual(data['result_classification'], 'SATISFIED')
+        self.assertFalse(data['review_required'])
+        self.assertEqual(data['review_status'], 'NOT_REQUIRED')
+        self.assertIn('quedaron registradas en Business', data['classification_reason'])
+
+    def test_historical_result_is_corrected_on_read_and_unblocks_delivery(self):
+        from agent_engine.result_assessment import human_review_allows_delivery
+        _, job_id = self.accepted_without_write(historical=True)
+        data = self.assessment(job_id)
+        self.assertEqual(data['result_classification'], 'SATISFIED')
+        self.assertFalse(data['review_required'])
+        with self.engine.connect() as conn:
+            job = conn.execute(select(m.jobs).where(m.jobs.c.id == job_id)).mappings().one()
+            stored = job['configuration_snapshot']['result_assessment']['result_classification']
+        self.assertEqual(stored, 'INSUFFICIENT_EVIDENCE')  # nothing rewritten on read
+        self.assertTrue(human_review_allows_delivery(job))
+
+    def test_result_shows_verified_relationships_instead_of_raw_last_read(self):
+        _, job_id = self.accepted_without_write()
+        result = self.assessment(job_id)['result']
+        self.assertNotEqual(result['summary'], '[]')
+        self.assertIn('publicación 1521', result['summary'])
+        self.assertIn('1 productos (100)', result['summary'])
+        self.assertIn('Cobertura: 0.85', result['summary'])
+        self.assertIn('Queso: sin precio confirmado', result['summary'])
+        self.assertIn('agents-op13-k1', result['summary'])
+        self.assertEqual(result['warnings'], [])
+
+    def test_b2b_progress_receives_the_corrected_assessment(self):
+        from agent_engine.business_progress import _project
+        _, job_id = self.accepted_without_write()
+        with self.engine.connect() as conn:
+            child = conn.execute(select(m.jobs.c.schedule_id).where(m.jobs.c.id == job_id)).scalar()
+            root_id = conn.execute(select(m.schedules.c.definition).where(m.schedules.c.id == child)).scalar()['business_content_parent']
+            root = conn.execute(select(m.schedules).where(m.schedules.c.id == root_id)).mappings().one()
+            plan = _project(conn, root)
+        entry = plan['operations'][str(RELATIONSHIPS)]
+        self.assertEqual(entry['assessment']['result_classification'], 'SATISFIED')
+        self.assertEqual(entry['assessment']['manager_decision'], 'ACCEPT')
+        self.assertEqual(entry['state'], 'COMPLETED')
+        self.assertEqual(json.loads(entry['text'])['product_ids'], [100])
+        script = (Path(__file__).resolve().parent.parent.parent / 'dpia-scraping-b2b' / 'src' / 'static' / 'intent-chat-gate.js')
+        if script.exists():  # B2B renders SATISFIED with its own label
+            self.assertIn("SATISFIED:'Objetivo satisfecho'", script.read_text(encoding='utf-8'))
+
+    def test_retry_is_recognized_and_earlier_write_is_attributed(self):
+        self.business_tables(operations=['agents-op13-k1'])
+        first_job, job_id = self.accepted_without_write()
+        with self.engine.begin() as conn:
+            first_schedule = conn.execute(select(m.jobs.c.schedule_id).where(m.jobs.c.id == job_id)).scalar()
+            root = conn.execute(select(m.schedules.c.definition).where(m.schedules.c.id == first_schedule)).scalar()['business_content_parent']
+            # The earlier attempt on the same schedule ran the draft and the write.
+            self.task(conn, first_job, 0, 'draft', 'openai.analysis', {'recursos': []}, 'openai')
+            self.task(conn, first_job, 1, 'initialize', 'mcp.init', {'estado': 'completado', 'publicacion_id': 1521})
+            # The retry lives on a new schedule under the same root, with the inherited payload.
+            retry_schedule = self.schedule(conn, {'business_content_parent': root, 'business_operation_id': RELATIONSHIPS})
+            conn.execute(m.jobs.update().where(m.jobs.c.id == job_id).values(schedule_id=retry_schedule))
+            conn.execute(m.tasks.delete().where(m.tasks.c.job_id == job_id, m.tasks.c.input_snapshot['business_step'].as_string() == 'draft'))
+            snap = conn.execute(select(m.jobs.c.configuration_snapshot).where(m.jobs.c.id == job_id)).scalar()
+            workflow = dict(snap['business_relationships'])
+            workflow.pop('draft'); workflow.pop('no_write_required')
+            conn.execute(m.jobs.update().where(m.jobs.c.id == job_id).values(
+                configuration_snapshot={**snap, 'business_relationships': workflow}))
+        trace = self.trace(job_id)
+        self.assertTrue(trace['reintento']['es_reintento'])
+        self.assertEqual(trace['reintento']['borrador_en'], first_job)
+        self.assertEqual(trace['reintento']['escritura_en'], first_job)
+        self.assertIn('intento anterior', trace['business_mcp']['business_initialize'])
+        self.assertTrue(trace['etapas'][0]['ok'])
+        self.assertIsNone(trace['flujo_interrumpido_en'])
+        self.assertFalse(any('no hay paso initialize' in err['detalle'] for err in trace['errores']))
+        self.assertEqual([run['id'] for run in trace['ejecuciones']], [first_job, job_id])
+        self.assertEqual([run['esta'] for run in trace['ejecuciones']], [False, True])
