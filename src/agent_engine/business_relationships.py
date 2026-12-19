@@ -192,7 +192,15 @@ def build_payload(context, proposal, resources, costs, suppliers):
     try:
         validate(DRAFT, proposal)
     except EngineError:
-        raise EngineError('business_relationships_invalid_plan', 422) from None
+        # Report the schema location and violated rule, never the untrusted
+        # proposal value (which may contain supplier or customer information).
+        from jsonschema import Draft202012Validator
+        errors = sorted(Draft202012Validator(DRAFT).iter_errors(proposal),
+                        key=lambda error: (tuple(str(p) for p in error.absolute_path), error.validator))
+        details = {'validation_errors': [
+            {'path': '/' + '/'.join(str(p) for p in error.absolute_path),
+             'rule': str(error.validator)} for error in errors[:20]]}
+        raise EngineError('business_relationships_invalid_plan', 422, details=details) from None
     products = _rows(context['products'], 'id')
     requested = _rows(proposal['productos'], 'catalogo_elemento_id')
     pending = list(proposal['pendientes'])
