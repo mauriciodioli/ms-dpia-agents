@@ -549,6 +549,9 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
         from .skills import resolve
         context = context_from_plan(plan['operations'])
         context['business_id'] = root
+        located = schedule['definition'].get('business_publication_context') or publication_context or {}
+        context['supplier_scope'] = {'ambito': located.get('scope'), 'categoria_id': located.get('categoria_id'),
+                                     'ciudad': located.get('city')}
         old = conn.execute(select(m.jobs.c.configuration_snapshot).where(
             m.jobs.c.owner_id == owner, m.jobs.c.id == entry.get('job_id'))).scalar() or {}
         previous = old.get('business_relationships', {})
