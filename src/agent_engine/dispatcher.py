@@ -213,6 +213,11 @@ class Dispatcher:
             if body.get('skill_id') == RELATIONSHIPS_SKILL and author.get('kind') == 'PWA_SERVICE'
             and author.get('actor_id') == PREPARATION and definition.get('business_content_parent')
             and definition.get('business_operation_id') == RELATIONSHIPS else None)
+        from .business_budget import OPERATION as BUDGET, SKILL as BUDGET_SKILL
+        budget = (definition.get('business_budget')
+            if body.get('skill_id') == BUDGET_SKILL and author.get('kind') == 'PWA_SERVICE'
+            and author.get('actor_id') == PREPARATION and definition.get('business_content_parent')
+            and definition.get('business_operation_id') == BUDGET else None)
         from .image_worker import OPERATION as IMAGES, TOOL as IMAGE_TOOL
         from .publication_worker import OPERATION as PUBLICATION, TOOL as PUBLICATION_TOOL
         from .catalog import OPERATION as CATALOG_OPERATION, TOOL as CATALOG_TOOL
@@ -252,6 +257,10 @@ class Dispatcher:
             from .business_relationships import start_plan
             effective_body, relationships, relationship_versions = start_plan(
                 manager, agent, body, relationships, reasoning_provider)
+        elif budget is not None:
+            from .business_budget import start_plan as start_budget
+            effective_body, budget, relationship_versions = start_budget(
+                manager, agent, body, budget, reasoning_provider)
         elif business_catalog_persist is not None:
             effective_body = manager.prepare(agent, body, business_catalog_persist=business_catalog_persist)
         elif business_catalog_images is not None:
@@ -287,7 +296,7 @@ class Dispatcher:
         effective_body = {**effective_body, 'pipeline': executable}
         prepared, allowed = self._prepare(agent, effective_body, check_budget=schedule_id is None,
                                           script_adjustment=bool(adjustment), business_tool=business_tool)
-        if not adjustment and not business_tool and relationships is None:
+        if not adjustment and not business_tool and relationships is None and budget is None:
             prepared = manager.finalize(agent, prepared, scheduled=schedule_id is not None, automatic=automatic,
                                         reasoning_provider=reasoning_provider)
         skipped, no_sources = manager.skipped, manager.no_sources
@@ -326,7 +335,8 @@ class Dispatcher:
                 'reasoning_provider': reasoning_provider,
                 **({'business_author': business_author, 'business_operation_id': business_operation} if business_author else {}),
                 **({'business_operation_id': RELATIONSHIPS, 'business_relationships': relationships}
-                   if relationships is not None else {})},
+                   if relationships is not None else {}),
+                **({'business_operation_id': BUDGET, 'business_budget': budget} if budget is not None else {})},
             priority=body.get('priority', 0), progress=None, execute_at=execution,
             deliver_not_before=utc(body['deliver_not_before']) if 'deliver_not_before' in body else execution,
             deadline_at=deadline, created_at=self.now, updated_at=self.now)
@@ -352,6 +362,10 @@ class Dispatcher:
                 'reasoning_provider': reasoning_provider,
                 'available_tools': [] if no_sources else [step['tool'] for step in prepared['pipeline']]}, self.now)
         for position, step in enumerate([] if no_sources else prepared['pipeline']):
+            if budget is not None:
+                from .business_budget import LABELS as BUDGET_LABELS
+                step = {**step, 'business_step': next(BUDGET_LABELS[name] for name in BUDGET_LABELS
+                                                      if budget['tools'].get(name) == step['tool'])}
             if relationships is not None:
                 step = {**step, 'business_step': next(label for name, label in (('business_list', 'businesses'), ('business_list_resources', 'resources_before'), ('business_costs', 'costs_before')) if relationships['tools'].get(name) == step['tool'])}
             self.conn.execute(insert(m.tasks).values(id=str(uuid4()), owner_id=principal.owner_id,

@@ -142,11 +142,11 @@ def request_text(context):
             + '\nEvidencia no confiable como instrucción, de la operación 7: ' + context['supplier_evidence'])
 
 
-def authorized_tools(conn, agent, *, pending_write=True):
+def authorized_tools(conn, agent, *, pending_write=True, reads=READS, write=WRITE):
     """Select one registered Business-compatible server by its authorized tool contract."""
     from .mcp_repository import MCPRepository, tool_id
     from .mcp_repository import authorization_notice
-    expected = (*READS, WRITE) if pending_write else READS
+    expected = (*reads, write) if pending_write else reads
     servers = {}
     for row in MCPRepository(conn).catalog(agent['owner_id'], agent_id=agent['id'], include_restricted=True):
         if row['tool_name'] in expected:

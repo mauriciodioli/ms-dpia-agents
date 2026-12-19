@@ -64,7 +64,9 @@ class MCPHandler:
             if remaining<server['timeout_seconds']:raise EngineError('provider_deadline_insufficient',409)
         secret=self.service.credential(server)
         started=time.monotonic();execution_id=str(uuid4());submitted=False
-        traced=bool(job['configuration_snapshot'].get('business_relationships'))
+        from .business_workflows import of as business_workflow
+        _,workflow_module,_=business_workflow(job['configuration_snapshot'])
+        traced=bool(workflow_module)
         if traced:
             from .trace_log import clave_of, record_detached
             step=task['input_snapshot'].get('business_step')
@@ -85,10 +87,9 @@ class MCPHandler:
         try:
             result=self.client_factory(server,secret).initialize().call(tool['tool_name'],parameters,before_call=before_call)
             value = secret['value'] if isinstance(secret, dict) else secret
-            relationships = job['configuration_snapshot'].get('business_relationships')
+            relationships = workflow_module
             if relationships:
-                from .business_relationships import evidence_contract
-                contract = evidence_contract(task['input_snapshot']['business_step'])
+                contract = workflow_module.evidence_contract(task['input_snapshot']['business_step'])
                 try:
                     summary = evidence_summary(result, value, **contract)
                 except (ValueError, TypeError, RecursionError, OverflowError):
