@@ -528,6 +528,10 @@ def advance(box, conn, job, task, completed, following):
             box.authorized(conn, job, {'tool_id': future['tool']}, require_provider=True)
     except (EngineError, KeyError) as error:
         decision, reason = 'REJECT', error.code if isinstance(error, EngineError) else 'business_relationships_invalid_evidence'
+        workflow['failure_details'] = {
+            'step': label, 'code': reason,
+            'validation_errors': error.details.get('validation_errors', []) if isinstance(error, EngineError) else [],
+        }
         more = []
     for position, future in enumerate(more, start=task['position'] + len(following) + 1):
         conn.execute(insert(m.tasks).values(id=str(uuid4()), owner_id=job['owner_id'], job_id=job['id'],
