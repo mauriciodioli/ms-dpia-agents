@@ -44,6 +44,25 @@ def execution_assessment(conn,principal,repo,job_id):
                                        for key, value in plan['operations'].items()},
                     }
                     data['tasks'] = [task for task in plan['tasks'] if task['job_id'] == job['id']]
+                    # Same view as the B2B history: every run of this
+                    # operation's registration, failed ones included, with
+                    # its persisted diagnostic and task trail (no outputs).
+                    runs = [run for run in plan['executions'] if run['schedule_id'] == job['schedule_id']]
+                    current = next((run for run in runs if run['id'] == job['id']), None)
+                    data['business']['failure_details'] = current['failure_details'] if current else None
+                    rejected = (data['business']['failure_details'] or {}).get('task_id')
+                    # The rejected provider draft is untrusted content: the
+                    # diagnostic names its fields and rules, never its values.
+                    data['tasks'] = [{**task, 'output': None} if task['id'] == rejected else task
+                                     for task in data['tasks']]
+                    data['business']['executions'] = [{
+                        'id': run['id'], 'current': run['id'] == job['id'], 'operation_id': operation,
+                        'state': run['state'], 'error': run['error'], 'created_at': run['created_at'],
+                        'started_at': run['started_at'], 'finished_at': run['finished_at'],
+                        'duration_seconds': run['duration_seconds'], 'failure_details': run['failure_details'],
+                        'tasks': [{key: task[key] for key in ('id', 'tool', 'state', 'error', 'attempts')}
+                                  for task in run['tasks']],
+                    } for run in runs]
     data['agent_id']=job['agent_id'];data['task_id']=job['legacy_task_id']
     return {'assessment':data}
 

@@ -43,6 +43,11 @@
     'dpia.test.echo': 'Prueba interna (sin APIs)'
   };
   const errors = {
+    business_relationships_invalid_plan: 'La propuesta de OpenAI no cumple el contrato de la operación 13.',
+    business_relationships_invalid_evidence: 'Las lecturas de Business no tienen la forma esperada.',
+    business_relationships_pending: 'Faltan datos confirmados para relacionar productos, insumos y proveedores.',
+    business_relationships_unverified: 'La escritura no pudo verificarse con una lectura posterior.',
+    business_relationships_catalog_unverified: 'El catálogo persistido no coincide con la publicación.',
     insufficient_quota: 'Saldo o cuota del proveedor de IA agotados. Volvé a intentar cuando haya cuota disponible.',
     VIDEO_COST_NOT_VERIFIABLE:'No se pudo verificar el costo del video. Contactá al administrador para revisar la configuración.',
     VIDEO_COST_RATE_NOT_CONFIGURED:'Falta configurar el valor de un punto en USD.',
@@ -1362,6 +1367,17 @@
     ]) details.append(node('dt', label), node('dd', value));
     host.append(details, node('p', 'Esta corrida no se completó. No hay una respuesta final entregada.', 'help'));
     dialog.showModal();
+    // The diagnostic is persisted with the job: read it again on every open
+    // (also after a reload) instead of relying on the list row.
+    const sequence = assessmentSerial;
+    request(assessmentPath(job.id)).then(fresh => {
+      if (sequence !== assessmentSerial || !dialog.open) return;
+      const diagnostics = businessDiagnostics(fresh.assessment, new Set());
+      if (diagnostics.length) host.append(node('h4', 'Diagnóstico e historial'), ...diagnostics);
+    }).catch(() => {
+      if (sequence === assessmentSerial && dialog.open)
+        host.append(node('p', 'No se pudo cargar el diagnóstico detallado de esta ejecución.', 'help'));
+    });
   }
 
   function jobFailureCell(job) {
@@ -1671,6 +1687,73 @@
     } catch (e) { showError(e, host); }
   }
 
+  // business-diagnostics:start
+  function businessDiagnostics(data,openTasks){
+    const out=[],business=data&&data.business;
+    if(!business)return out;
+    const keep=(detail,key)=>{detail.dataset.businessTask=key;detail.open=openTasks.has(key);return detail;};
+    const seconds=v=>v==null?null:(Math.round(Number(v)*10)/10)+' s';
+    const failure=business.failure_details;
+    if(failure){
+      const panel=node('section',undefined,'panel');panel.dataset.businessFailure=failure.task_id||'job';
+      panel.append(node('h4','Diagnóstico de la falla'));
+      const facts=node('dl');
+      for(const [label,value] of [
+        ['Operación',failure.operation_id||business.operation_id],['Paso',failure.step||'No identificado'],
+        ['Herramienta',failure.tool||'No registrada'],['Tarea',failure.task_id],
+        ['Código',failure.code||'No registrado'],['Descripción',failure.message||errors[failure.code]||'Sin descripción registrada'],
+        ['Datos pendientes',failure.pending_count!=null?String(failure.pending_count):null]
+      ])if(value!=null&&value!=='')facts.append(node('dt',label),node('dd',String(value)));
+      panel.append(facts);
+      const invalid=failure.validation_errors||[];
+      if(invalid.length){
+        panel.append(node('h5','Campos inválidos y reglas de validación'));
+        const list=node('ul');
+        for(const item of invalid)list.append(node('li','Campo '+(item.path||'/')+' · Regla '+(item.rule||'desconocida')));
+        panel.append(list);
+      }else panel.append(node('p','No hay campos inválidos registrados para este error.','help'));
+      out.push(panel);
+    }
+    for(const task of data.tasks||[]){
+      const failed=failure&&failure.task_id===task.id;
+      const detail=keep(node('details'),task.id);
+      detail.append(node('summary',task.tool+' · '+(states[task.state]||task.state)+(failed?' · Paso que falló':'')));
+      for(const attempt of task.attempts||[]){
+        detail.append(node('p',[
+          attempt.number!=null&&'Intento '+attempt.number, attempt.state&&(states[attempt.state]||attempt.state),
+          attempt.provider_id&&'Proveedor '+attempt.provider_id, attempt.worker_id&&'Worker '+attempt.worker_id,
+          attempt.started_at&&'Inicio '+date(attempt.started_at),
+          attempt.finished_at&&'Fin '+date(attempt.finished_at),
+          attempt.duration_seconds!=null&&'Duración '+seconds(attempt.duration_seconds),
+          attempt.error_code&&'Error '+attempt.error_code
+        ].filter(Boolean).join(' · ')));
+      }
+      if(!(task.attempts||[]).length)detail.append(node('p','Sin intentos registrados.','help'));
+      if(failed)detail.append(node('p','La respuesta rechazada del proveedor no se muestra; el diagnóstico indica sus campos y reglas.','help'));
+      else if(task.output?.summary)detail.append(node('p',task.output.summary));
+      out.push(detail);
+    }
+    const runs=business.executions||[];
+    if(runs.length){
+      const history=keep(node('details'),'executions');
+      history.append(node('summary','Historial de ejecuciones de la operación '+business.operation_id+' ('+runs.length+')'));
+      for(const run of runs){
+        const item=node('article');item.dataset.businessExecution=run.id;
+        item.append(node('p',[date(run.started_at||run.created_at),states[run.state]||run.state,
+          run.duration_seconds!=null&&'Duración '+seconds(run.duration_seconds),
+          run.error&&'Código '+run.error,run.current&&'Esta ejecución'].filter(Boolean).join(' · ')));
+        if(run.failure_details)item.append(node('p','Falló en '+(run.failure_details.step||'paso no identificado')+
+          ' · '+(run.failure_details.tool||'herramienta no registrada')+' · '+(run.failure_details.code||'sin código')));
+        for(const task of run.tasks||[])item.append(node('p',task.tool+' · '+(states[task.state]||task.state)+
+          ' · '+(task.attempts||[]).length+' intento(s)'+(task.error?' · Error '+task.error:''),'help'));
+        history.append(item);
+      }
+      out.push(history);
+    }
+    return out;
+  }
+  // business-diagnostics:end
+
   let assessmentSerial=0;
   const outcomeLabels={SATISFIED:'Objetivo satisfecho',PARTIAL:'Resultado parcial',DIVERGENT:'Resultado divergente',INSUFFICIENT_EVIDENCE:'Evidencia insuficiente',NO_MATCH:'Sin coincidencias',TECHNICAL_ERROR:'Error técnico'};
   const reviewLabels={PENDING_REVIEW:'Pendiente de tu revisión',ACCEPTED:'Aceptado por el usuario',REJECTED:'Rechazado por el usuario',NOT_REQUIRED:'No requiere revisión humana'};
@@ -1713,21 +1796,7 @@
           overview.append(node('p',operation+' · '+(states[entry.state]||entry.state||'Pendiente')));
         }
         host.append(overview);
-        for(const task of data.tasks||[]){
-          const detail=node('details');detail.dataset.businessTask=task.id;detail.open=openTasks.has(task.id);
-          detail.append(node('summary',task.tool+' · '+(states[task.state]||task.state)));
-          for(const attempt of task.attempts||[]){
-            detail.append(node('p',[
-              'Worker '+attempt.worker_id, attempt.provider_id,
-              attempt.started_at&&'Inicio '+date(attempt.started_at),
-              attempt.finished_at&&'Fin '+date(attempt.finished_at),
-              attempt.duration_seconds!=null&&attempt.duration_seconds+' s',
-              attempt.error_code
-            ].filter(Boolean).join(' · ')));
-          }
-          if(task.output?.summary)detail.append(node('p',task.output.summary));
-          host.append(detail);
-        }
+        host.append(...businessDiagnostics(data,openTasks));
       }
       scheduleAssessment();
       const details=node('dl');for(const [label,value] of [['Estado técnico',states[data.job_status]||data.job_status],['Clasificación',outcomeLabels[data.result_classification]||'Sin evaluación final'],['Motivo',data.classification_reason],['Decisión del Manager',data.manager_decision||'Sin decisión final'],['Objetivo original',data.objective],['Revisión humana',reviewLabels[data.review_status]],['Revisado por',data.reviewed_by],['Fecha de revisión',data.reviewed_at?date(data.reviewed_at):null],['Motivo de revisión',data.review_reason]])if(value)details.append(node('dt',label),node('dd',value));host.append(details);

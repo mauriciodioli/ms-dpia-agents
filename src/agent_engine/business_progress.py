@@ -130,6 +130,20 @@ def _schedule_error(conn, schedule):
     return (failure or {}).get('reason_code')
 
 
+FAILURE_FIELDS = ('operation_id', 'step', 'task_id', 'tool', 'code', 'message', 'pending_count')
+
+
+def public_failure(job):
+    """Whitelisted projection of a persisted business failure diagnostic."""
+    stored = ((job['configuration_snapshot'] or {}).get('business_relationships') or {}).get('failure_details')
+    if not isinstance(stored, dict):
+        return None
+    record = {key: stored[key] for key in FAILURE_FIELDS if key in stored}
+    record['validation_errors'] = [{'path': item.get('path'), 'rule': item.get('rule')}
+                                   for item in stored.get('validation_errors') or [] if isinstance(item, dict)]
+    return record
+
+
 def execution_details(conn, job, operation_id=None):
     from .repository import public_job
     from .result_assessment import inspect
@@ -169,6 +183,7 @@ def execution_details(conn, job, operation_id=None):
     return {
         **public_job(job), 'schedule_id': job['schedule_id'], 'operation_id': operation_id,
         'error': job['error_code'], 'engine': job['configuration_snapshot'].get('reasoning_provider'),
+        'failure_details': public_failure(job),
         'result_id': assessment['result_id'], 'assessment': assessment, 'tasks': projected,
         'duration_seconds': duration,
         'results': [{**{key: result[key] for key in ('id', 'version', 'evidence_status')},

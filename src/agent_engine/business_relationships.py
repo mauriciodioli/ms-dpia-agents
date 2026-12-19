@@ -5,6 +5,7 @@ import json
 import re
 from uuid import uuid4
 
+from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy import insert, update
 
 from . import models as m
@@ -187,17 +188,82 @@ def _quote(evidence, quote, *values):
     return True
 
 
+
+# Public, fixed descriptions for persisted failure diagnostics. Provider or
+# draft content is never copied into a diagnostic: only schema locations,
+# rule names and these messages.
+FAILURE_MESSAGES = {
+    'business_relationships_invalid_plan': 'La propuesta de OpenAI no cumple el contrato de la operación 13.',
+    'business_relationships_invalid_evidence': 'Las lecturas de Business no tienen la forma esperada.',
+    'business_relationships_pending': 'Faltan datos confirmados para relacionar productos, insumos y proveedores.',
+    'business_relationships_unverified': 'La escritura no pudo verificarse con una lectura posterior.',
+    'business_relationships_catalog_unverified': 'El catálogo persistido no coincide con la publicación.',
+    'business_budget_insufficient': 'El límite de llamadas de herramientas no alcanza para los pasos restantes.',
+    'mcp_authorization_pending': 'Falta autorizar una herramienta de Business.',
+}
+FAILURE_MESSAGE = 'La operación 13 se detuvo antes de completar la relación.'
+MAX_VALIDATION_ERRORS = 20
+_SEGMENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,63}$')
+
+
+def _path(parts):
+    # Only array indexes and schema-shaped names are echoed; any other key
+    # could be untrusted draft content, so it is masked.
+    return '/' + '/'.join(str(part) if isinstance(part, int) or _SEGMENT.match(str(part)) else '*'
+                          for part in parts)
+
+
+def violation(path, rule):
+    return {'path': _path(path), 'rule': rule}
+
+
+def validation_errors(proposal):
+    """Schema locations and violated rules for an invalid draft, without values."""
+    validator = Draft202012Validator(DRAFT, format_checker=FormatChecker())
+    errors = sorted(validator.iter_errors(proposal),
+                    key=lambda error: (tuple(str(part) for part in error.absolute_path), str(error.validator)))
+    return [violation(error.absolute_path, str(error.validator)) for error in errors[:MAX_VALIDATION_ERRORS]]
+
+
+def invalid_plan(status, *violations):
+    return EngineError('business_relationships_invalid_plan', status,
+                       details={'validation_errors': list(violations)})
+
+
+def failure_details(error, label, task, workflow):
+    """Bounded, public diagnostic persisted with the rejected job."""
+    code = error.code if isinstance(error, EngineError) else 'business_relationships_invalid_evidence'
+    details = error.details if isinstance(error, EngineError) else {}
+    items = [item for item in details.get('validation_errors', [])
+             if isinstance(item, dict) and isinstance(item.get('path'), str) and isinstance(item.get('rule'), str)]
+    record = {
+        'operation_id': OPERATION, 'step': str(label)[:120], 'task_id': task['id'], 'tool': task['tool_id'],
+        'code': code, 'message': FAILURE_MESSAGES.get(code, FAILURE_MESSAGE),
+        'validation_errors': [{'path': item['path'][:300], 'rule': item['rule'][:60]}
+                              for item in items[:MAX_VALIDATION_ERRORS]],
+    }
+    if code == 'business_relationships_pending':
+        record['pending_count'] = len(workflow.get('pending') or [])
+    return record
+
+
 def build_payload(context, proposal, resources, costs, suppliers):
     """Bind the untrusted draft to persisted IDs and sourced values before any write."""
     try:
         validate(DRAFT, proposal)
     except EngineError:
-        raise EngineError('business_relationships_invalid_plan', 422) from None
+        # Report the schema location and violated rule, never the untrusted
+        # proposal value (which may contain supplier or customer information).
+        raise EngineError('business_relationships_invalid_plan', 422,
+                          details={'validation_errors': validation_errors(proposal)}) from None
     products = _rows(context['products'], 'id')
     requested = _rows(proposal['productos'], 'catalogo_elemento_id')
     pending = list(proposal['pendientes'])
-    if requested.keys() - products.keys():
-        raise EngineError('business_relationships_invalid_plan', 422)
+    unknown = requested.keys() - products.keys()
+    if unknown:
+        raise invalid_plan(422, *(violation(['productos', index, 'catalogo_elemento_id'], 'catalog_product_exists')
+                                  for index, row in enumerate(proposal['productos'])
+                                  if row['catalogo_elemento_id'] in unknown))
     for product_id in products.keys() - requested.keys():
         pending.append(f'Composición pendiente: {products[product_id]["nombre"]}')
     # Use current names/units from Business for existing resources.
@@ -206,7 +272,13 @@ def build_payload(context, proposal, resources, costs, suppliers):
         raise EngineError('business_relationships_invalid_evidence', 422)
     names = [_normalized(row['nombre']) for row in proposal['recursos']]
     if len(set(names)) != len(names) or '' in names:
-        raise EngineError('business_relationships_invalid_plan', 422)
+        seen_names = set()
+        broken = []
+        for index, name in enumerate(names):
+            if not name or name in seen_names:
+                broken.append(violation(['recursos', index, 'nombre'], 'unique_non_empty_name'))
+            seen_names.add(name)
+        raise invalid_plan(422, *broken)
     valid = {}
     by_commerce = {(row['comercio_id'], _normalized(row.get('nombre_comercio')))
                    for row in suppliers if _identifier(row.get('comercio_id')) and row.get('activo') is True}
@@ -243,7 +315,12 @@ def build_payload(context, proposal, resources, costs, suppliers):
         for item in product['recursos']:
             resource = _normalized(item['nombre'])
             if resource in seen:
-                raise EngineError('business_relationships_invalid_plan', 422)
+                position = next(index for index, row in enumerate(proposal['productos'])
+                                if row['catalogo_elemento_id'] == product_id)
+                line = [index for index, row in enumerate(product['recursos'])
+                        if _normalized(row['nombre']) == resource][-1]
+                raise invalid_plan(422, violation(['productos', position, 'recursos', line, 'nombre'],
+                                                  'unique_product_resource'))
             seen.add(resource)
             if resource not in valid:
                 pending.append(f'Recurso pendiente: {item["nombre"]}')
@@ -513,14 +590,19 @@ def advance(box, conn, job, task, completed, following):
             decision, reason = 'ACCEPT', 'BUSINESS_RELATIONSHIPS_PERSISTED'
         budget(len(more))
         if decision == 'CONTINUE' and not following and not more:
-            raise EngineError('mcp_authorization_pending' if workflow.get('blocked_tools') else 'business_relationships_invalid_plan', 409)
+            if workflow.get('blocked_tools'):
+                raise EngineError('mcp_authorization_pending', 409)
+            raise invalid_plan(409, violation([], 'next_step_required'))
         registry = box.registry.using(conn) if hasattr(box.registry, 'using') else box.registry
         for future in more:
             registry.validate_step(future, set(snapshot['capabilities']))
             box.authorized(conn, job, {'tool_id': future['tool']}, require_provider=True)
     except (EngineError, KeyError) as error:
         decision, reason = 'REJECT', error.code if isinstance(error, EngineError) else 'business_relationships_invalid_evidence'
+        workflow['failure_details'] = failure_details(error, label, task, workflow)
         more = []
+    else:
+        workflow.pop('failure_details', None)
     for position, future in enumerate(more, start=task['position'] + len(following) + 1):
         conn.execute(insert(m.tasks).values(id=str(uuid4()), owner_id=job['owner_id'], job_id=job['id'],
             position=position, tool_id=future['tool'], state='WAITING_DEPENDENCY', input_snapshot=future))
