@@ -169,6 +169,7 @@ def execution_details(conn, job, operation_id=None):
     return {
         **public_job(job), 'schedule_id': job['schedule_id'], 'operation_id': operation_id,
         'error': job['error_code'], 'engine': job['configuration_snapshot'].get('reasoning_provider'),
+        'failure_details': (job['configuration_snapshot'].get('business_relationships') or {}).get('failure_details'),
         'result_id': assessment['result_id'], 'assessment': assessment, 'tasks': projected,
         'duration_seconds': duration,
         'results': [{**{key: result[key] for key in ('id', 'version', 'evidence_status')},
