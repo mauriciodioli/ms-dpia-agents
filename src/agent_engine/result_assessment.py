@@ -70,6 +70,9 @@ def budget_result(snapshot, payload):
     for row in verified.get('escenarios') or []:
         lines.append('Escenario '+str(row.get('nombre'))+': ingresos '+str(row.get('ingresos_mensuales'))+
                      ', costos '+str(row.get('costos_mensuales'))+', ganancia mensual '+str(row.get('ganancia_mensual'))+'.')
+    for row in verified.get('plantillas') or []:
+        lines.append('Plantilla para clientes «'+str(row.get('nombre'))+'»: total '+str(row.get('total'))+
+                     ', ganancia '+str(row.get('ganancia'))+'.')
     pending=verified.get('pendientes') or []
     if pending:lines.append('Pendientes: '+'; '.join(str(item) for item in pending[:30])+'.')
     lines.append('Clave de idempotencia: '+str(verified.get('idempotency_key'))+'.')
