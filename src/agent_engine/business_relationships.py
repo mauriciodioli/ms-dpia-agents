@@ -787,6 +787,15 @@ def advance(box, conn, job, task, completed, following):
     for position, future in enumerate(more, start=task['position'] + len(following) + 1):
         conn.execute(insert(m.tasks).values(id=str(uuid4()), owner_id=job['owner_id'], job_id=job['id'],
             position=position, tool_id=future['tool'], state='WAITING_DEPENDENCY', input_snapshot=future))
+    from .trace_log import record
+    coverage = workflow.get('coverage') or {}
+    record(conn, job, 'DECISION', task_id=task['id'], step=label, status=decision,
+           clave=((workflow.get('write_payload') or workflow.get('payload') or {}).get('datos') or {}).get('clave_idempotencia'),
+           detail={'motivo': reason, 'cobertura': {key: coverage.get(key) for key in ('cobertura', 'confirmados', 'total', 'minimo')},
+                   'pendientes': len(workflow.get('pending') or []), 'write_confirmed': workflow.get('write_confirmed'),
+                   'no_write_required': workflow.get('no_write_required'),
+                   'fallo': (workflow.get('failure_details') or {}).get('code'),
+                   'siguientes_pasos': [future['business_step'] for future in more]})
     snapshot['business_relationships'] = workflow
     conn.execute(update(m.jobs).where(m.jobs.c.id == job['id'], m.jobs.c.owner_id == job['owner_id'])
                  .values(configuration_snapshot=snapshot))

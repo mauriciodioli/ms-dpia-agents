@@ -73,6 +73,11 @@ def persist(conn, job, result_id, payload):
     snapshot = dict(current['configuration_snapshot'])
     snapshot['result_assessment'] = {**classification(current, payload), 'result_id':result_id}
     conn.execute(update(m.jobs).where(m.jobs.c.id==job['id'],m.jobs.c.owner_id==job['owner_id']).values(configuration_snapshot=snapshot))
+    if snapshot.get('business_relationships'):
+        from .trace_log import record
+        assessment=snapshot['result_assessment']
+        record(conn,current,'CLASSIFICATION',status=assessment['result_classification'],
+               detail={key:assessment.get(key) for key in ('manager_decision','reason_code','classification_reason','result_id')})
 
 
 def inspect(conn, job):
