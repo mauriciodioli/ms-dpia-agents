@@ -24,6 +24,8 @@ OPERATION = 18
 SKILL = 'commercial-intelligence'
 READS = ('business_costs', 'business_profitability', 'business_get_budget')
 WRITE = 'business_save_budget'
+QUOTE = 'business_quote'  # optional: purchases by supplier for each template
+MAX_TEMPLATES = 3
 ANALYSIS = 'openai.analysis'
 LABELS = {'business_costs': 'costs', 'business_profitability': 'profitability'}
 SCENARIOS = ('bajo', 'medio', 'alto')
@@ -40,7 +42,12 @@ INSTRUCTIONS = (
     'con nombre (bajo, medio o alto), unidades y evidencia. unidades es una lista de objetos con producto_id (entero, '
     'uno de los productos de la lista productos; no estimes los de productos_sin_costo_o_precio) y cantidad_mensual (texto con un entero mayor o igual a cero, por ejemplo "120"). '
     'evidencia es un texto breve que dice de qué operación sale la estimación. supuestos y pendientes son listas de '
-    'textos de hasta 250 caracteres, como máximo 20 cada una. No agregues otras claves.'
+    'textos de hasta 250 caracteres, como máximo 20 cada una. '
+    'Además proponé en plantillas de 1 a 3 pedidos modelo típicos del rubro para presentarle a un cliente, por ejemplo '
+    '"Cumpleaños 100 empanadas" o "Kit de seguridad para cuadrilla de 20 personas". Cada plantilla tiene nombre (hasta '
+    '80 caracteres), descripcion (hasta 250) e items: lista de objetos con producto_id (uno de los productos dados) y '
+    'cantidad (texto con un entero mayor que cero). Devolvé solo JSON con escenarios, supuestos, pendientes y plantillas. '
+    'No agregues otras claves.'
 )
 
 _TEXT = {'type': 'string', 'maxLength': 250}
@@ -57,6 +64,15 @@ DRAFT = Draft202012Validator({
                     'properties': {'producto_id': {'type': 'integer', 'minimum': 1},
                                    'cantidad_mensual': {'type': 'string', 'pattern': '^[0-9]{1,7}$'}}}}}}},
         'supuestos': {'type': 'array', 'maxItems': 20, 'items': _TEXT},
+        'plantillas': {'type': 'array', 'maxItems': MAX_TEMPLATES, 'items': {
+            'type': 'object', 'additionalProperties': False, 'required': ['nombre', 'items'],
+            'properties': {
+                'nombre': {'type': 'string', 'minLength': 1, 'maxLength': 80},
+                'descripcion': {'type': 'string', 'maxLength': 250},
+                'items': {'type': 'array', 'minItems': 1, 'maxItems': 30, 'items': {
+                    'type': 'object', 'additionalProperties': False, 'required': ['producto_id', 'cantidad'],
+                    'properties': {'producto_id': {'type': 'integer', 'minimum': 1},
+                                   'cantidad': {'type': 'string', 'pattern': '^[1-9][0-9]{0,6}$'}}}}}}},
         'pendientes': {'type': 'array', 'maxItems': 20, 'items': _TEXT},
     }})
 
@@ -85,6 +101,50 @@ def _read(task):
 
 def evidence_contract(label):
     return {'collection': True, 'envelope': 'result'} if label in ('costs', 'profitability') else {}
+
+
+def templates_from(draft, profitability):
+    """Draft templates restricted to products with cost and price in Business; skipped ones are reported."""
+    rows = _products(profitability)
+    result, pending = [], []
+    for template in (draft.get('plantillas') or [])[:MAX_TEMPLATES]:
+        items = []
+        for item in template['items']:
+            row = rows.get(item['producto_id'])
+            if row is None or row.get('estado_calculo') != 'calculado' or _decimal((row.get('venta_normal') or {}).get('precio_venta')) is None:
+                pending.append('Plantilla ' + template['nombre'] + ': se omitió el producto ' + str(item['producto_id'])
+                               + ' por no tener costo o precio en Business.')
+                continue
+            items.append({'producto_id': item['producto_id'], 'nombre': row.get('nombre'), 'cantidad': item['cantidad']})
+        if items:
+            result.append({'nombre': template['nombre'], 'descripcion': template.get('descripcion', ''), 'items': items})
+    return result, pending
+
+
+def local_quote(template, profitability):
+    """Client and internal parts from Business costs and prices when business_quote is not available."""
+    rows = _products(profitability)
+    client, lines, total, cost_total = [], [], Decimal('0'), Decimal('0')
+    currency = None
+    for item in template['items']:
+        row = rows[item['producto_id']]
+        quantity, price = Decimal(item['cantidad']), _decimal(row['venta_normal']['precio_venta'])
+        cost = _decimal(row.get('costo_total'))
+        currency = currency or row.get('moneda')
+        client.append({'producto_id': item['producto_id'], 'producto': row.get('nombre'), 'cantidad': item['cantidad'],
+                       'precio_unitario': _money(price), 'subtotal': _money(quantity * price)})
+        lines.append({'producto_id': item['producto_id'], 'producto': row.get('nombre'), 'cantidad': item['cantidad'],
+                      'costo_unitario': _money(cost), 'costo_total': _money(quantity * cost),
+                      'precio_unitario': _money(price), 'ingreso': _money(quantity * price),
+                      'ganancia': _money(quantity * (price - cost))})
+        total += quantity * price
+        cost_total += quantity * cost
+    return {'moneda': currency, 'origen': 'agents_local',
+            'cliente': {'items': client, 'total': _money(total)},
+            'interno': {'lineas': lines, 'compras': [], 'costo_total': _money(cost_total), 'ingreso_total': _money(total),
+                        'ganancia_total': _money(total - cost_total),
+                        'margen_porcentual': _money((total - cost_total) / total * 100) if total else None},
+            'pendientes': ['La lista de compras por proveedor aparece cuando business_quote está habilitada para Agents.']}
 
 
 def collected(tasks):
@@ -124,7 +184,16 @@ def request_text(context):
 
 def authorized_tools(conn, agent, *, pending_write=True):
     from .business_relationships import authorized_tools as select_tools
-    return select_tools(conn, agent, pending_write=pending_write, reads=READS, write=WRITE)
+    try:
+        tools, versions, target, blocked = select_tools(conn, agent, pending_write=pending_write,
+                                                        reads=(*READS, QUOTE), write=WRITE)
+    except EngineError as error:
+        if error.code != 'business_relationships_mcp_required':
+            raise
+        return select_tools(conn, agent, pending_write=pending_write, reads=READS, write=WRITE)
+    # business_quote is optional: when it is not approved the flow continues without it.
+    blocked.pop(QUOTE, None)
+    return tools, versions, target, blocked
 
 
 def start_plan(manager, agent, body, context, reasoning_provider):
@@ -191,7 +260,7 @@ def normalize_draft(draft):
     return draft
 
 
-def build_payload(workflow, profitability, draft):
+def build_payload(workflow, profitability, draft, quotes=None):
     """Deterministic presupuesto.v1 from Business figures and estimated units."""
     rows = _products(profitability)
     draft = normalize_draft(draft)
@@ -240,10 +309,16 @@ def build_payload(workflow, profitability, draft):
     for line in lines:
         if set(line['cantidad_mensual']) != set(SCENARIOS):
             pending.append('Producto ' + str(line['nombre']) + ': sin unidades estimadas en todos los escenarios.')
+    templates, skipped = templates_from(draft, profitability)
+    pending.extend(skipped)
+    for index, template in enumerate(templates):
+        quote = (quotes or {}).get(index)
+        template['cotizacion'] = quote if isinstance(quote, dict) else local_quote(template, profitability)
     data = {'schema_version': VERSION, 'moneda': currency, 'lineas': lines, 'escenarios': scenarios,
             'supuestos': ['Costos y precios leídos de Business (business_costs y business_profitability).',
                           'Unidades mensuales estimadas a partir de las operaciones 16 y 17.'] + list(draft['supuestos']),
-            'pendientes': pending[:50], 'origen': {'operacion': OPERATION, 'fuentes': [13, 16, 17]}}
+            'pendientes': pending[:50], 'origen': {'operacion': OPERATION, 'fuentes': [13, 16, 17]},
+            'plantillas': templates}
     fingerprint = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     data['clave_idempotencia'] = 'agents-op18-' + sha256(
         (str(workflow['publication_id']) + ':' + fingerprint).encode()).hexdigest()[:100]
@@ -261,7 +336,10 @@ def verify(workflow, readback):
     return {'publication_id': workflow['publication_id'], 'idempotency_key': datos['clave_idempotencia'],
             'operacion_id': readback.get('operacion_id'), 'productos': len(datos['lineas']),
             'moneda': datos.get('moneda'), 'ganancia_mensual_medio': medio.get('ganancia_mensual'),
-            'escenarios': datos['escenarios'], 'pendientes': datos.get('pendientes', [])}
+            'escenarios': datos['escenarios'], 'pendientes': datos.get('pendientes', []),
+            'plantillas': [{'nombre': t['nombre'], 'total': ((t.get('cotizacion') or {}).get('cliente') or {}).get('total'),
+                            'ganancia': ((t.get('cotizacion') or {}).get('interno') or {}).get('ganancia_total')}
+                           for t in datos.get('plantillas') or []]}
 
 
 # --------------------------------------------------------------------------- manager step
@@ -301,9 +379,26 @@ def advance(box, conn, job, task, completed, following):
             more = write_or_verify() if workflow.get('payload') else [step('draft', ANALYSIS, {'instructions': INSTRUCTIONS})]
         elif label == 'draft':
             workflow['draft'] = evidence['draft']
-            workflow['payload'] = build_payload(workflow, evidence['profitability'], evidence['draft'])
-            workflow['pending'] = workflow['payload']['datos']['pendientes']
-            more = write_or_verify()
+            draft = normalize_draft(evidence['draft'])
+            templates, _ = templates_from(draft, evidence['profitability'])
+            if templates and workflow['tools'].get(QUOTE):
+                more = [step('quote:' + str(index), QUOTE, {'publicacion_id': pub, 'items': [
+                    {'producto_id': item['producto_id'], 'cantidad': item['cantidad']} for item in template['items']]})
+                    for index, template in enumerate(templates)]
+            else:
+                workflow['payload'] = build_payload(workflow, evidence['profitability'], draft)
+                workflow['pending'] = workflow['payload']['datos']['pendientes']
+                more = write_or_verify()
+        elif label.startswith('quote:'):
+            result = evidence[label]
+            if (not isinstance(result, dict) or result.get('publicacion_id') != pub
+                    or not isinstance((result.get('cliente') or {}).get('items'), list)):
+                raise EngineError('business_budget_invalid_evidence', 422)
+            if not following:
+                quotes = {int(key.split(':', 1)[1]): value for key, value in evidence.items() if key.startswith('quote:')}
+                workflow['payload'] = build_payload(workflow, evidence['profitability'], evidence['draft'], quotes)
+                workflow['pending'] = workflow['payload']['datos']['pendientes']
+                more = write_or_verify()
         elif label == 'save':
             result = evidence['save']
             if (not isinstance(result, dict) or result.get('estado') != 'completado' or result.get('publicacion_id') != pub

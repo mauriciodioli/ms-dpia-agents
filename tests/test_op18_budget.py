@@ -312,3 +312,91 @@ def test_context_requires_verified_relationships_for_the_same_microsite():
         with pytest.raises(EngineError) as raised:
             context_from_plan(broken)
         assert raised.value.code == 'business_budget_relationships_unverified'
+
+
+TEMPLATES = [{'nombre': 'Cumpleaños 100 empanadas', 'descripcion': 'Fiesta chica',
+              'items': [{'producto_id': 4, 'cantidad': '60'}, {'producto_id': 5, 'cantidad': '40'},
+                        {'producto_id': 6, 'cantidad': '5'}]},
+             {'nombre': 'Evento empresarial', 'items': [{'producto_id': 4, 'cantidad': '200'}]}]
+
+
+def test_templates_without_quote_tool_use_business_costs_and_skip_invalid_products():
+    datos = build_payload(WORKFLOW, profitability(), draft(plantillas=TEMPLATES))['datos']
+    first, second = datos['plantillas']
+    assert first['nombre'] == 'Cumpleaños 100 empanadas'
+    assert [item['producto_id'] for item in first['items']] == [4, 5]  # Combo (no cost) skipped
+    assert first['cotizacion']['cliente']['total'] == '2800.00'  # 60 x 30 + 40 x 25
+    assert first['cotizacion']['interno']['ganancia_total'] == str(60 * 17.5 + 40 * 15) + '0'
+    assert first['cotizacion']['origen'] == 'agents_local'
+    assert second['cotizacion']['cliente']['items'][0]['subtotal'] == '6000.00'
+    assert any('Cumpleaños' in item and '6' in item for item in datos['pendientes'])
+    assert 'costo' not in str(first['cotizacion']['cliente'])
+
+
+def test_old_drafts_without_templates_still_work():
+    datos = build_payload(WORKFLOW, profitability(), draft())['datos']
+    assert datos['plantillas'] == []
+
+
+def test_quote_tool_is_optional():
+    from agent_engine import business_budget
+    calls = []
+
+    def select(conn, agent, *, pending_write, reads, write):
+        calls.append(reads)
+        if business_budget.QUOTE in reads:
+            raise EngineError('business_relationships_mcp_required', 409)
+        return {'business_costs': 'mcp.costs'}, {}, {'server_id': 's'}, {}
+    with patch('agent_engine.business_relationships.authorized_tools', side_effect=select):
+        tools, _, _, blocked = business_budget.authorized_tools(None, {'owner_id': 1, 'id': 'a'})
+    assert len(calls) == 2 and blocked == {}
+
+    def blocked_quote(conn, agent, *, pending_write, reads, write):
+        return {'business_costs': 'mcp.costs'}, {}, {'server_id': 's'}, {business_budget.QUOTE: {'risk_level': 'HIGH'}}
+    with patch('agent_engine.business_relationships.authorized_tools', side_effect=blocked_quote):
+        assert business_budget.authorized_tools(None, {'owner_id': 1, 'id': 'a'})[3] == {}
+
+
+class BudgetTemplateFlow(BudgetFlow):
+    """With business_quote approved: draft -> one quote per template -> save -> readback."""
+
+    def setUp(self):
+        super().setUp()
+        with self.engine.begin() as conn:
+            snapshot = conn.execute(select(m.jobs.c.configuration_snapshot).where(m.jobs.c.id == self.job_id)).scalar()
+            snapshot['business_budget'] = {**snapshot['business_budget'],
+                                           'tools': {**TOOLS, 'business_quote': 'mcp.quote'}}
+            conn.execute(m.jobs.update().where(m.jobs.c.id == self.job_id).values(configuration_snapshot=snapshot))
+
+    def quote(self, total):
+        return {'publicacion_id': 1521, 'moneda': 'MXN', 'cliente': {'items': [{'producto': 'x'}], 'total': total},
+                'interno': {'ganancia_total': '1.00', 'compras': [{'proveedor': {'nombre': 'Molino GDL'}}]}}
+
+    def test_each_template_is_quoted_in_business_then_saved(self):
+        self.step('costs', 'mcp.costs', [])
+        self.step('profitability', 'mcp.profit', profitability())
+        _, decision, waiting = self.step('draft', 'openai.analysis', draft(plantillas=TEMPLATES))
+        self.assertEqual([row['business_step'] for row in waiting], ['quote:0', 'quote:1'])
+        self.assertEqual(waiting[0]['parameters'], {'publicacion_id': 1521, 'items': [
+            {'producto_id': 4, 'cantidad': '60'}, {'producto_id': 5, 'cantidad': '40'}]})
+        workflow, decision, waiting = self.step('quote:0', 'mcp.quote', self.quote('2800.00'))
+        self.assertNotIn('payload', workflow)
+        workflow, decision, waiting = self.step('quote:1', 'mcp.quote', self.quote('6000.00'))
+        self.assertEqual([row['business_step'] for row in waiting], ['save', 'readback'])
+        templates = workflow['payload']['datos']['plantillas']
+        self.assertEqual([t['cotizacion']['cliente']['total'] for t in templates], ['2800.00', '6000.00'])
+        datos = workflow['payload']['datos']
+        self.step('save', 'mcp.save', {'estado': 'completado', 'publicacion_id': 1521,
+                                       'clave_idempotencia': datos['clave_idempotencia']})
+        workflow, decision, _ = self.step('readback', 'mcp.get', {'encontrado': True, 'publicacion_id': 1521,
+                                          'clave_idempotencia': datos['clave_idempotencia'], 'presupuesto': datos})
+        self.assertEqual(decision, ('ACCEPT', 'BUSINESS_BUDGET_PERSISTED'))
+        self.assertEqual([t['nombre'] for t in workflow['verified']['plantillas']],
+                         ['Cumpleaños 100 empanadas', 'Evento empresarial'])
+
+    def test_bad_quote_answer_is_rejected(self):
+        self.step('costs', 'mcp.costs', [])
+        self.step('profitability', 'mcp.profit', profitability())
+        self.step('draft', 'openai.analysis', draft(plantillas=TEMPLATES[1:]))
+        workflow, decision, _ = self.step('quote:0', 'mcp.quote', {'publicacion_id': 9})
+        self.assertEqual(decision, ('REJECT', 'business_budget_invalid_evidence'))
