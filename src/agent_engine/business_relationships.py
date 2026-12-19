@@ -32,8 +32,10 @@ INSTRUCTIONS = (
     'tipo, unidad_medida, comercio_id, proveedor, precio, moneda y evidencia_precio. '
     'Usá evidencia_precio vacía solo para un precio ya confirmado para ese mismo recurso y comercio. '
     'Cada producto contiene catalogo_elemento_id y recursos. Cada relación contiene nombre, cantidad '
-    'y evidencia_cantidad. Usá evidencia_cantidad vacía solo para una cantidad ya persistida. '
-    'Las evidencias deben ser citas literales de la operación 7 que incluyan los nombres y los valores usados. '
+    'y evidencia_cantidad. '
+    'En evidencia_precio indicá de qué parte de la operación 7 sale el precio. '
+    'Si una cantidad de receta no está en la evidencia, proponé una estimación razonable para el rubro '
+    'y dejá evidencia_cantidad vacía: se guardará marcada como estimada para que el usuario la confirme. '
     'Los pendientes son textos que identifican el insumo, producto o proveedor faltante. '
     'Reglas del JSON: no agregues otras claves; tipo es uno de materia_prima, producto_reventa, componente, '
     'consumible, mano_obra, energia, transporte, servicio_externo, gasto_indirecto u otro; '
@@ -249,8 +251,32 @@ def failure_details(error, label, task, workflow):
                               for item in items[:MAX_VALIDATION_ERRORS]],
     }
     if code == 'business_relationships_pending':
-        record['pending_count'] = len(workflow.get('pending') or [])
+        pending = [item[:250] for item in workflow.get('pending') or [] if isinstance(item, str)][:30]
+        record['pending_count'] = len(pending)
+        # Owner-facing list built by Agents from catalog and draft names.
+        record['pending'] = pending
+        coverage = workflow.get('coverage') or {}
+        record['coverage'] = {key: coverage[key] for key in ('cobertura', 'confirmados', 'total', 'minimo')
+                              if key in coverage}
     return record
+
+
+# Share of draft items (resources, composition lines, catalog products) that
+# must be confirmed for the confirmed part to be written. The rest is kept as
+# an explicit pending list for the owner instead of blocking the operation.
+MIN_CONFIRMED_RATIO = Decimal('0.8')
+
+
+def _price_supported(evidence, price):
+    """The proposed price appears as a number in the supplier evidence (operation 7)."""
+    wanted = _decimal(price)
+    if wanted is None or not isinstance(evidence, str):
+        return False
+    for token in re.findall(r'\d[\d.,]*', evidence):
+        candidates = {token.replace(',', ''), token.replace('.', '').replace(',', '.')}
+        if any(_decimal(candidate.rstrip('.')) == wanted for candidate in candidates):
+            return True
+    return False
 
 
 def _decimal_text(value):
@@ -358,6 +384,8 @@ def build_payload(context, proposal, resources, costs, suppliers):
             seen_names.add(name)
         raise invalid_plan(422, *broken)
     valid = {}
+    sources = {}
+    estimated = []
     by_commerce = {(row['comercio_id'], _normalized(row.get('nombre_comercio')))
                    for row in suppliers if _identifier(row.get('comercio_id')) and row.get('activo') is True}
     for item in proposal['recursos']:
@@ -372,10 +400,10 @@ def build_payload(context, proposal, resources, costs, suppliers):
             continue
         saved = next((row for row in suppliers if row.get('recurso_id') == existing.get('id')
                       and row.get('comercio_id') == item['comercio_id'] and row.get('activo') is True), None)
-        if saved is None and not _quote(context['supplier_evidence'], item['evidencia_precio'],
-                                         item['nombre'], item['proveedor'], item['precio'], item['moneda']):
+        if saved is None and not _price_supported(context['supplier_evidence'], item['precio']):
             pending.append(f'Precio de proveedor sin evidencia: {item["nombre"]}')
             continue
+        sources[name] = 'proveedor_guardado' if saved is not None else 'operacion_7'
         valid[name] = {
             'referencia': name, 'nombre': existing.get('nombre', item['nombre'].strip()),
             'unidad_medida': item['unidad_medida'], 'tipo': existing.get('tipo', item['tipo']),
@@ -404,25 +432,38 @@ def build_payload(context, proposal, resources, costs, suppliers):
                 pending.append(f'Recurso pendiente: {item["nombre"]}')
                 continue
             existing = prior.get(known.get(resource, {}).get('id'))
-            if existing is None and (_decimal(item['cantidad']) <= 0 or not _quote(
-                    context['supplier_evidence'], item['evidencia_cantidad'], name, item['nombre'], item['cantidad'])):
-                pending.append(f'Cantidad sin evidencia: {name} · {item["nombre"]}')
+            if existing is None and not (_decimal(item['cantidad']) or 0) > 0:
+                pending.append(f'Cantidad no válida: {name} · {item["nombre"]}')
                 continue
+            if existing is None and not _quote(context['supplier_evidence'], item['evidencia_cantidad'],
+                                               name, item['nombre'], item['cantidad']):
+                # Recipe quantities rarely appear in supplier evidence: keep the
+                # proposal as an estimate for the owner to confirm in Business.
+                estimated.append({'producto': name, 'recurso': item['nombre'], 'cantidad': item['cantidad']})
             lines.append({'referencia': resource,
                           'cantidad': existing['cantidad'] if existing else item['cantidad'],
                           'porcentaje_merma': existing['porcentaje_merma'] if existing else '0'})
             used_names.add(resource)
         if not lines:
             pending.append(f'Composición pendiente: {name}')
+            continue
         relations.append({'catalogo_elemento_id': product_id, 'recursos': lines})
-    if pending:
-        return None, list(dict.fromkeys(pending))[:30]
+    pending = list(dict.fromkeys(pending))
+    lines_total = sum(len(product['recursos']) for product in requested.values())
+    total = len(proposal['recursos']) + lines_total + len(products.keys() - requested.keys())
+    confirmed = len(valid) + sum(len(row['recursos']) for row in relations)
+    ratio = Decimal(confirmed) / Decimal(total) if total else Decimal(0)
+    report = {'cobertura': str(ratio.quantize(Decimal('0.01'))), 'confirmados': confirmed, 'total': total,
+              'minimo': str(MIN_CONFIRMED_RATIO), 'pendientes': pending[:30], 'cantidades_estimadas': estimated[:50],
+              'origen_precios': sources}
+    if not relations or (pending and ratio < MIN_CONFIRMED_RATIO):
+        return None, pending[:30], report
     data = {'recursos': [valid[name] for name in sorted(used_names)], 'productos': sorted(
         relations, key=lambda row: row['catalogo_elemento_id'])}
     fingerprint = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     data['clave_idempotencia'] = 'agents-op13-' + sha256(
         (context['business_id'] + ':' + fingerprint).encode()).hexdigest()
-    return {'publicacion_id': context['publication_id'], 'datos': data}, []
+    return {'publicacion_id': context['publication_id'], 'datos': data}, pending[:30], report
 
 
 def missing_payload(payload, resources, costs, suppliers):
@@ -626,10 +667,11 @@ def advance(box, conn, job, task, completed, following):
                     raise EngineError('business_relationships_invalid_evidence', 422)
                 suppliers.extend(rows.values())
             workflow['draft'] = evidence[label]
-            payload, pending = build_payload(workflow, evidence[label], resources,
-                                             _rows(evidence['costs_before'], 'producto_id'), suppliers)
-            if pending:
-                workflow['pending'] = pending
+            payload, pending, report = build_payload(workflow, evidence[label], resources,
+                                                     _rows(evidence['costs_before'], 'producto_id'), suppliers)
+            workflow['pending'] = pending
+            workflow['coverage'] = report
+            if payload is None:
                 raise EngineError('business_relationships_pending', 409)
             workflow['payload'] = payload
             costs = _rows(evidence['costs_before'], 'producto_id')
@@ -664,7 +706,9 @@ def advance(box, conn, job, task, completed, following):
         elif label.startswith('supplier_after:') and not following:
             if not workflow.get('write_confirmed'):
                 raise EngineError('business_relationships_unverified', 409)
-            workflow['verified'] = verify(workflow, evidence)
+            report = workflow.get('coverage') or {}
+            workflow['verified'] = {**verify(workflow, evidence), **{key: report[key] for key in (
+                'cobertura', 'pendientes', 'cantidades_estimadas', 'origen_precios') if key in report}}
             decision, reason = 'ACCEPT', 'BUSINESS_RELATIONSHIPS_PERSISTED'
         budget(len(more))
         if decision == 'CONTINUE' and not following and not more:
