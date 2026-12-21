@@ -402,8 +402,10 @@ def _project(conn, schedule):
                 except EngineError as error:
                     entry.update(error=error.code)
                 else:
-                    entry['can_continue'] = (not entry.get('budget_persisted')
-                                             and (not registered or entry['state'] in ('FAILED', 'CANCELLED')))
+                    # A verified budget can be generated again (new estimate and client templates).
+                    entry['can_continue'] = (not registered or entry['state'] in ('FAILED', 'CANCELLED')
+                                             or bool(entry.get('budget_persisted')))
+                    entry['can_regenerate'] = bool(entry.get('budget_persisted'))
             if not entry.get('state'):
                 entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
             continue
@@ -543,12 +545,16 @@ def tool_call_budget(required, authorized):
             'diagnostic': f'Se necesitan {required} llamadas a herramientas y el agente tiene {authorized} autorizadas.'}
 
 
+def keeps_frozen_budget(previous, publication_id):
+    """Operation 18 retry: reuse the frozen budget only when the earlier attempt was not verified."""
+    return bool(previous.get('payload')) and not previous.get('verified') and previous.get('publication_id') == publication_id
+
+
 def _continue_operation(conn, schedule, plan, operation, publication_context=None):
     entry = plan['operations'][str(operation)]
     catalog_stage = entry.get('catalog_stage') if operation == 11 else None
     if (operation == 11 and catalog_stage == 'done'
-            or operation == RELATIONSHIPS and entry.get('relationships_persisted')
-            or operation == BUDGET and entry.get('budget_persisted')):
+            or operation == RELATIONSHIPS and entry.get('relationships_persisted')):
         return
     if (not entry['can_continue'] and entry.get('error') == 'business_budget_insufficient'):
         details = {}
@@ -589,8 +595,8 @@ def _continue_operation(conn, schedule, plan, operation, publication_context=Non
         old = conn.execute(select(m.jobs.c.configuration_snapshot).where(
             m.jobs.c.owner_id == owner, m.jobs.c.id == entry.get('job_id'))).scalar() or {}
         previous = old.get('business_budget', {})
-        if previous.get('payload') and previous.get('publication_id') == context['publication_id']:
-            # A retry keeps the frozen budget: never rewrite it with a new estimate.
+        if keeps_frozen_budget(previous, context['publication_id']):
+            # A retry of an unfinished attempt keeps the frozen budget; a verified one is generated anew.
             context.update(payload=previous['payload'], write_confirmed=previous.get('write_confirmed', False),
                            skill=previous['skill'], target=previous['target'], inherited_from_job=entry.get('job_id'),
                            pending=previous.get('pending') or [])
