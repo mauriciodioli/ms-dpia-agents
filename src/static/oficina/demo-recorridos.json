@@ -80,6 +80,7 @@
    "resultado": "bien",
    "estado": "DELIVERED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -153,7 +154,14 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
+     "texto": "Comprueba si se puede entregar",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
      "resultado": "done",
      "motivo": null,
      "herramienta": null
@@ -172,6 +180,7 @@
    "resultado": "reintento",
    "estado": "DELIVERED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -266,7 +275,14 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
+     "texto": "Comprueba si se puede entregar",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
      "resultado": "done",
      "motivo": null,
      "herramienta": null
@@ -285,6 +301,7 @@
    "resultado": "falla",
    "estado": "FAILED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -391,6 +408,11 @@
    "resultado": "rechazo",
    "estado": "REVIEWING",
    "skill": null,
+   "espera": {
+    "text": "Evaluación de ejemplo. Si lo aceptás, el Dispatcher lo entrega.",
+    "title": "Espera tu revisión",
+    "who": "person"
+   },
    "recorrido": [
     {
      "sala": "recepcion",
@@ -464,9 +486,289 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
-     "resultado": "active",
+     "texto": "Espera tu revisión",
+     "resultado": "waiting",
      "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "scraping",
+   "resultado": "aceptada",
+   "estado": "DELIVERED",
+   "skill": null,
+   "espera": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "El resultado necesita revisión",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Una persona aceptó el resultado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Tarea entregada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "scraping",
+   "resultado": "rechazada",
+   "estado": "REVIEWING",
+   "skill": null,
+   "espera": {
+    "text": "No se entrega ni se repite sola. Si la necesitás, iniciá la tarea de nuevo.",
+    "title": "Rechazaste el resultado",
+    "who": "nobody"
+   },
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "El resultado necesita revisión",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Rechazaste el resultado",
+     "resultado": "waiting",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "scraping",
+   "resultado": "correccion",
+   "estado": "CORRECTION_REQUIRED",
+   "skill": null,
+   "espera": {
+    "text": "No se repite sola: hay que iniciar la tarea de nuevo con el cambio pedido.",
+    "title": "Necesita una corrección",
+    "who": "person"
+   },
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "El resultado necesita revisión",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Necesita una corrección",
+     "resultado": "error",
+     "motivo": "RESULT_OBJECTIVE_NOT_SATISFIED",
      "herramienta": null
     }
    ]
@@ -476,6 +778,7 @@
    "resultado": "bien",
    "estado": "DELIVERED",
    "skill": "commercial-search",
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -598,7 +901,14 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
+     "texto": "Comprueba si se puede entregar",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
      "resultado": "done",
      "motivo": null,
      "herramienta": null
@@ -617,6 +927,7 @@
    "resultado": "reintento",
    "estado": "DELIVERED",
    "skill": "commercial-search",
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -760,7 +1071,14 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
+     "texto": "Comprueba si se puede entregar",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
      "resultado": "done",
      "motivo": null,
      "herramienta": null
@@ -779,6 +1097,7 @@
    "resultado": "falla",
    "estado": "FAILED",
    "skill": "commercial-search",
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -899,6 +1218,11 @@
    "resultado": "rechazo",
    "estado": "REVIEWING",
    "skill": "commercial-search",
+   "espera": {
+    "text": "Evaluación de ejemplo. Si lo aceptás, el Dispatcher lo entrega.",
+    "title": "Espera tu revisión",
+    "who": "person"
+   },
    "recorrido": [
     {
      "sala": "recepcion",
@@ -986,9 +1310,331 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
-     "resultado": "active",
+     "texto": "Espera tu revisión",
+     "resultado": "waiting",
      "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "busqueda",
+   "resultado": "aceptada",
+   "estado": "DELIVERED",
+   "skill": "commercial-search",
+   "espera": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "planner",
+     "texto": "Armó un plan de 2 pasos con la skill commercial-search",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Recibió el plan",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "El resultado necesita revisión",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Una persona aceptó el resultado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Tarea entregada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "busqueda",
+   "resultado": "rechazada",
+   "estado": "REVIEWING",
+   "skill": "commercial-search",
+   "espera": {
+    "text": "No se entrega ni se repite sola. Si la necesitás, iniciá la tarea de nuevo.",
+    "title": "Rechazaste el resultado",
+    "who": "nobody"
+   },
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "planner",
+     "texto": "Armó un plan de 2 pasos con la skill commercial-search",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Recibió el plan",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "El resultado necesita revisión",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Rechazaste el resultado",
+     "resultado": "waiting",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "busqueda",
+   "resultado": "correccion",
+   "estado": "CORRECTION_REQUIRED",
+   "skill": "commercial-search",
+   "espera": {
+    "text": "No se repite sola: hay que iniciar la tarea de nuevo con el cambio pedido.",
+    "title": "Necesita una corrección",
+    "who": "person"
+   },
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "planner",
+     "texto": "Armó un plan de 2 pasos con la skill commercial-search",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Recibió el plan",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "El resultado necesita revisión",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Necesita una corrección",
+     "resultado": "error",
+     "motivo": "RESULT_OBJECTIVE_NOT_SATISFIED",
      "herramienta": null
     }
    ]
@@ -998,6 +1644,7 @@
    "resultado": "bien",
    "estado": "DELIVERED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -1106,7 +1753,14 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
+     "texto": "Comprueba si se puede entregar",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
      "resultado": "done",
      "motivo": null,
      "herramienta": null
@@ -1125,6 +1779,7 @@
    "resultado": "reintento",
    "estado": "DELIVERED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -1254,7 +1909,14 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
+     "texto": "Comprueba si se puede entregar",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
      "resultado": "done",
      "motivo": null,
      "herramienta": null
@@ -1273,6 +1935,7 @@
    "resultado": "falla",
    "estado": "FAILED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -1379,6 +2042,11 @@
    "resultado": "bien",
    "estado": "REVIEWING",
    "skill": null,
+   "espera": {
+    "text": "Es una parte del armado de un negocio: lo usa DPIA B2B y no se entrega por separado.",
+    "title": "Resultado listo para el negocio",
+    "who": "b2b"
+   },
    "recorrido": [
     {
      "sala": "recepcion",
@@ -1522,8 +2190,8 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
-     "resultado": "active",
+     "texto": "Resultado listo para el negocio",
+     "resultado": "waiting",
      "motivo": null,
      "herramienta": null
     }
@@ -1534,6 +2202,7 @@
    "resultado": "reintento",
    "estado": "FAILED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -1655,6 +2324,13 @@
      "herramienta": null
     },
     {
+     "sala": "dispatcher",
+     "texto": "Cerró la tarea con error",
+     "resultado": "error",
+     "motivo": "TASK_ATTEMPT_BUDGET_EXCEEDED",
+     "herramienta": null
+    },
+    {
      "sala": "incidencias",
      "texto": "Tarea fallida",
      "resultado": "error",
@@ -1668,6 +2344,7 @@
    "resultado": "falla",
    "estado": "FAILED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -1774,6 +2451,11 @@
    "resultado": "bien",
    "estado": "REVIEWING",
    "skill": null,
+   "espera": {
+    "text": "Es una parte del armado de un negocio: lo usa DPIA B2B y no se entrega por separado.",
+    "title": "Resultado listo para el negocio",
+    "who": "b2b"
+   },
    "recorrido": [
     {
      "sala": "recepcion",
@@ -1847,8 +2529,8 @@
     },
     {
      "sala": "revision",
-     "texto": "Se revisa el resultado",
-     "resultado": "active",
+     "texto": "Resultado listo para el negocio",
+     "resultado": "waiting",
      "motivo": null,
      "herramienta": null
     }
@@ -1859,6 +2541,7 @@
    "resultado": "reintento",
    "estado": "FAILED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -1923,6 +2606,7 @@
    "resultado": "falla",
    "estado": "FAILED",
    "skill": null,
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",

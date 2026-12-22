@@ -7,17 +7,33 @@ Muestra en vivo por qué salas pasa cada tarea del usuario. Usa el dibujo de la 
 | Sala | Registro del motor |
 |---|---|
 | Recepción | evento `CREATED` y programaciones activas |
-| Dispatcher | `CREATED` (recibe, valida y guarda), `SCHEDULED`, `QUEUED`, `REVIEWING` (guarda el resultado), `READY_FOR_DELIVERY` (autoriza la entrega) |
+| Dispatcher | `CREATED` (recibe, valida y guarda), `SCHEDULED`, `QUEUED`, `REVIEWING` (guarda el resultado), `DELIVERED` (entrega directa o confirma la entrega), `READY_FOR_DELIVERY` (autoriza), `FAILED` cuando lo registra él y cancelaciones |
 | Manager | `CREATED` (`prepare`), intento completado, `MANAGER_CONTINUE` y `REVIEWING` (`advance`). “Evalúa con IA” si hay `manager_pending` |
 | Planner | consumo en `ae_usage` registrado al crear la tarea: solo aparece si se lo llamó y su consumo quedó guardado |
 | Cola | `QUEUED`, `MANAGER_CONTINUE`, `TASK_RETRY_SCHEDULED`, `TASK_RECOVERED`, `TASK_INTEGRATION_DEFERRED` |
 | TaskBox | inicio y fin de cada intento de `ae_attempts` |
 | Workers: Investigación, Imagen, Video, Publicación | intentos de `ae_attempts`, según la capacidad de la herramienta. Cada paso dice qué herramienta usó |
-| Revisión | `REVIEWING`, `APPROVED`, `CORRECTION_REQUIRED` |
+| Revisión | `REVIEWING`, `APPROVED`, `CORRECTION_REQUIRED`, rechazos del Reviewer y la aceptación de una persona (`result_reviews`) |
 | Entregas | `READY_FOR_DELIVERY`, `DELIVERED` |
 | Incidencias | `FAILED`, `CANCELLED`, `TASK_UNCERTAIN` |
 
 Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso el orden sale de la secuencia de eventos y no de la hora.
+
+## Después de la revisión
+
+| Qué pasa | Quién decide | Recorrido |
+|---|---|---|
+| Entrega directa (`INFORMATIONAL_UNVERIFIED`) | Dispatcher, si nadie tiene que revisar | Revisión → Dispatcher → Entregas |
+| Una persona acepta el resultado | la persona; el estado no cambia y el Dispatcher entrega en su próxima vuelta | Revisión → Dispatcher → Entregas |
+| Una persona rechaza el resultado | la persona; sigue en `REVIEWING` y no se entrega | queda en Revisión |
+| Aprobación con evidencia `VERIFIED` | Reviewer, y después el Dispatcher | Revisión → Dispatcher → Entregas → Dispatcher → Entregas |
+| Corrección (`CORRECTION_REQUIRED`) | Reviewer; no vuelve sola a la cola | queda en Revisión |
+| Rechazo del Reviewer | Reviewer | Revisión → Incidencias |
+| Parte de un negocio (imágenes, publicación, contenido) | DPIA B2B usa el resultado guardado | queda en Revisión |
+
+`REVIEWING` no significa que alguien esté trabajando: el resultado ya está guardado. `hold` dice qué espera cada tarea (`title`, `text`) y quién tiene que actuar (`who`: `person`, `dispatcher`, `b2b` o `nobody`). `explain_hold` se lo pregunta a las reglas del motor (`eligible_result`, `inspect`), solo en lectura. “En revisión” se cuenta aparte de “En curso”.
+
+Dos límites del motor que la oficina muestra pero no cambia: ningún componente marca hoy la evidencia como `VERIFIED`, y una entrega autorizada solo se completa sola en las tareas configuradas.
 
 ## Consulta
 
@@ -30,9 +46,10 @@ Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso e
 
 ## Movimiento
 
-- Una tarea que se ve por primera vez aparece en su última sala registrada, sin repetir su recorrido. Lo anterior queda en la computadora de la sala, con su horario.
+- Una tarea que se ve por primera vez aparece en su última sala registrada, sin animar lo anterior. Lo anterior queda en la computadora de la sala, con su horario.
 - Los pasos que llegan después se animan en orden, uno por uno.
-- La tarea que se inicia desde esta página es la excepción: se la sigue desde Recepción, porque acaba de ocurrir.
+- Al empezar a seguir una tarea se reproduce todo lo registrado desde Recepción, a velocidad normal y con las visitas repetidas. **Desde Recepción** lo repite, también en tareas terminadas (en la computadora de la sala). Tocar un muñeco no lo reinicia: lo detiene donde está.
+- Con movimiento reducido no camina: pasa de sala en sala en el mismo orden.
 
 ### Seguir una tarea
 
@@ -73,15 +90,19 @@ Los nombres están en `TOOLS` y `MCP_TOOLS` de `office.py`. Una prueba falla si 
 
 El botón **Ver demo** muestra tareas de ejemplo, con el cartel “Demostración” siempre visible. La página abre siempre en vivo, la demo no consulta a Agents y no se mezcla con las tareas reales.
 
-Los recorridos no están escritos a mano: `tests/office_recorder.py` corre cada operación por el Dispatcher, el Manager y el TaskBox de este repositorio y guarda el resultado en `demo-recorridos.json`. Si el motor cambia, `tests/test_office_demo.py` falla hasta que se vuelva a grabar:
+Los recorridos no están escritos a mano: `tests/office_recorder.py` corre cada operación por el Dispatcher, el Manager y el TaskBox de este repositorio, toma las decisiones de una persona por los endpoints reales (`/assessment` y `/review`) y guarda el resultado en `demo-recorridos.json`. Si el motor cambia, `tests/test_office_demo.py` falla hasta que se vuelva a grabar:
 
     PYTHONPATH=src python tests/office_recorder.py --write
 
 Sirve para comprobar el recorrido y las decisiones del motor. **No comprueba** la respuesta de los proveedores, el plan que arma la IA, su evaluación, las credenciales, Redis ni el outbox: eso está simulado. La duración de cada paso también es inventada.
 
-## Cámara móvil
+## Cámara
 
-En un teléfono de 390 px, ajustar las 13 salas a la pantalla dejaba unos 130 px por sala. La cámara ahora encuadra una sala y acompaña al muñeco entre paradas. Se activa hasta 600 px de ancho y también en pantallas táctiles de hasta 980 × 540 px en horizontal. En escritorio se conserva el encuadre general.
+En escritorio se ve toda la oficina hasta que se sigue una tarea. Desde ahí la cámara acompaña al muñeco y centra cada sala al llegar, en 2D y 3D. Dejar de seguir vuelve al plano general. En el celular, si la tarea que se sigue sola termina o queda esperando, la cámara pasa a otra en marcha.
+
+### En el celular
+
+En un teléfono de 390 px, ajustar las 13 salas a la pantalla dejaba unos 130 px por sala. La cámara ahora encuadra una sala y acompaña al muñeco entre paradas. Se activa hasta 600 px de ancho y también en pantallas táctiles de hasta 980 × 540 px en horizontal. 
 
 - Deslizá sobre la escena para recorrer salas en orden de lectura o tocá una en el plano. El borde dorado indica la vista, el punto indica la tarea y el trazo une las salas visitadas en orden. **Volver a seguir** devuelve la cámara al recorrido.
 - **Inspeccionar** pausa el recorrido seguido y abre la computadora de la sala. El detalle muestra el texto, el estado del paso y el motivo cuando existe. Los resultados completos se consultan en Ejecuciones. Cerrá la computadora y tocá **Continuar** para reanudar.

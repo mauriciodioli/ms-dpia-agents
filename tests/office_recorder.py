@@ -33,7 +33,9 @@ from test_office import Endpoint, HEADERS
 
 FILE = Path(__file__).resolve().parent.parent / 'src' / 'static' / 'oficina' / 'demo-recorridos.json'
 OPERATIONS = ('scraping', 'busqueda', 'video', 'imagen', 'publicacion')
-OUTCOMES = ('bien', 'reintento', 'falla', 'rechazo')
+OUTCOMES = ('bien', 'reintento', 'falla', 'rechazo', 'aceptada', 'rechazada', 'correccion')
+# Resultados que el Manager no da por buenos, y qué decide después una persona.
+REVIEWED = {'rechazo': None, 'aceptada': 'ACCEPTED', 'rechazada': 'REJECTED', 'correccion': 'CORRECTION_REQUIRED'}
 WEB_SEARCH = '11111111-1111-4111-8111-111111111111'
 URL = 'https://example.com/proveedor'
 LIMITS = {'max_tool_calls': 4, 'max_output_tokens': 4000, 'max_duration_seconds': 3600, 'max_corrections': 1}
@@ -123,7 +125,7 @@ class Recorder(Endpoint):
             if not (job['configuration_snapshot'] or {}).get('manager_pending'):
                 return
             _, _, following = manager_reasoning._state(conn, job)
-            kind = 'REJECT' if self.outcome == 'rechazo' else 'CONTINUE' if following else 'ACCEPT'
+            kind = 'REJECT' if self.outcome in REVIEWED else 'CONTINUE' if following else 'ACCEPT'
             action = {'tool': following[0]['tool_id'], 'parameters_json': json.dumps(following[0]['input_snapshot']['parameters'])} if kind == 'CONTINUE' else None
             decision = {'schema_version': 'manager.reasoning.v1', 'decision': kind, 'reason': 'Evaluación de ejemplo', 'objective_satisfied': kind == 'ACCEPT',
                         'evidence_urls': [URL], 'next_action': action, 'missing_information': []}
@@ -131,6 +133,19 @@ class Recorder(Endpoint):
                        'response_text': json.dumps(decision), 'reported_output_tokens': 1, 'output_budget': 100}
             conn.execute(update(m.jobs).where(m.jobs.c.id == job_id).values(configuration_snapshot={**job['configuration_snapshot'], 'manager_pending': pending}))
         manager_reasoning.apply(box, owner, job_id)
+
+    def decide(self, decision):
+        """La persona decide por los mismos endpoints que usa la página de Ejecuciones y la API."""
+        with self.engine.connect() as conn:
+            job = conn.execute(select(m.jobs)).mappings().one()
+            result_id = conn.execute(select(m.results.c.id)).scalar_one()
+        path = f"/api/agents/v1/jobs/{job['id']}/"
+        if decision == 'CORRECTION_REQUIRED':
+            sent = self.client.post(path + 'review', headers=HEADERS, json={'decision': decision, 'expected_revision': job['revision'],
+                                                                          'reason_codes': ['RESULT_OBJECTIVE_NOT_SATISFIED']})
+        else:
+            sent = self.client.post(path + 'assessment', headers=HEADERS, json={'result_id': result_id, 'decision': decision})
+        assert sent.status_code == 200, sent.json
 
     def tick(self):
         with self.engine.begin() as conn:
@@ -175,9 +190,13 @@ class Recorder(Endpoint):
                 self.delay += timedelta(seconds=2)
             for _ in range(3):
                 self.tick()
+            if REVIEWED.get(outcome):
+                self.decide(REVIEWED[outcome])
+                for _ in range(3):
+                    self.tick()
         office._cache.clear()
         data = self.client.get('/api/agents/v1/office').json['jobs'][0]
-        return {'operacion': operation, 'resultado': outcome, 'estado': data['state'], 'skill': data['skill'],
+        return {'operacion': operation, 'resultado': outcome, 'estado': data['state'], 'skill': data['skill'], 'espera': data['hold'],
                 'recorrido': [{'sala': s['room'], 'texto': s['text'], 'resultado': s['result'], 'motivo': s['reason'],
                                'herramienta': s['tool']} for s in data['stops']]}
 
@@ -187,7 +206,7 @@ class Recorder(Endpoint):
             tools = self.client.get('/api/agents/v1/office/operations').json['tools']
         routes = [self.record(operation, outcome) for operation in OPERATIONS for outcome in OUTCOMES
                   # Solo hay evaluación con IA donde el Manager la usa: scraping y búsquedas.
-                  if outcome != 'rechazo' or operation in ('scraping', 'busqueda')]
+                  if outcome not in REVIEWED or operation in ('scraping', 'busqueda')]
         return {'nota': 'Generado por tests/office_recorder.py con el motor real. No editar a mano.',
                 'herramientas': [{**tool, 'enabled': True} for tool in tools], 'recorridos': routes}
 

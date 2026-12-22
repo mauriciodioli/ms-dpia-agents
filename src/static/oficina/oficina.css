@@ -409,3 +409,19 @@ body{padding-bottom:0}
   .of-mobile .of-follow:not([hidden]) { flex-wrap:wrap }
   .of-mobile .of-follow div { flex:1 1 200px; width:auto }
 }
+
+/* En revisión: el trabajo terminó, falta decidir o entregar */
+.of-metrics .of-review{grid-column:1/-1;display:flex;align-items:center;gap:12px}
+.of-metrics .of-review small{display:block;color:#a79fd0;font-size:12px}
+.task-list button small{grid-column:2/-1;color:#7a5200;font-weight:600;font-size:12px}
+.task-list button small:empty{display:none}
+.of-follow #followHold{max-width:52ch;line-height:1.35}
+.of-follow #followHold span{color:inherit;font:inherit}
+.of-follow #followHold a{color:var(--gold);font-weight:700}
+.of-mobile #followReplay{order:2}
+.pc-view li.ahead{opacity:.5}
+.pc-view .hold{background:#fff3d6;border-radius:12px;padding:10px 14px}
+/* La barra pasa a dos líneas cuando los botones no entran. */
+.of-follow:not([hidden]){flex-wrap:wrap;justify-content:center}
+.of-follow>div{flex:1 1 230px;min-width:0}
+@media(orientation:portrait){.of-mobile .of-follow>div{flex-basis:100%}}

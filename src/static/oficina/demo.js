@@ -8,8 +8,9 @@ window.createOfficeDemo = recorded => {
   const EXAMPLES = [
     ['Buscar proveedores de harina', 'busqueda', 'bien'], ['Crear imágenes del menú', 'imagen', 'bien'], ['Precios de envases', 'scraping', 'reintento'],
     ['Video de presentación', 'video', 'bien'], ['Publicar el negocio', 'publicacion', 'bien'], ['Comparar harinas', 'scraping', 'rechazo'],
+    ['Proveedores de cajas', 'busqueda', 'aceptada'], ['Precios de levadura', 'scraping', 'correccion'],
   ];
-  const EVERY = 16, KEEP = 90, FINAL = ['DELIVERED', 'FAILED'];
+  const EVERY = 16, KEEP = 90, FINAL = ['DELIVERED', 'FAILED'], HELD = ['REVIEWING', 'CORRECTION_REQUIRED'];
   const find = (operation, outcome) => recorded.recorridos.find(x => x.operacion === operation && x.resultado === outcome);
   // Arranca con trabajo en marcha.
   const began = Date.now() - 70000, mine = [];
@@ -26,9 +27,9 @@ window.createOfficeDemo = recorded => {
       at += SECONDS[sala] * 1000;
     }
     const complete = stops.length === route.recorrido.length, last = stops[stops.length - 1];
-    if (!complete) Object.assign(last, { reason: null, result: last.room === 'cola' ? 'waiting' : 'active' });
-    return { id, agent_id: null, schedule_id: null, skill: route.skill, label, stops,
-      state: complete ? route.estado : last.room === 'cola' ? 'QUEUED' : 'RUNNING', ended: complete ? Date.parse(last.at) : null };
+    if (!complete) Object.assign(last, { reason: null, result: ['cola', 'revision'].includes(last.room) ? 'waiting' : 'active' });
+    return { id, agent_id: null, schedule_id: null, skill: route.skill, label, stops, hold: complete ? route.espera : null,
+      state: complete ? route.estado : last.room === 'cola' ? 'QUEUED' : last.room === 'revision' ? 'REVIEWING' : 'RUNNING', ended: complete ? Date.parse(last.at) : null };
   }
 
   return {
@@ -47,9 +48,9 @@ window.createOfficeDemo = recorded => {
       const all = [...Array.from({ length: count }, (_, n) => build(EXAMPLES[n % EXAMPLES.length], String(n + 1).padStart(4, '0') + '-demo', began + n * EVERY * 1000, now)),
         ...mine.map(([model, id, at]) => build(model, id, at, now))];
       const jobs = all.filter(job => !job.ended || now - job.ended < KEEP * 1000), open = jobs.filter(job => !FINAL.includes(job.state));
-      const waiting = open.filter(job => job.state === 'QUEUED').length, total = state => all.filter(job => job.state === state).length;
+      const waiting = open.filter(job => job.state === 'QUEUED').length, reviewing = open.filter(job => HELD.includes(job.state)).length, total = state => all.filter(job => job.state === state).length;
       return {
-        jobs, totals: { active: open.length - waiting, waiting, delivered: total('DELIVERED'), failed: total('FAILED'), cancelled: 0 },
+        jobs, totals: { active: open.length - waiting - reviewing, waiting, reviewing, delivered: total('DELIVERED'), failed: total('FAILED'), cancelled: 0 },
         truncated: false, workers: { busca: true, imagen: true, video: true, publica: true },
         upcoming: [{ label: 'Resumen semanal de precios', at: new Date(began + 7 * 86400000).toISOString() }],
       };

@@ -1,5 +1,6 @@
-// Adaptador de la vista compartida. No consulta el motor ni genera paradas.
-window.createOfficeCamera = function ({ canvas, rooms, pitch, iso, along, selectRoom, inspect, resume, invalidate }) {
+// Adaptador de la vista compartida: acompaña al muñeco y centra cada sala al llegar, en el celular
+// y en escritorio. No consulta el motor ni genera paradas.
+window.createOfficeCamera = function ({ canvas, rooms, pitch, boxOf, iso, along, selectRoom, inspect, resume, invalidate }) {
   const panel = document.getElementById('mobileOffice');
   const media = matchMedia('(max-width: 600px), (max-width: 980px) and (max-height: 540px) and (pointer: coarse)');
   const map = panel.querySelector('.of-map');
@@ -11,7 +12,7 @@ window.createOfficeCamera = function ({ canvas, rooms, pitch, iso, along, select
   const rows = Math.max(...rooms.map(r => r.r)) + 1;
   const ordered = [...rooms].sort((a,b) => a.r - b.r || a.c - b.c);
   const buttons = new Map();
-  let active = ordered[0], manual = null, center, last, signature, start;
+  let active = ordered[0], manual = null, center, size, last, signature, start;
   map.style.setProperty('--cols', cols);
   map.style.setProperty('--rows', rows);
   map.querySelector('svg').setAttribute('viewBox', '0 0 ' + cols * 32 + ' ' + rows * 32);
@@ -53,19 +54,27 @@ window.createOfficeCamera = function ({ canvas, rooms, pitch, iso, along, select
     canvas.addEventListener('click', cancel, {capture:true, once:true});
     setTimeout(() => canvas.removeEventListener('click', cancel, true), 300);
   });
-  function frame(view, task, time, now, zoom, reduced) {
+  // `wide` es el encuadre de escritorio: más salas a la vista, lugar para la barra (`foot`) y una entrada
+  // gradual desde el plano general.
+  function frame(view, task, time, now, zoom, reduced, wide = false, foot = 0) {
     const stop = task?.stops[task.i], courier = task?.courier;
     const here = stop && rooms.find(r => r.key === stop.room);
     active = manual || here || active;
     const point = courier && along(courier.path, Math.min(1, (now - courier.start) / courier.dur));
-    const target = point && !manual ? iso(...point, 44) : iso(active.c * pitch + 3, active.r * pitch + 3, 32);
-    const blend = !center || reduced ? 1 : 1 - Math.exp(-(time - last) / 135);
+    const target = point && !manual ? iso(...point, 44) : iso(boxOf(active.key).x0 + 3, boxOf(active.key).y0 + 3, 32);
+    const height = canvas.height - foot, middle = height / 2;
+    const wanted = zoom * (wide ? Math.min(canvas.width / 900, height / 520) : Math.min(canvas.width / 410, height / 310));
+    if (!center) {
+      last = time;
+      center = wide && !reduced ? {x:(canvas.width / 2 - view.ox) / view.scale, y:(middle - view.oy) / view.scale} : {...target};
+      size = wide && !reduced ? view.scale : wanted;
+    }
+    const blend = reduced ? 1 : 1 - Math.exp(-(time - last) / (wide ? 220 : 135));
     last = time;
-    if (!center) center = target;
+    size += (wanted - size) * (wide ? blend : 1);
     center.x += (target.x - center.x) * blend;
     center.y += (target.y - center.y) * blend;
-    const scale = zoom * Math.min(canvas.width / 410, canvas.height / 310);
-    Object.assign(view, {scale, ox:canvas.width / 2 - center.x * scale, oy:canvas.height / 2 - center.y * scale});
+    Object.assign(view, {scale:size, ox:canvas.width / 2 - center.x * size, oy:middle - center.y * size});
     const key = [active.key, manual?.key, task?.id, task?.i, !!courier].join(':');
     if (signature !== key) {
       signature = key;

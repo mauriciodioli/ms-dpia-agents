@@ -17,7 +17,7 @@
   // Los tres últimos datos: columna, fila y sector. El recorrido es el del motor, ver docs/oficina.md.
   const ROOMS = [
     ['recepcion', 'Recepción', 'recepcion', '#8b7bb8', 'Recibe los pedidos y las tareas programadas. Desde acá se inicia una tarea nueva.', 0, 0],
-    ['dispatcher', 'Dispatcher', 'recepcion', '#5c3fb8', 'Recibe y valida cada pedido, guarda la tarea, la encola, registra el resultado final y autoriza la entrega.', 1, 0],
+    ['dispatcher', 'Dispatcher', 'recepcion', '#5c3fb8', 'Recibe y valida cada pedido, guarda la tarea, la encola, registra el resultado final y, después de la revisión, autoriza la entrega o cierra la tarea.', 1, 0],
     ['manager', 'Manager', 'gerencia', '#4a3ea8', 'Prepara la ejecución y evalúa cada paso: sigue con el próximo, da por bueno el resultado o lo rechaza. A veces usa IA para decidir.', 2, 0],
     ['planner', 'Planner', 'auditoria', '#d99a1c', 'Arma los pasos cuando el pedido no los trae. Puede guiarse con una skill.', 3, 0],
     ['cola', 'Cola', 'soporte', '#6b7a90', 'Guarda los pasos listos hasta que un worker esté libre.', 0, 1],
@@ -26,7 +26,7 @@
     ['imagen', 'Imagen', 'diseno', '#d1406a', 'Worker que genera imágenes.', 1, 2, 'workers'],
     ['video', 'Video', 'diseno', '#c8562c', 'Worker que produce videos.', 2, 2, 'workers'],
     ['publica', 'Publicación', 'marketing', '#8a45c9', 'Worker que prepara y publica en B2B.', 3, 2, 'workers'],
-    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo. Lo que el Manager no da por bueno espera acá a una persona. Las imágenes y publicaciones de un negocio terminan en esta sala, donde las toma el armado.', 2, 1],
+    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo. Si no necesita aprobación, el Dispatcher lo entrega directo. Lo que el Manager no da por bueno espera a una persona. Las partes de un negocio quedan guardadas acá y las usa DPIA B2B.', 2, 1],
     ['entregas', 'Entregas', 'recepcion', '#239a63', 'Reúne los resultados listos.', 3, 1],
     ['incidencias', 'Incidencias', 'soporte', '#b3384f', 'Reúne las tareas fallidas, con su motivo.', 4, 1],
   ].map(([key, name, role, color, desc, c, r, zone]) => ({ key, name, role, color, label: name, desc, c, r, zone, skills: [] }));
@@ -54,7 +54,7 @@
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    if (!state.layout.length || mobile()) return;
+    if (!state.layout.length || chasing()) return;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const box of state.layout) {
       for (const [gx, gy, z] of [[box.x0, box.y0, use3D ? 116 : WALL + 30], [box.x1, box.y0, use3D ? 110 : WALL], [box.x0, box.y1, use3D ? 110 : WALL], [box.x1, box.y1, box.room.zone ? -58 : -34]]) {
@@ -412,7 +412,7 @@
 
   // ---- Recorrido real de las tareas ----
   const camera = window.createOfficeCamera({
-    canvas, rooms: ROOMS, pitch: ROOM + GAP, iso, along, selectRoom: select,
+    canvas, rooms: ROOMS, pitch: ROOM + GAP, boxOf: key => boxOf(key), iso, along, selectRoom: select,
     invalidate: () => { lastStatic = -Infinity; },
     resume() {
       autoFollow = true;
@@ -426,6 +426,8 @@
     }
   });
   const mobile = () => camera.media.matches && !walking;
+  // La cámara acompaña a la tarea que se sigue. Sin tarea, en escritorio se ve toda la oficina.
+  const chasing = () => mobile() || (!walking && !!followed);
   let autoFollow = true, autoId = null;
   let narrow = false;
   function computeLayout() {
@@ -467,8 +469,7 @@
   const settled = task => !task.courier && task.i === task.stops.length - 1;
 
   // El servidor manda el recorrido completo. Una tarea que se ve por primera vez aparece en su última sala
-  // registrada, sin repetir lo que ya pasó: eso queda en la computadora, con su horario. Desde ahí se anima
-  // cada paso nuevo, en orden.
+  // registrada y desde ahí se anima cada paso nuevo. Al empezar a seguirla se reproduce desde Recepción.
   // Las respuestas son instantáneas completas y versionadas. Al reanudar,
   // aplicar cada versión en orden sin concatenar paradas que ya se recibieron.
   const pending = [];
@@ -479,15 +480,15 @@
       if (!job.stops.length) continue;
       seen.add(job.id);
       const task = tasks.get(job.id);
-      if (task) { Object.assign(task, { label: job.label, state: job.state, stops: job.stops, i: Math.min(task.i, job.stops.length - 1) }); continue; }
+      if (task) { Object.assign(task, { label: job.label, state: job.state, hold: job.hold, stops: job.stops, i: Math.min(task.i, job.stops.length - 1) }); continue; }
       const mine = launched.delete(job.id) || launched.delete(job.schedule_id);
-      if (mine) { followed = job.id; autoId = null; camera.reset(); }
-      tasks.set(job.id, { id: job.id, agent: job.agent_id, label: job.label, state: job.state, stops: job.stops,
+      if (mine) { followed = job.id; autoId = null; camera.reset(); showScene(); }
+      tasks.set(job.id, { id: job.id, agent: job.agent_id, label: job.label, state: job.state, hold: job.hold, stops: job.stops,
         schedule: job.schedule_id, skill: job.skill,
         // Las tareas nuevas recibidas en pausa también se muestran desde su primer registro.
         i: (mine || replay) && !reduceMotion.matches ? 0 : job.stops.length - 1, since: now, courier: null });
     }
-    for (const id of tasks.keys()) if (!seen.has(id)) tasks.delete(id);
+    for (const id of tasks.keys()) if (!seen.has(id) && id !== followed) tasks.delete(id); // La que se sigue termina de recorrerse.
     refresh();
   }
   function route(a, b) {
@@ -506,15 +507,17 @@
     }
     let changed = false;
     for (const task of paused ? [] : tasks.values()) {
-      const left = task.stops.length - 1 - task.i, hurry = left > 3 && !task.calm;
+      const left = task.stops.length - 1 - task.i, hurry = left > 3 && !task.calm && task.id !== followed;
       if (!left && !task.courier) task.calm = false;
       if (task.courier) {
         if (now - task.courier.start < task.courier.dur) continue;
         task.courier = null; task.since = now; changed = true;
         flash[stopOf(task).room] = { text: stopOf(task).text, until: now + 2600 };
       } else if (left > 0) {
-        if (reduceMotion.matches) { task.i = task.stops.length - 1; changed = true; continue; }
+        if (reduceMotion.matches && task.id !== followed) { task.i = task.stops.length - 1; changed = true; continue; }
         if (now - task.since < (hurry ? 250 : 900)) continue;
+        // Con movimiento reducido no camina: pasa de sala en sala, en el mismo orden.
+        if (reduceMotion.matches) { task.i++; task.since = now; changed = true; continue; }
         const from = boxOf(stopOf(task).room); task.i++;
         const to = boxOf(stopOf(task).room);
         if (from === to) { task.since = now; changed = true; continue; }
@@ -524,6 +527,7 @@
         changed = true;
       }
     }
+    if (autoNext(now)) changed = true;
     if (changed) refresh();
     const active = {};
     for (const room of ROOMS) {
@@ -535,7 +539,7 @@
     if (sending) active.dispatcher = { text: 'Preparando el pedido', until: Infinity };
     state.active = active;
   }
-  const BUBBLE = { recepcion: 'Recibiendo', dispatcher: 'Validando', planner: 'Planificando', manager: 'Evaluando', taskbox: 'Asignando', revision: 'Revisando' };
+  const BUBBLE = { recepcion: 'Recibiendo', dispatcher: 'Validando', planner: 'Planificando', manager: 'Evaluando', taskbox: 'Asignando' };
   function rebuild() {
     boards = Object.fromEntries(ROOMS.map(r => [r.key, { marks: [], here: [], tasks: [], working: '' }]));
     const used = new Set();
@@ -590,7 +594,7 @@
     ctx.strokeStyle = '#ffbb29'; ctx.lineWidth = 5; ctx.beginPath();
     [iso(b.x0, b.y0), iso(b.x1, b.y0), iso(b.x1, b.y1), iso(b.x0, b.y1)].forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
     ctx.closePath(); ctx.stroke();
-    const text = short(task.id) + ' está acá', x = top.x - 45, y = top.y + 24 + lift;
+    const text = short(task.id) + (!settled(task) ? ' está acá' : finished(task) ? ' terminó acá' : task.hold || stopOf(task).result === 'waiting' ? ' espera acá' : ' está acá'), x = top.x - 45, y = top.y + 24 + lift;
     ctx.font = '800 14px Inter, "Segoe UI", Arial, sans-serif';
     const width = ctx.measureText(text).width + 24;
     roundRect(x - width / 2, y, width, 28, 14); ctx.fillStyle = '#ffbb29'; ctx.fill();
@@ -603,6 +607,7 @@
     if (key === 'incidencias') return data.totals.failed + ' con error';
     if (WORKERS.includes(key) && !data.workers[key]) return 'Sin conexión';
     if (key === 'cola') return here.length ? here.length + ' en cola' : '';
+    if (key === 'revision') return here.length ? here.length + ' en revisión' : '';
     return here.length > 2 ? here.length + ' tareas' : here.map(x => short(x.id)).join(' ');
   }
   // Borde y cartel del sector de workers. Va por el frente, donde ninguna sala lo tapa.
@@ -635,7 +640,8 @@
     }
   }
   function draw(t) {
-    if (mobile()) camera.frame(state.view, tasks.get(followed), t, moment(), zoom, reduceMotion.matches);
+    if (chasing()) camera.frame(state.view, tasks.get(followed), t, moment(), zoom, reduceMotion.matches, !mobile(),
+      mobile() ? 0 : $('follow').offsetHeight * (window.devicePixelRatio || 1));
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(state.view.scale, 0, 0, state.view.scale, state.view.ox, state.view.oy);
     if (walking) {
@@ -672,16 +678,28 @@
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
   const where = task => (task.courier ? 'Va a ' : '') + byKey[stopOf(task).room].name;
   const finished = task => ['DELIVERED', 'FAILED', 'CANCELLED'].includes(task.state) && settled(task);
+  const resting = task => settled(task) && (finished(task) || !!task.hold);
+  // En el celular la cámara sigue sola a la más nueva. Cuando esa termina o queda esperando, se detiene un
+  // momento en su sala y pasa a otra que esté en marcha.
+  function autoNext(now) {
+    if (!mobile() || !autoFollow || paused || !tasks.size) return false;
+    const current = tasks.get(followed);
+    if (current && (autoId !== followed || !resting(current) || now - current.since < 3500)) return false;
+    const list = [...tasks.values()].reverse(), next = list.find(x => !resting(x)) || (!current && list.find(x => !finished(x)));
+    if (!next) return false;
+    followed = autoId = next.id; restart(next);
+    return true;
+  }
+  // En el celular la lista y los formularios están debajo de la escena: al seguir una tarea se vuelve a ella.
+  function showScene() { if (mobile()) document.querySelector('.of-stage').scrollIntoView({ block: 'start' }); }
+  // Vuelve a Recepción para recorrer, en orden, todo lo registrado.
+  function restart(task) { task.courier = null; task.i = 0; task.since = moment(); task.calm = true; }
   function refresh() {
     rebuild();
     if (!data) return;
-    $('mRun').textContent = data.totals.active; $('mWait').textContent = data.totals.waiting;
+    $('mRun').textContent = data.totals.active; $('mReview').textContent = data.totals.reviewing; $('mWait').textContent = data.totals.waiting;
     $('mDone').textContent = data.totals.delivered; $('mFail').textContent = data.totals.failed;
     if (followed && !tasks.has(followed)) { followed = null; if (paused) { held += performance.now() - heldAt; paused = false; } }
-    if (mobile() && autoFollow && !paused && (!followed || (autoId === followed && finished(tasks.get(followed))))) {
-      const current = [...tasks.values()].reverse().find(x => !finished(x));
-      if (current) followed = autoId = current.id;
-    }
     renderFollow();
     const open = [...tasks.values()].filter(x => !finished(x)).reverse().sort((a, b) => (b.id === followed) - (a.id === followed)), list = $('tasks');
     if (!open.length) list.replaceChildren(el('li', 'empty', 'No hay tareas en curso. Cuando llegue una, vas a ver cómo recorre las salas.'));
@@ -690,9 +708,9 @@
       while (list.children.length > open.length) list.lastChild.remove();
       open.forEach((x, i) => {
         let li = list.children[i];
-        if (!li) { li = el('li'); const b = el('button'); b.type = 'button'; b.append(el('b'), el('span'), el('em')); li.append(b); list.append(li); }
+        if (!li) { li = el('li'); const b = el('button'); b.type = 'button'; b.append(el('b'), el('span'), el('em'), el('small')); li.append(b); list.append(li); }
         const b = li.firstChild; b.style.setProperty('--tone', byKey[stopOf(x).room].color);
-        [short(x.id), x.label, where(x)].forEach((text, k) => { if (b.children[k].textContent !== text) b.children[k].textContent = text; });
+        [short(x.id), x.label, where(x), x.hold && settled(x) ? x.hold.title : ''].forEach((text, k) => { if (b.children[k].textContent !== text) b.children[k].textContent = text; });
         b.setAttribute('aria-pressed', x.id === followed); b.title = x.id === followed ? 'Dejar de seguir' : 'Seguir esta tarea';
         b.onclick = () => follow(x.id === followed ? null : x.id);
       });
@@ -706,12 +724,21 @@
     }) : [el('li', 'empty', 'Todavía no hay actividad en las últimas 24 horas.')]));
     if ($('pcModal').open && !busyHere()) renderPc();
   }
-  function follow(id) {
-    autoId = null;
-    if (mobile()) { autoFollow = !!id; camera.reset(); }
+  // `here`: seguirla desde donde está, sin volver a Recepción (al tocar un muñeco para examinarlo).
+  function follow(id, here = false) {
+    const task = id !== followed && tasks.get(id);
+    autoId = null; camera.reset();
+    if (mobile()) autoFollow = !!id;
     followed = id;
     if (id) select(null); else pause(false);
+    if (task && !here) { restart(task); showScene(); }
+    if (!id) fit();
     refresh();
+  }
+  function replay(id) {
+    const task = tasks.get(id); if (!task) return;
+    if (followed !== id) follow(id);
+    restart(task); camera.reset(); pause(false); refresh();
   }
   function pause(on) {
     if (on === paused) return;
@@ -745,6 +772,12 @@
     const text = done ? { DELIVERED: 'Entregada', FAILED: 'Terminó con error', CANCELLED: 'Cancelada' }[task.state] + (stop.reason ? '. ' + reasonText(stop.reason) : '')
       : task.courier ? 'Va a ' + byKey[stop.room].name : 'En ' + byKey[stop.room].name + ': ' + stop.text;
     if ($('followText').textContent !== text) $('followText').textContent = text;
+    // Qué está esperando y cómo sigue: solo cuando ya llegó a su última sala.
+    const hold = settled(task) ? task.hold : null;
+    $('followHold').hidden = !hold;
+    if (hold && $('followHoldText').textContent !== hold.text) $('followHoldText').textContent = hold.text;
+    $('followReview').hidden = !hold || hold.who !== 'person' || task.state === 'CORRECTION_REQUIRED' || !!demo;
+    $('followReview').href = '/executions?agent=' + encodeURIComponent(task.agent);
     // La barra cambia de alto al pausar: la oficina se acomoda.
     if (bar.offsetHeight !== renderFollow.height) { renderFollow.height = bar.offsetHeight; fit(); }
   }
@@ -766,7 +799,7 @@
     return JSON.stringify({
       formato: 'dpia-oficina-v1', modo: demo ? 'demo' : 'en_vivo', copiado: new Date().toISOString(), datos_de: demo ? null : updatedAt,
       sala: room || null, workers_conectados: data?.workers || null, totales: data?.totals || null,
-      tareas: list.map(x => ({ id: x.id, tarea: x.label, estado: x.state, agente: x.agent, programacion: x.schedule, skill: x.skill,
+      tareas: list.map(x => ({ id: x.id, tarea: x.label, estado: x.state, espera: x.hold || null, agente: x.agent, programacion: x.schedule, skill: x.skill,
         // Todo lo registrado, aunque el muñeco todavía no haya terminado de recorrerlo.
         recorrido: x.stops.map(({ room: sala, at: hora, text: texto, result: resultado, reason: motivo, tool: herramienta }) => ({ sala, hora, texto, herramienta: herramienta || null, resultado, motivo })) })),
     }, null, 2);
@@ -787,6 +820,10 @@
   }
   function copyButton(key, label, text) {
     const b = el('button', 'copy', label); b.type = 'button'; b.dataset.copy = key; b.dataset.label = label; b.onclick = () => copy(key, text()); return b;
+  }
+  function replayButton(task) {
+    const b = el('button', 'copy', 'Ver desde Recepción'); b.type = 'button';
+    b.onclick = () => { $('pcModal').close(); replay(task.id); }; return b;
   }
   // Redibujar borraría lo que se está seleccionando o el botón que se está tocando.
   let pressing = false;
@@ -814,8 +851,9 @@
     const title = el('h3', null, 'Qué puede hacer esta sala');
     if (!list) return [title, el('p', null, 'No se pudieron leer las operaciones.')];
     return [title, ...(offline ? [el('p', null, 'El worker no dio señales en el último minuto: por ahora no puede tomar tareas.')] : []), ...list.map(item => {
-      const used = [...tasks.values()].filter(x => x.stops.slice(0, x.i + (x.courier ? 0 : 1)).some(s => s.tool === item.id));
-      const now = used.filter(x => settled(x) && stopOf(x).tool === item.id && stopOf(x).result === 'active');
+      const used = [...tasks.values()].filter(x => x.stops.some(s => s.tool === item.id));
+      // Lo que dice el motor, aunque se esté reproduciendo el recorrido de esa tarea.
+      const now = used.filter(x => x.stops.at(-1).tool === item.id && x.stops.at(-1).result === 'active');
       const card = el('div', 'tool'); card.dataset.id = item.id;
       const text = el('div'), state = el('span', 'tool-state', now.length ? 'En uso por ' + now.map(x => short(x.id)).join(', ')
         : item.enabled === false ? 'Conexión desactivada' : item.enabled ? 'Disponible' : 'Sin comprobar');
@@ -847,7 +885,9 @@
       const d = el('details'); d.dataset.id = x.id; d.open = pc.open.has(x.id);
       d.ontoggle = () => d.open ? pc.open.add(x.id) : pc.open.delete(x.id);
       const ol = el('ol');
-      x.stops.slice(0, x.i + (x.courier ? 0 : 1)).forEach(s => ol.append(el('li', null, clockTime(s.at) + ' · ' + byKey[s.room].name + ': ' + s.text + (s.reason ? '. ' + reasonText(s.reason) : ''))));
+      // Todo lo registrado. Lo que el muñeco todavía no recorrió va atenuado.
+      const reached = x.i + (x.courier ? 0 : 1);
+      x.stops.forEach((s, n) => ol.append(el('li', n < reached ? null : 'ahead', clockTime(s.at) + ' · ' + byKey[s.room].name + ': ' + s.text + (s.reason ? '. ' + reasonText(s.reason) : ''))));
       if (mobile()) {
         const visit = x.stops.slice(0, x.i + (x.courier ? 0 : 1)).reverse().find(s => s.room === pc.key);
         const result = {done:'Completada', waiting:'En espera', active:'En curso', error:'Con error'};
@@ -856,7 +896,8 @@
       }
       const a = el('a', null, x.state === 'DELIVERED' ? 'Ver el resultado en Ejecuciones' : 'Ver en Ejecuciones'); a.href = '/executions?agent=' + encodeURIComponent(x.agent);
       if (demo) a.hidden = true;
-      d.append(el('summary', null, short(x.id) + ' · ' + x.label + ' · ' + (finished(x) ? { DELIVERED: 'Entregada', FAILED: 'Con error', CANCELLED: 'Cancelada' }[x.state] : where(x))), ol, copyButton(x.id, 'Copiar recorrido', () => report([x])), a);
+      d.append(el('summary', null, short(x.id) + ' · ' + x.label + ' · ' + (finished(x) ? { DELIVERED: 'Entregada', FAILED: 'Con error', CANCELLED: 'Cancelada' }[x.state] : where(x))), ol, copyButton(x.id, 'Copiar recorrido', () => report([x])), replayButton(x), a);
+      if (x.hold && settled(x)) d.append(el('p', 'hold', x.hold.title + '. ' + x.hold.text));
       return d;
     });
     const extra = WORKERS.includes(pc.key) ? alternatives(pc.key, offline) : [];
@@ -880,6 +921,7 @@
   $('openPc').onclick = () => openPc(state.selected);
   $('closeRoom').onclick = () => select(null);
   $('followStop').onclick = () => follow(null);
+  $('followReplay').onclick = () => replay(followed);
   $('followPause').onclick = () => pause(!paused);
   $('followPrev').onclick = () => step(-1); $('followNext').onclick = () => step(1);
   $('followRoute').onclick = () => { const task = tasks.get(followed); if (task) { pc.open.add(task.id); openPc(task.stops[0].room); $('pcView').scrollTop = 0; } };
@@ -924,7 +966,7 @@
     data = null; version = ''; followed = null; if (paused) { held += performance.now() - heldAt; paused = false; } tasks.clear(); marks.clear(); pc.open.clear();
     for (const key of Object.keys(flash)) delete flash[key];
     $('pcModal').close(); select(null); rebuild(); renderFollow();
-    ['mRun', 'mWait', 'mDone', 'mFail'].forEach(id => { $(id).textContent = '–'; });
+    ['mRun', 'mWait', 'mReview', 'mDone', 'mFail'].forEach(id => { $(id).textContent = '–'; });
     $('tasks').replaceChildren(); $('feed').replaceChildren();
   }
   async function setDemo(on) {
@@ -1000,7 +1042,7 @@
   canvas.addEventListener('click', e => {
     const walker = courierAt(e.clientX, e.clientY);
     // Tocar un muñeco lo detiene para examinarlo; tocarlo otra vez lo deja seguir.
-    if (walker) { const again = paused && walker.id === followed; follow(walker.id); pause(!again); return; }
+    if (walker) { const again = paused && walker.id === followed; follow(walker.id, true); pause(!again); return; }
     const b = boardAt(e.clientX, e.clientY) || chatAt(e.clientX, e.clientY);
     if (b) { select(b.room.key); openPc(b.room.key); return; }
     const room = roomAt(e.clientX, e.clientY); select(room ? room.room.key : null);
@@ -1018,7 +1060,7 @@
     state.keyNav = true; e.preventDefault();
   });
   function setWalk(on) {
-    walking = on; camera.show(mobile()); fit();
+    walking = on; camera.show(mobile()); camera.reset(); fit();
     if (on && !use3D) toggleScene(true);
     $('sceneTools').hidden = on; $('walkPanel').hidden = !on; $('officeHint').hidden = on; canvas.inert = on;
     walk.reset(); if (on) { select(null); walk.sync(ROOMS); $('walkPanel').focus({ preventScroll: true }); }

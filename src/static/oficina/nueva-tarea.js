@@ -26,7 +26,8 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
   };
   const nameOf = operation => OPERATIONS.find(o => o[0] === operation)[1];
   // En la demo se elige qué tiene que pasar. El recorrido de cada caso lo grabó el motor real.
-  const OUTCOMES = [['bien', 'Sale bien'], ['reintento', 'Falla una vez'], ['falla', 'Falla siempre'], ['rechazo', 'El Manager no da por bueno el resultado']];
+  const OUTCOMES = [['bien', 'Sale bien'], ['reintento', 'Falla una vez'], ['falla', 'Falla siempre'], ['rechazo', 'Queda esperando tu revisión'],
+    ['aceptada', 'Revisás y aceptás el resultado'], ['rechazada', 'Revisás y rechazás el resultado'], ['correccion', 'Pedís una corrección']];
   let step, choice, options, library, busy = false, attempt = null;
 
   const field = (label, input) => { const l = el('label', 'new-field', label); l.append(input); return l; };

@@ -32,6 +32,14 @@ class DemoMatchesTheEngine(unittest.TestCase):
         self.assertEqual({key[0]: x['estado'] for key, x in routes.items() if key[1] == 'bien'},
                          {'scraping': 'DELIVERED', 'busqueda': 'DELIVERED', 'video': 'DELIVERED', 'imagen': 'REVIEWING', 'publicacion': 'REVIEWING'})
 
+    def test_every_way_out_of_the_review_was_recorded(self):
+        routes = {x['resultado']: x for x in self.engine['recorridos'] if x['operacion'] == 'busqueda'}
+        last = {key: [s['sala'] for s in x['recorrido']][-3:] for key, x in routes.items()}
+        self.assertEqual(last['bien'], ['revision', 'dispatcher', 'entregas'])
+        self.assertEqual(last['aceptada'], ['revision', 'dispatcher', 'entregas'])
+        self.assertEqual({key: (routes[key]['estado'], routes[key]['espera']['who']) for key in ('rechazo', 'rechazada', 'correccion')},
+                         {'rechazo': ('REVIEWING', 'person'), 'rechazada': ('REVIEWING', 'nobody'), 'correccion': ('CORRECTION_REQUIRED', 'person')})
+
 
 if __name__ == '__main__':
     unittest.main()

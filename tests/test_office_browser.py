@@ -20,7 +20,7 @@ except ImportError:
 
 CHROMIUM = os.environ.get('CHROMIUM_PATH') or next(filter(None, map(shutil.which, (
     'chromium', 'chromium-browser', 'google-chrome'))), None)
-TOTALS = {'active': 1, 'waiting': 0, 'delivered': 0, 'failed': 0, 'cancelled': 0}
+TOTALS = {'active': 1, 'waiting': 0, 'reviewing': 2, 'delivered': 0, 'failed': 0, 'cancelled': 0}
 BASE = [('recepcion', 'Pedido recibido'), ('dispatcher', 'Recibió y validó el pedido'), ('manager', 'Preparó la ejecución'),
         ('dispatcher', 'Autorizó y encoló la tarea'), ('cola', 'Espera un worker libre'), ('taskbox', 'Autoriza y asigna el paso 1 de 1'),
         ('busca', 'Paso 1 de 1')]
@@ -58,8 +58,8 @@ FIGURE = """() => {
 }"""
 
 
-def job(number, label, route, state='RUNNING'):
-    return {'id': f'{number:08d}-0000-4000-8000-000000000000', 'agent_id': 'a', 'state': state, 'label': label,
+def job(number, label, route, state='RUNNING', hold=None):
+    return {'hold': hold, 'id': f'{number:08d}-0000-4000-8000-000000000000', 'agent_id': 'a', 'state': state, 'label': label,
             'stops': [{'room': room, 'at': f'2026-12-22T10:{i:02d}:00.000000Z', 'text': text, 'reason': None,
                        'result': 'active' if i == len(route) - 1 else 'done'} for i, (room, text) in enumerate(route)]}
 
@@ -148,6 +148,15 @@ class OfficeMovement(unittest.TestCase):
         self.assertFalse(self.posts)
         self.assertEqual(self.errors, [])
 
+    def test_mobile_camera_leaves_a_task_that_only_waits(self):
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        hold = {'who': 'nobody', 'title': 'Sin entrega automática', 'text': 'Guardada.'}
+        self.open(job(1, 'En marcha', BASE), job(2, 'Quieta', BASE[:2], 'REVIEWING', hold))
+        self.page.locator('#followName', has_text='En marcha').wait_for()
+        self.update(job(1, 'En marcha', BASE[:3], 'REVIEWING', hold), job(3, 'Nueva', BASE[:2]))
+        self.page.locator('#followName', has_text='Nueva').wait_for(timeout=30000)
+        self.assertEqual(self.errors, [])
+
     def test_a_task_seen_for_the_first_time_appears_in_its_last_room(self):
         old = job(1, 'Ya estaba', BASE)
         self.open(old)
@@ -162,6 +171,56 @@ class OfficeMovement(unittest.TestCase):
         self.assertIn('Apareció después', self.page.inner_text('#follow'))
         self.page.click('#followRoute')
         self.assertEqual(self.page.locator('.pc-view details[open] li').count(), 8)
+        self.assertEqual(self.errors, [])
+
+    def test_following_replays_the_whole_route_from_reception_and_the_camera_goes_along(self):
+        route = BASE + [('taskbox', 'Recibe el resultado'), ('manager', 'Resultado aceptado'), ('dispatcher', 'Guardó el resultado final'),
+                        ('revision', 'Comprueba si se puede entregar'), ('dispatcher', 'Autorizó la entrega directa')]
+        self.open(job(1, 'Completa', route))
+        self.assertEqual(self.seen('Completa'), ['Dispatcher'])
+        self.page.locator('#tasks button', has_text='Completa').click()
+        middle = self.page.evaluate("() => { const r = document.querySelector('#officeCanvas').getBoundingClientRect(), f = document.querySelector('#follow').offsetHeight; return [r.x + r.width / 2, r.y + (r.height - f) / 2, r.width, r.height]; }")
+        found = []
+        for _ in range(400):
+            spot = self.page.evaluate(FIGURE)
+            if spot:
+                found.append(max(abs(spot[0] - middle[0]) / middle[2], abs(spot[1] - middle[1]) / middle[3]))
+            if self.page.inner_text('#followText') == 'En Dispatcher: Autorizó la entrega directa':
+                break
+            self.page.wait_for_timeout(100)
+        walk = [place for name in ('Recepción', 'Dispatcher', 'Manager', 'Dispatcher', 'Cola', 'TaskBox', WORKER, 'TaskBox', 'Manager', 'Dispatcher', 'Revisión', 'Dispatcher')
+                for place in ('Va a ' + name, name)][1:]
+        self.assertEqual(self.seen('Completa'), ['Dispatcher'] + walk)  # Con las visitas repetidas, en orden.
+        self.assertGreater(len(found), 40)
+        self.assertLess(sorted(found)[int(len(found) * .9)], .22)  # El muñeco va siempre cerca del centro.
+        self.page.click('#followReplay')
+        self.page.locator('#followText', has_text='En Recepción').wait_for()
+        self.assertEqual(self.errors, [])
+
+    def test_waiting_for_a_review_is_not_the_same_as_finished(self):
+        end = BASE + [('revision', 'Espera tu revisión')]
+        hold = {'who': 'person', 'title': 'Espera tu revisión', 'text': 'Falta información. Si lo aceptás, el Dispatcher lo entrega.'}
+        waiting, done = job(1, 'Por revisar', end, 'REVIEWING', hold), job(2, 'Lista', BASE + [('entregas', 'Tarea entregada')], 'DELIVERED')
+        waiting['stops'][-1]['result'], done['stops'][-1]['result'] = 'waiting', 'done'
+        self.open(waiting, done)
+        self.assertEqual(self.page.inner_text('#mReview'), '2')
+        self.assertEqual(self.page.locator('#tasks button').count(), 1)  # La entregada ya no está en curso.
+        self.assertIn('Espera tu revisión', self.page.inner_text('#tasks'))
+        self.page.locator('#tasks button').click()
+        self.assertTrue(self.page.locator('#followHold').is_hidden())  # Todavía está recorriendo.
+        self.page.click('#followPause')
+        while not self.page.locator('#followNext').is_disabled():
+            self.page.click('#followNext')
+        self.assertIn('Si lo aceptás, el Dispatcher lo entrega', self.page.inner_text('#followHold'))
+        self.assertEqual(self.page.get_attribute('#followReview', 'href'), '/executions?agent=a')
+        # Una tarea terminada también se puede volver a recorrer.
+        self.page.click('#followRoute')
+        card = self.page.locator('.pc-view details', has_text='Lista')
+        card.locator('summary').click()
+        self.assertIn('Entregada', card.locator('summary').inner_text())
+        card.locator('button', has_text='Ver desde Recepción').click()
+        self.assertIn('Lista', self.page.inner_text('#followName'))
+        self.assertEqual(self.page.inner_text('#followText'), 'En Recepción: Pedido recibido')
         self.assertEqual(self.errors, [])
 
     def test_a_task_that_changes_room_while_open_walks_every_new_step(self):
@@ -280,6 +339,7 @@ class OfficeMovement(unittest.TestCase):
     def test_pausing_stops_everything_and_allows_checking_step_by_step(self):
         self.open(job(1, 'Examinar', BASE))
         self.page.locator('#tasks button', has_text='Examinar').click()
+        self.page.locator('#followText', has_text='En ' + WORKER).wait_for(timeout=40000)
         self.update(job(1, 'Examinar', BASE + [('taskbox', 'Recibe el resultado'), ('manager', 'Resultado aceptado')]))
         self.page.locator('#followText', has_text='Va a TaskBox').wait_for(timeout=15000)
         self.page.mouse.click(*self.page.evaluate(FIGURE))  # Se toca el muñeco sobre el dibujo.
