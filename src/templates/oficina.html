@@ -6,17 +6,17 @@
 <meta name="theme-color" content="#17132e">
 <title>Oficina · DPIA Agents</title>
 <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='images/LOGOS IA/favicon.ico') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=6">
-<script src="{{ url_for('static', filename='oficina/demo.js') }}?v=4" defer></script>
-<script src="{{ url_for('static', filename='oficina/nueva-tarea.js') }}?v=3" defer></script>
-<script src="{{ url_for('static', filename='oficina/camara.js') }}?v=1" defer></script>
-<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=7" defer></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=7">
+<script src="{{ url_for('static', filename='oficina/demo.js') }}?v=5" defer></script>
+<script src="{{ url_for('static', filename='oficina/nueva-tarea.js') }}?v=4" defer></script>
+<script src="{{ url_for('static', filename='oficina/camara.js') }}?v=2" defer></script>
+<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=8" defer></script>
 </head>
 <body>
 <header class="of-top">
   <a class="of-brand" href="/" aria-label="Volver a DPIA Agents"><img src="{{ url_for('static', filename='oficina/logo.png') }}" alt="DPIA"></a>
   <div class="of-title"><h1>Oficina <span class="of-product-tag">DPIA Agents</span></h1><p>Dónde está cada tarea y quién la tiene.</p></div>
-  <div class="of-mode"><span id="badge" class="of-badge" role="status">Conectando…</span><button id="demoToggle" data-source="{{ url_for('static', filename='oficina/demo-recorridos.json') }}?v=1" type="button" class="of-ghost" aria-pressed="false">Ver demo</button><a class="of-ghost of-back" href="/tasks">Mis tareas</a></div>
+  <div class="of-mode"><span id="badge" class="of-badge" role="status">Conectando…</span><button id="demoToggle" data-source="{{ url_for('static', filename='oficina/demo-recorridos.json') }}?v=2" type="button" class="of-ghost" aria-pressed="false">Ver demo</button><a class="of-ghost of-back" href="/tasks">Mis tareas</a></div>
 </header>
 <main class="of-layout">
   <section class="of-stage" aria-label="Oficina y recorrido de tareas">
@@ -53,13 +53,14 @@
         <i hidden aria-hidden="true"></i>
       </div>
     </div>
-    <div id="follow" class="of-follow" hidden><div><strong id="followName"></strong><span id="followText" role="status"></span><small id="followNote" hidden></small></div><button id="followPrev" type="button" hidden>Paso anterior</button><button id="followPause" type="button" aria-pressed="false">Pausar</button><button id="followNext" type="button" hidden>Paso siguiente</button><button id="followRoute" type="button">Ver recorrido</button><button id="followCopy" type="button" data-copy="seguida" data-label="Copiar">Copiar</button><button id="followStop" type="button">Dejar de seguir</button></div>
+    <div id="follow" class="of-follow" hidden><div><strong id="followName"></strong><span id="followText" role="status"></span><small id="followNote" hidden></small><small id="followHold" hidden><span id="followHoldText"></span> <a id="followReview" target="_blank" rel="noopener" hidden>Revisar en Ejecuciones</a></small></div><button id="followPrev" type="button" hidden>Paso anterior</button><button id="followPause" type="button" aria-pressed="false">Pausar</button><button id="followNext" type="button" hidden>Paso siguiente</button><button id="followReplay" type="button">Desde Recepción</button><button id="followRoute" type="button">Ver recorrido</button><button id="followCopy" type="button" data-copy="seguida" data-label="Copiar">Copiar</button><button id="followStop" type="button">Dejar de seguir</button></div>
     <div id="officeHint" class="of-hint">Cada muñeco lleva una tarea. Tocá uno para detenerlo y examinarlo, o una sala para ver su detalle.</div>
   </section>
   <aside class="of-panel">
     <div class="of-board"><h2>Tareas de Agents <small>terminadas: últimas 24 h</small></h2>
       <div class="of-metrics">
         <div><strong id="mRun">–</strong><span>En curso</span></div><div><strong id="mWait">–</strong><span>En espera</span></div>
+        <div class="of-review"><strong id="mReview">–</strong><span>En revisión <small>Trabajo terminado, falta decidir o entregar</small></span></div>
         <div><strong id="mDone">–</strong><span>Entregadas</span></div><div><strong id="mFail">–</strong><span>Con error</span></div>
       </div>
     </div>

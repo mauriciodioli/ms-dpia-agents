@@ -20,10 +20,13 @@ from .api import api, arguments, json_body
 from .auth import authenticate, now_utc, require_session_write
 from .contracts import API_VERSION, iso
 from .errors import EngineError
+from .informational_delivery import REASON as INFORMATIONAL
 from .repository import ReadRepository
 from .tools import default_registry
 
 TERMINAL = ('DELIVERED', 'FAILED', 'CANCELLED')
+# El trabajo ya terminó y el resultado está guardado: falta revisarlo, corregirlo o entregarlo.
+HELD = ('REVIEWING', 'CORRECTION_REQUIRED', 'APPROVED', 'READY_FOR_DELIVERY')
 ACTIVE_LIMIT, FINISHED_LIMIT, SCHEDULE_LIMIT = 40, 30, 10
 CACHE_SECONDS = 4
 CLOCK_MARGIN = timedelta(seconds=1)
@@ -57,7 +60,7 @@ MCP_TOOLS = {
 # No tienen un worker desplegado o son solo para pruebas: no se ofrecen como alternativas.
 HIDDEN_TOOLS = {'dpia.commercial.search', 'dpia.test.echo'}
 
-_cache, _cache_lock = {}, Lock()
+_cache, _holds, _cache_lock = {}, {}, Lock()
 
 
 def tool_card(tool_id, mcp_names=None):
@@ -83,7 +86,8 @@ def worker_room(tool_id):
     return CAPABILITY_ROOM.get(TOOL_CAPABILITY.get(tool_id), 'busca')
 
 
-def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reasoning=False, mcp_names=None):
+def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reasoning=False, mcp_names=None,
+                feedback=None, hold=None):
     """Reconstruye el recorrido en orden.
 
     Las fechas se guardan en segundos, unas truncadas y otras redondeadas, así que no
@@ -92,6 +96,11 @@ def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reas
     Orden del motor: Dispatcher.submit -> ExecutionManager.prepare -> Planner (solo si el
     pedido no traía pasos) -> Dispatcher guarda -> cola -> TaskBox asigna -> worker ->
     TaskBox recibe -> ExecutionManager.advance -> más pasos, o Dispatcher.complete_result.
+    Después de la revisión decide otra vez el Dispatcher: entrega directa (informativa), o
+    aprobación -> autoriza -> confirma. Una corrección no vuelve sola a la cola.
+
+    `feedback` es la última opinión de una persona sobre el resultado: no cambia el estado
+    del trabajo ni crea un evento. `hold` dice qué espera una tarea que no terminó.
     """
     steps = {task['id']: task for task in tasks}
     pending = sorted(attempts, key=lambda a: (a['started_at'], steps[a['task_id']]['position'], a['number']))
@@ -141,7 +150,10 @@ def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reas
         elif kind == 'SCHEDULED':
             add('dispatcher', at, 'Espera su hora de inicio')
         elif kind == 'QUEUED':
-            add('dispatcher', at, 'Autorizó y encoló la tarea')
+            if reason == 'CORRECTION_RETRY':  # Lo pide una persona: no interviene el Dispatcher.
+                add('revision', at, 'Una persona pidió repetirla')
+            else:
+                add('dispatcher', at, 'Autorizó y encoló la tarea')
             queue(at, 'Espera un worker libre')
         elif kind == 'MANAGER_CONTINUE':
             add('manager', at, 'Paso aceptado, sigue el próximo')
@@ -154,21 +166,33 @@ def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reas
             add('manager', at, 'El resultado necesita revisión' if reason == 'MANAGER_RESULT_REQUIRES_REVIEW'
                 else 'Resultado aceptado')
             add('dispatcher', at, 'Guardó el resultado final')
-            add('revision', at, 'Se revisa el resultado')
+            add('revision', at, 'Comprueba si se puede entregar')
         elif kind == 'APPROVED':
-            add('revision', at, 'Resultado aprobado')
+            add('revision', at, 'Aprobado automáticamente' if event.get('actor_id') == 'automatic-task-review' else 'Aprobado por una persona')
         elif kind == 'CORRECTION_REQUIRED':
             add('revision', at, 'Necesita una corrección', 'error', reason)
         elif kind == 'READY_FOR_DELIVERY':
             add('dispatcher', at, 'Autorizó la entrega')
             add('entregas', at, 'Lista para entregar')
         elif kind == 'DELIVERED':
+            if reason == INFORMATIONAL:
+                if (feedback or {}).get('decision') == 'ACCEPTED':
+                    add('revision', at, 'Una persona aceptó el resultado')
+                add('dispatcher', at, 'Autorizó la entrega directa')
+            else:
+                add('dispatcher', at, 'Confirmó la entrega')
             add('entregas', at, 'Tarea entregada')
         elif kind == 'FAILED':
             if stops and stops[-1]['room'] == 'manager':
                 add('manager', at, 'No se pudo continuar', 'error', reason)
+            elif stops and stops[-1]['room'] == 'revision' and event.get('actor_id') != 'dispatcher':
+                add('revision', at, 'Resultado rechazado', 'error', reason)
+            if event.get('actor_id') == 'dispatcher':
+                add('dispatcher', at, 'Cerró la tarea con error', 'error', reason)
             add('incidencias', at, 'Tarea fallida', 'error', reason)
         elif kind == 'CANCELLED':
+            if reason is None:
+                add('dispatcher', at, 'Canceló la tarea a pedido de una persona')
             add('incidencias', at, 'Tarea cancelada', 'error', reason)
     while pending:
         place()
@@ -177,9 +201,79 @@ def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reas
         last = stops[-1]
         if reasoning and last['room'] == 'manager':
             last['text'] = 'Evalúa el resultado con IA'
-        waiting = last['room'] in ('dispatcher', 'cola', 'entregas') or job['state'] == 'APPROVED'
+        # En Revisión nadie está trabajando: la tarea espera una decisión o al Dispatcher.
+        waiting = last['room'] in ('dispatcher', 'cola', 'revision', 'entregas')
         last['result'] = 'waiting' if waiting else 'active'
+    if stops and hold:
+        stops[-1]['text'] = hold['title']
     return stops
+
+
+def explain_hold(session, job, now):
+    """Qué espera una tarea con el resultado ya guardado y cómo puede seguir.
+
+    Solo lee: le pregunta a las mismas reglas que usa el Dispatcher, sin cambiar nada.
+    `who` es quién tiene que actuar: una persona, el Dispatcher, B2B o nadie.
+    """
+    from .automatic_task_review import automatic_task
+    from .informational_delivery import accepted_video, eligible_result
+    from .result_assessment import human_review_allows_delivery, inspect
+    def hold(who, title, text):
+        return {'who': who, 'title': title, 'text': text}
+
+    later = job['deliver_not_before'] is not None and job['deliver_not_before'] > now and not accepted_video(job)
+    if job['state'] == 'CORRECTION_REQUIRED':
+        return hold('person', 'Necesita una corrección', 'No se repite sola: hay que iniciar la tarea de nuevo con el cambio pedido.')
+    if job['state'] == 'READY_FOR_DELIVERY':
+        return (hold('dispatcher', 'Lista para entregar', 'El Dispatcher la entrega en su próxima vuelta.') if automatic_task(session, job)
+                else hold('nobody', 'Lista, sin entrega automática', 'El Dispatcher ya autorizó la entrega, pero solo entrega solas las tareas programadas en Mis tareas.'))
+    assessment = inspect(session, job)
+    review, why = assessment['review_status'], (assessment.get('classification_reason') or '').strip()
+    why += '' if not why or why[-1] in '.!?' else '.'
+    if review == 'REJECTED':
+        return hold('nobody', 'Rechazaste el resultado', 'No se entrega ni se repite sola. Si la necesitás, iniciá la tarea de nuevo.')
+    snapshot = job['configuration_snapshot']
+    if snapshot.get('business_operation_id') is not None:
+        return hold('b2b', 'Resultado listo para el negocio', 'Es una parte del armado de un negocio: lo usa DPIA B2B y no se entrega por separado.')
+    if job['state'] == 'APPROVED':
+        if not human_review_allows_delivery(job):
+            return hold('person', 'Espera tu revisión', why)
+        return hold('dispatcher', 'Aprobada, espera la entrega', 'El Dispatcher la autoriza cuando llega su hora de entrega.' if later
+                    else 'El Dispatcher autoriza la entrega en su próxima vuelta.')
+    # Lo mismo que comprobaría el Dispatcher si el resultado ya estuviera aceptado.
+    accepted = {**job, 'configuration_snapshot': {**snapshot, 'result_assessment': {**snapshot.get('result_assessment', {}), 'review_required': False}}}
+    deliverable = eligible_result(session, accepted) is not None
+    if review == 'PENDING_REVIEW':
+        if later:
+            return hold('person', 'Espera su hora de entrega', why + ' Cuando llegue la hora vas a poder aceptarlo o rechazarlo.')
+        return hold('person', 'Espera tu revisión', why + (' Si lo aceptás, el Dispatcher lo entrega.' if deliverable
+                    else ' Aceptarlo o rechazarlo deja registrada tu opinión, pero esta tarea no tiene entrega automática.'))
+    if not deliverable:
+        return hold('nobody', 'Terminó, sin entrega automática', 'El resultado está guardado y no necesita tu revisión, pero el Dispatcher no entrega solo este tipo de tarea.')
+    return hold('dispatcher', 'Espera la entrega', 'El Dispatcher la entrega cuando llega su hora.' if later else 'El Dispatcher la entrega en su próxima vuelta.')
+
+
+def holds(session, rows, now):
+    """La explicación solo cambia con el trabajo, la opinión de una persona o la hora de entrega."""
+    found, missing = {}, {}
+    for row in rows:
+        if row['state'] not in HELD:
+            continue
+        later = row['deliver_not_before'] is not None and row['deliver_not_before'] > now
+        key = (id(current_app._get_current_object()), row['id'], row['revision'], json.dumps(row['reviews'], sort_keys=True), later)
+        with _cache_lock:
+            known = _holds.get(key)
+        if known is None:
+            missing[row['id']] = key
+        found[row['id']] = known
+    if missing:
+        for job in session.execute(select(m.jobs).where(m.jobs.c.id.in_(missing))).mappings().all():
+            found[job['id']] = explain_hold(session, dict(job), now)
+            with _cache_lock:
+                if len(_holds) >= 2000:
+                    _holds.clear()
+                _holds[missing[job['id']]] = found[job['id']]
+    return found
 
 
 def job_label(row, names):
@@ -191,11 +285,12 @@ def job_label(row, names):
 def snapshot(session, principal, now):
     """Tareas en curso y terminadas en las últimas 24 horas, solo las del usuario."""
     repo, since = ReadRepository(session, principal), now - timedelta(hours=24)
-    columns = [m.jobs.c[name] for name in ('id', 'agent_id', 'schedule_id', 'legacy_task_id', 'state', 'created_at')]
+    columns = [m.jobs.c[name] for name in ('id', 'agent_id', 'schedule_id', 'legacy_task_id', 'state', 'created_at', 'revision', 'deliver_not_before')]
     columns += [m.jobs.c.request_snapshot['objective'].as_string().label('objective'),
                 m.jobs.c.request_snapshot['instructions'].as_string().label('instructions'),
                 m.jobs.c.configuration_snapshot['planning_skill']['id'].as_string().label('skill'),
-                m.jobs.c.configuration_snapshot['manager_pending']['task_id'].as_string().label('reasoning')]
+                m.jobs.c.configuration_snapshot['manager_pending']['task_id'].as_string().label('reasoning'),
+                m.jobs.c.configuration_snapshot['result_reviews'].label('reviews')]
     active = session.execute(select(*columns).where(repo.job_filter(), m.jobs.c.state.not_in(TERMINAL))
         .order_by(m.jobs.c.created_at.desc(), m.jobs.c.id).limit(ACTIVE_LIMIT)).mappings().all()
     finished = session.execute(select(*columns).where(repo.job_filter(), m.jobs.c.state.in_(TERMINAL),
@@ -215,7 +310,7 @@ def snapshot(session, principal, now):
     if ids:
         owner = principal.owner_id
         for row in session.execute(select(m.events.c.job_id, m.events.c.sequence, m.events.c.type,
-                m.events.c.reason_code, m.events.c.created_at).where(
+                m.events.c.reason_code, m.events.c.actor_id, m.events.c.created_at).where(
                 m.events.c.owner_id == owner, m.events.c.job_id.in_(ids))).mappings():
             events[row['job_id']].append(row)
         for row in session.execute(select(m.tasks.c.id, m.tasks.c.job_id, m.tasks.c.position, m.tasks.c.tool_id)
@@ -248,13 +343,18 @@ def snapshot(session, principal, now):
         m.schedules.c.owner_id == principal.owner_id, m.schedules.c.enabled.is_(True),
         m.schedules.c.next_run_at.is_not(None)).order_by(m.schedules.c.next_run_at).limit(SCHEDULE_LIMIT)).mappings().all()
 
+    held = holds(session, rows, now)
+    opinions = {row['id']: max((row['reviews'] or {}).values(), key=lambda entry: entry.get('reviewed_at') or '', default=None) for row in rows}
+    reviewing = sum(open_counts.get(state, 0) for state in HELD)
     return {
         'jobs': [{'id': row['id'], 'agent_id': row['agent_id'], 'state': row['state'],
-                  'label': job_label(row, names), 'schedule_id': row['schedule_id'], 'skill': row['skill'],
+                  'label': job_label(row, names), 'schedule_id': row['schedule_id'], 'skill': row['skill'], 'hold': held.get(row['id']),
                   'stops': build_stops(row, events[row['id']], tasks[row['id']], attempts[row['id']],
                                        planned=row['id'] in planned, skill=row['skill'],
-                                       reasoning=row['reasoning'] is not None, mcp_names=mcp_names)} for row in rows],
-        'totals': {'active': sum(open_counts.values()) - open_counts.get('QUEUED', 0) - open_counts.get('SCHEDULED', 0),
+                                       reasoning=row['reasoning'] is not None, mcp_names=mcp_names,
+                                       feedback=opinions[row['id']], hold=held.get(row['id']))} for row in rows],
+        'totals': {'active': sum(open_counts.values()) - open_counts.get('QUEUED', 0) - open_counts.get('SCHEDULED', 0) - reviewing,
+                   'reviewing': reviewing,
                    'waiting': open_counts.get('QUEUED', 0) + open_counts.get('SCHEDULED', 0),
                    'delivered': done_counts.get('DELIVERED', 0),
                    'failed': done_counts.get('FAILED', 0), 'cancelled': done_counts.get('CANCELLED', 0)},
