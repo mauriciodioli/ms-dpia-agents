@@ -10,6 +10,11 @@ def resource_id(value):
  return value
 
 
+def avatar_ready(row):
+ """HeyGen only reports a training status for private looks; public ones may send null."""
+ return (row.get('status') or 'completed')=='completed' and 'avatar_iv' in (row.get('supported_api_engines') or [])
+
+
 def catalog(request,path,params=None,*,accept=None):
  """Stop at the first compatible row when selecting; never pretend a scan is complete."""
  rows=[];seen=set();params=dict(params or {})
@@ -91,6 +96,8 @@ def resources(request,language,avatar_id='',voice_id=''):
           'voice_settings':settings,'errors':errors,'ready':not errors,'catalog_complete':False,
           'selection_mode':'required_resources','submitted':False}
  errors=[];choices={};complete=True
+ # Counts only: explains an empty avatar list without exposing provider rows.
+ reviewed={'total':0,'engines':{},'status':{}}
  from urllib.parse import urlsplit
  def url(value):
   if not isinstance(value,str):return None
@@ -112,7 +119,12 @@ def resources(request,language,avatar_id='',voice_id=''):
       if not isinstance(row,dict):continue
       identifier=row.get('id') if key=='avatar_id' else row.get('voice_id') or row.get('id')
       if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',identifier) or identifier in ids:continue
-      if key=='avatar_id' and ('avatar_iv' not in row.get('supported_api_engines',[]) or row.get('status','completed')!='completed'):continue
+      if key=='avatar_id':
+       reviewed['total']+=1
+       for field,values in (('engines',row.get('supported_api_engines') or ['none']),('status',[row.get('status') or 'none'])):
+        for value in values:
+         if isinstance(value,str):reviewed[field][value[:40]]=reviewed[field].get(value[:40],0)+1
+       if not avatar_ready(row):continue
       if key=='voice_id' and row.get('status','ACTIVE') not in ('ACTIVE','active','completed'):continue
       ids.add(identifier);result.append({'id':identifier,'name':str(row.get('name') or identifier)[:200],
        'preview_image_url':url(row.get('preview_image_url') or row.get('image_url')),
@@ -131,6 +143,8 @@ def resources(request,language,avatar_id='',voice_id=''):
  capabilities=request('/v3/videos/voice-capabilities',None).get('data')
  try:settings=voice_settings(capabilities,language)
  except EngineError as error:errors.append(error.code);settings=None
- return {'avatars':choices['avatar_id'],'voices':choices['voice_id'],'language':language,
+ result={'avatars':choices['avatar_id'],'voices':choices['voice_id'],'language':language,
          'voice_settings':settings,'errors':list(dict.fromkeys(errors)),'ready':not errors,
          'catalog_complete':complete,'selection_mode':'catalog','submitted':False}
+ if not choices['avatar_id']:result['avatars_reviewed']=reviewed
+ return result
