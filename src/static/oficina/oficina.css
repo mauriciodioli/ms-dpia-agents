@@ -425,3 +425,11 @@ body{padding-bottom:0}
 .of-follow:not([hidden]){flex-wrap:wrap;justify-content:center}
 .of-follow>div{flex:1 1 230px;min-width:0}
 @media(orientation:portrait){.of-mobile .of-follow>div{flex-basis:100%}}
+
+/* Ritmo humano: aviso de tarea nueva y velocidad del recorrido */
+.of-arrival:not([hidden]){position:absolute;z-index:3;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:calc(100% - 24px);background:#17132e;color:#fff;border:2px solid var(--gold);border-radius:18px;padding:10px 14px;font-weight:700}
+.of-arrival button{background:var(--gold);color:var(--ink);border:0;border-radius:14px;min-height:40px;padding:8px 16px;font-weight:800;flex:none}
+.of-follow #followLag:empty{display:none}
+.of-speed{display:flex;align-items:center;gap:6px;font-size:13px;color:#d5cff3}
+.of-speed select{background:#2b2450;color:#fff;border:1px solid #ffffff55;border-radius:12px;min-height:40px;padding:4px 8px;font-size:13px}
+.of-mobile .of-speed{order:2}

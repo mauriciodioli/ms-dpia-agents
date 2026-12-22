@@ -46,9 +46,13 @@ Dos límites del motor que la oficina muestra pero no cambia: ningún componente
 
 ## Movimiento
 
-- Una tarea que se ve por primera vez aparece en su última sala registrada, sin animar lo anterior. Lo anterior queda en la computadora de la sala, con su horario.
-- Los pasos que llegan después se animan en orden, uno por uno.
-- Al empezar a seguir una tarea se reproduce todo lo registrado desde Recepción, a velocidad normal y con las visitas repetidas. **Desde Recepción** lo repite, también en tareas terminadas (en la computadora de la sala). Tocar un muñeco no lo reinicia: lo detiene donde está.
+El muñeco no muestra el instante exacto: repite lo registrado a velocidad humana hasta alcanzar a la tarea real.
+
+- Una tarea que entra con la página abierta sale siempre de Recepción, venga de donde venga, y se avisa con un botón para seguirla. Si entran varias, salen de a una (hasta 5 a la vez).
+- Las que ya estaban al abrir la página aparecen en su última sala registrada, sin animar lo anterior. Lo anterior queda en la computadora de la sala, con su horario.
+- En cada sala se queda según lo que tardó de verdad: entre 2 y 8 segundos a velocidad 1x (2 s más 0,4 por cada segundo real). La velocidad (0,5x a 5x) cambia solo el dibujo. Las horas se guardan en segundos, así que todo lo que tardó menos se ve igual.
+- Si la tarea real espera o falla, el muñeco la alcanza y se queda con ella. Cuando se reanuda, sigue desde ahí. La barra dice cuántos pasos le faltan.
+- Al empezar a seguir una tarea se reproduce todo lo registrado desde Recepción, con las visitas repetidas. **Desde Recepción** lo repite, también en tareas terminadas (en la computadora de la sala). Tocar un muñeco no lo reinicia: lo detiene donde está.
 - Con movimiento reducido no camina: pasa de sala en sala en el mismo orden.
 
 ### Seguir una tarea

@@ -6,11 +6,11 @@
 <meta name="theme-color" content="#17132e">
 <title>Oficina · DPIA Agents</title>
 <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='images/LOGOS IA/favicon.ico') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=7">
+<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=8">
 <script src="{{ url_for('static', filename='oficina/demo.js') }}?v=5" defer></script>
 <script src="{{ url_for('static', filename='oficina/nueva-tarea.js') }}?v=4" defer></script>
 <script src="{{ url_for('static', filename='oficina/camara.js') }}?v=2" defer></script>
-<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=8" defer></script>
+<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=9" defer></script>
 </head>
 <body>
 <header class="of-top">
@@ -53,7 +53,8 @@
         <i hidden aria-hidden="true"></i>
       </div>
     </div>
-    <div id="follow" class="of-follow" hidden><div><strong id="followName"></strong><span id="followText" role="status"></span><small id="followNote" hidden></small><small id="followHold" hidden><span id="followHoldText"></span> <a id="followReview" target="_blank" rel="noopener" hidden>Revisar en Ejecuciones</a></small></div><button id="followPrev" type="button" hidden>Paso anterior</button><button id="followPause" type="button" aria-pressed="false">Pausar</button><button id="followNext" type="button" hidden>Paso siguiente</button><button id="followReplay" type="button">Desde Recepción</button><button id="followRoute" type="button">Ver recorrido</button><button id="followCopy" type="button" data-copy="seguida" data-label="Copiar">Copiar</button><button id="followStop" type="button">Dejar de seguir</button></div>
+    <div id="arrival" class="of-arrival" role="status" hidden><span id="arrivalText"></span><button id="arrivalFollow" type="button">Seguir</button></div>
+    <div id="follow" class="of-follow" hidden><div><strong id="followName"></strong><span id="followText" role="status"></span><small id="followLag"></small><small id="followNote" hidden></small><small id="followHold" hidden><span id="followHoldText"></span> <a id="followReview" target="_blank" rel="noopener" hidden>Revisar en Ejecuciones</a></small></div><button id="followPrev" type="button" hidden>Paso anterior</button><button id="followPause" type="button" aria-pressed="false">Pausar</button><button id="followNext" type="button" hidden>Paso siguiente</button><label class="of-speed">Velocidad <select id="followSpeed"><option value="0.5">0,5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="5">5x</option></select></label><button id="followReplay" type="button">Desde Recepción</button><button id="followRoute" type="button">Ver recorrido</button><button id="followCopy" type="button" data-copy="seguida" data-label="Copiar">Copiar</button><button id="followStop" type="button">Dejar de seguir</button></div>
     <div id="officeHint" class="of-hint">Cada muñeco lleva una tarea. Tocá uno para detenerlo y examinarlo, o una sala para ver su detalle.</div>
   </section>
   <aside class="of-panel">
