@@ -234,10 +234,10 @@ def explain_hold(session, job, now):
         return hold('nobody', 'Rechazaste el resultado', 'No se entrega ni se repite sola. Si la necesitás, iniciá la tarea de nuevo.')
     snapshot = job['configuration_snapshot']
     if snapshot.get('business_operation_id') is not None:
-        if not later and eligible_result(session, job) is not None:
-            return hold('dispatcher', 'Espera la entrega', 'El Dispatcher se la entrega a DPIA B2B en su próxima vuelta.')
-        return hold('b2b', 'Resultado guardado para DPIA B2B', 'El Dispatcher la entrega cuando llega su hora.' if later
-                    else 'B2B ya puede usarlo, pero el resultado guardado no pasó la comprobación para entregarlo.')
+        if eligible_result(session, job) is not None:
+            return hold('dispatcher', 'Espera la entrega', 'El Dispatcher se la entrega a DPIA B2B ' + (
+                'cuando llega su hora.' if later else 'en su próxima vuelta.'))
+        return hold('b2b', 'Resultado guardado para DPIA B2B', 'B2B ya puede usarlo, pero no pasó la comprobación para entregarlo.')
     if job['state'] == 'APPROVED':
         if not human_review_allows_delivery(job):
             return hold('person', 'Espera tu revisión', why)
