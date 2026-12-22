@@ -433,3 +433,10 @@ body{padding-bottom:0}
 .of-speed{display:flex;align-items:center;gap:6px;font-size:13px;color:#d5cff3}
 .of-speed select{background:#2b2450;color:#fff;border:1px solid #ffffff55;border-radius:12px;min-height:40px;padding:4px 8px;font-size:13px}
 .of-mobile .of-speed{order:2}
+
+/* Seguir sin acercar y velocidad siempre a mano */
+.of-mobile #followZoom{display:none}
+.of-list-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 8px}
+.of-list-head .of-feed-title{margin:0}
+.of-list-head .of-speed{color:var(--ink)}
+.of-list-head .of-speed select{background:#fff;color:var(--ink);border-color:var(--line)}
