@@ -60,7 +60,7 @@ FIGURE = """() => {
 
 def job(number, label, route, state='RUNNING', hold=None):
     return {'hold': hold, 'id': f'{number:08d}-0000-4000-8000-000000000000', 'agent_id': 'a', 'state': state, 'label': label,
-            'stops': [{'room': room, 'at': f'2026-12-22T10:{i:02d}:00.000000Z', 'text': text, 'reason': None,
+            'stops': [{'room': room, 'at': f'2026-12-22T10:{number:02d}:{i:02d}.000000Z', 'text': text, 'reason': None,
                        'result': 'active' if i == len(route) - 1 else 'done'} for i, (room, text) in enumerate(route)]}
 
 
@@ -157,8 +157,28 @@ class OfficeMovement(unittest.TestCase):
         self.page.locator('#followName', has_text='Nueva').wait_for(timeout=30000)
         self.assertEqual(self.errors, [])
 
-    def test_a_task_seen_for_the_first_time_appears_in_its_last_room(self):
+    def test_a_task_that_arrives_walks_from_reception_until_it_catches_up(self):
         old = job(1, 'Ya estaba', BASE)
+        self.open(old)
+        self.assertEqual(self.seen('Ya estaba'), [WORKER])  # La que ya estaba no sale a caminar.
+        self.update(old, job(2, 'Desde afuera', BASE))
+        self.page.locator('#arrivalText', has_text='Desde afuera').wait_for()
+        self.assertEqual(self.seen('Desde afuera'), ['Recepción'])
+        self.page.click('#arrivalFollow')
+        self.assertIn('La tarea real va 6 pasos adelante', self.page.inner_text('#followLag'))
+        self.page.select_option('#followSpeed', '5')
+        self.page.locator('#followLag', has_text='Al día con Agents').wait_for(timeout=20000)  # La alcanza y espera con ella.
+        self.assertEqual(self.seen('Desde afuera')[-1], WORKER)
+        self.page.wait_for_timeout(1500)
+        self.assertEqual(self.seen('Desde afuera')[-1], WORKER)
+        self.update(old, job(2, 'Desde afuera', BASE + [('taskbox', 'Recibe el resultado'), ('manager', 'Resultado aceptado')]))  # Se reanuda.
+        self.page.locator('#followText', has_text='En Manager: Resultado aceptado').wait_for(timeout=20000)
+        self.assertEqual(self.seen('Desde afuera')[-4:], ['Va a TaskBox', 'TaskBox', 'Va a Manager', 'Manager'])
+        self.assertEqual(self.seen('Ya estaba'), [WORKER])
+        self.assertEqual(self.errors, [])
+
+    def test_an_older_task_that_enters_the_list_appears_in_its_last_room(self):
+        old = job(3, 'Ya estaba', BASE)
         self.open(old)
         self.assertEqual(self.seen('Ya estaba'), [WORKER])
         self.update(old, job(2, 'Apareció después', BASE + [('manager', 'Evalúa el resultado del paso')]))
@@ -181,7 +201,7 @@ class OfficeMovement(unittest.TestCase):
         self.page.locator('#tasks button', has_text='Completa').click()
         middle = self.page.evaluate("() => { const r = document.querySelector('#officeCanvas').getBoundingClientRect(), f = document.querySelector('#follow').offsetHeight; return [r.x + r.width / 2, r.y + (r.height - f) / 2, r.width, r.height]; }")
         found = []
-        for _ in range(400):
+        for _ in range(1200):
             spot = self.page.evaluate(FIGURE)
             if spot:
                 found.append(max(abs(spot[0] - middle[0]) / middle[2], abs(spot[1] - middle[1]) / middle[3]))
@@ -224,9 +244,7 @@ class OfficeMovement(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
     def test_a_task_that_changes_room_while_open_walks_every_new_step(self):
-        self.open()
-        self.update(job(1, 'En marcha', BASE))
-        self.page.locator('#tasks button', has_text='En marcha').wait_for()
+        self.open(job(1, 'En marcha', BASE))
         self.assertEqual(self.seen('En marcha'), [WORKER])
         self.update(job(1, 'En marcha', BASE + [('manager', 'Resultado aceptado'), ('revision', 'Se revisa el resultado')], 'REVIEWING'))
         self.page.locator('#tasks em').get_by_text('Revisión', exact=True).wait_for(timeout=20000)

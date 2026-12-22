@@ -470,15 +470,25 @@
 
   // El servidor manda el recorrido completo. Una tarea que se ve por primera vez aparece en su última sala
   // registrada y desde ahí se anima cada paso nuevo. Al empezar a seguirla se reproduce desde Recepción.
+  // La que entra con la página abierta sale siempre de Recepción, aunque el motor ya vaya más adelante.
+  // `newest` compara con horas del servidor: no depende del reloj de esta computadora.
+  const ARRIVALS = 5; // Si entran más a la vez, las otras aparecen en su sala.
+  let newest = null, speed = 1, arrival = null;
+  // Cuánto se queda en una sala: según lo que tardó de verdad, entre 2 y 8 segundos a velocidad 1x.
+  const took = task => task.i + 1 < task.stops.length ? Math.max(0, (Date.parse(task.stops[task.i + 1].at) - Date.parse(stopOf(task).at)) / 1000) : 0;
+  const dwell = task => Math.min(8000, 2000 + 400 * took(task)) / speed;
   // Las respuestas son instantáneas completas y versionadas. Al reanudar,
   // aplicar cada versión en orden sin concatenar paradas que ya se recibieron.
   const pending = [];
   function apply(next, replay = false) {
     const now = moment(), seen = new Set();
+    const born = job => job.stops[0].at, fresh = !data ? [] : next.jobs.filter(job => job.stops.length && !tasks.has(job.id) && (!newest || born(job) >= newest))
+      .sort((a, b) => born(a) < born(b) ? -1 : 1).slice(-ARRIVALS).map(job => job.id);
     data = next;
     for (const job of next.jobs) {
       if (!job.stops.length) continue;
       seen.add(job.id);
+      if (!newest || born(job) > newest) newest = born(job);
       const task = tasks.get(job.id);
       if (task) { Object.assign(task, { label: job.label, state: job.state, hold: job.hold, stops: job.stops, i: Math.min(task.i, job.stops.length - 1) }); continue; }
       const mine = launched.delete(job.id) || launched.delete(job.schedule_id);
@@ -486,9 +496,12 @@
       tasks.set(job.id, { id: job.id, agent: job.agent_id, label: job.label, state: job.state, hold: job.hold, stops: job.stops,
         schedule: job.schedule_id, skill: job.skill,
         // Las tareas nuevas recibidas en pausa también se muestran desde su primer registro.
-        i: (mine || replay) && !reduceMotion.matches ? 0 : job.stops.length - 1, since: now, courier: null });
+        i: (mine || replay || fresh.includes(job.id)) && !reduceMotion.matches ? 0 : job.stops.length - 1,
+        // Si entran varias juntas, salen de a una.
+        since: now + Math.max(0, fresh.indexOf(job.id)) * 1500, courier: null });
+      if (!mine && fresh.includes(job.id)) arrival = { id: job.id, until: now + 15000 };
     }
-    for (const id of tasks.keys()) if (!seen.has(id) && id !== followed) tasks.delete(id); // La que se sigue termina de recorrerse.
+    for (const id of tasks.keys()) if (!seen.has(id) && id !== followed && settled(tasks.get(id))) tasks.delete(id); // Primero termina de recorrerse.
     refresh();
   }
   function route(a, b) {
@@ -507,27 +520,26 @@
     }
     let changed = false;
     for (const task of paused ? [] : tasks.values()) {
-      const left = task.stops.length - 1 - task.i, hurry = left > 3 && !task.calm && task.id !== followed;
-      if (!left && !task.courier) task.calm = false;
+      const left = task.stops.length - 1 - task.i;
       if (task.courier) {
         if (now - task.courier.start < task.courier.dur) continue;
         task.courier = null; task.since = now; changed = true;
         flash[stopOf(task).room] = { text: stopOf(task).text, until: now + 2600 };
       } else if (left > 0) {
         if (reduceMotion.matches && task.id !== followed) { task.i = task.stops.length - 1; changed = true; continue; }
-        if (now - task.since < (hurry ? 250 : 900)) continue;
+        if (now - task.since < dwell(task)) continue;
         // Con movimiento reducido no camina: pasa de sala en sala, en el mismo orden.
         if (reduceMotion.matches) { task.i++; task.since = now; changed = true; continue; }
         const from = boxOf(stopOf(task).room); task.i++;
         const to = boxOf(stopOf(task).room);
         if (from === to) { task.since = now; changed = true; continue; }
         const path = route(from, to), length = path.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - path[i][0], p[1] - path[i][1]), 0);
-        // Si quedó atrasado respecto del motor, camina más rápido.
-        task.courier = { path, start: now, dur: Math.max(1400, length * 190) / (hurry ? 2 : 1), color: to.room.color };
+        task.courier = { path, start: now, dur: Math.max(1400, length * 190) / speed, color: to.room.color };
         changed = true;
       }
     }
     if (autoNext(now)) changed = true;
+    if (arrival && (now > arrival.until || followed || !tasks.has(arrival.id))) { arrival = null; changed = true; }
     if (changed) refresh();
     const active = {};
     for (const room of ROOMS) {
@@ -693,7 +705,7 @@
   // En el celular la lista y los formularios están debajo de la escena: al seguir una tarea se vuelve a ella.
   function showScene() { if (mobile()) document.querySelector('.of-stage').scrollIntoView({ block: 'start' }); }
   // Vuelve a Recepción para recorrer, en orden, todo lo registrado.
-  function restart(task) { task.courier = null; task.i = 0; task.since = moment(); task.calm = true; }
+  function restart(task) { task.courier = null; task.i = 0; task.since = moment(); }
   function refresh() {
     rebuild();
     if (!data) return;
@@ -753,15 +765,18 @@
     if (mobile()) camera.reset();
     if (task.courier && by > 0) task.courier = null; // Iba en camino: el siguiente paso es llegar.
     else { task.courier = null; task.i = Math.max(0, Math.min(task.stops.length - 1, task.i + by)); }
-    // Quien retrocedió quiere mirar: al continuar camina a velocidad normal.
-    task.calm = true; task.since = moment(); refresh();
+    task.since = moment(); refresh();
   }
+  const duration = s => s < 60 ? Math.round(s) + ' s' : s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 360) / 10 + ' h';
   function renderFollow() {
+    const incoming = !followed && !walking && arrival && tasks.get(arrival.id);
+    $('arrival').hidden = !incoming;
+    if (incoming) $('arrivalText').textContent = 'Entró una tarea nueva: ' + incoming.label;
     const task = tasks.get(followed), bar = $('follow');
     const hidden = !task || walking;
     if (mobile()) lastStatic = -Infinity;
     if (bar.hidden !== hidden) { bar.hidden = hidden; requestAnimationFrame(fit); }
-    $('officeHint').hidden = !!task || walking;
+    $('officeHint').hidden = !!task || walking || !!incoming;
     if (!task) return;
     const stop = stopOf(task), done = finished(task);
     $('followName').textContent = short(task.id) + ' · ' + task.label;
@@ -772,6 +787,11 @@
     const text = done ? { DELIVERED: 'Entregada', FAILED: 'Terminó con error', CANCELLED: 'Cancelada' }[task.state] + (stop.reason ? '. ' + reasonText(stop.reason) : '')
       : task.courier ? 'Va a ' + byKey[stop.room].name : 'En ' + byKey[stop.room].name + ': ' + stop.text;
     if ($('followText').textContent !== text) $('followText').textContent = text;
+    // El muñeco va a velocidad humana: se dice cuánto le falta para alcanzar a la tarea real.
+    const behind = task.stops.length - 1 - task.i + (task.courier ? 1 : 0), ended = ['DELIVERED', 'FAILED', 'CANCELLED'].includes(task.state), real = task.courier ? 0 : took(task);
+    const steps = behind + (behind === 1 ? ' paso' : ' pasos');
+    $('followLag').textContent = done || (!behind && (ended || task.hold)) ? '' : !behind ? (demo ? 'Al día con la demo' : 'Al día con Agents')
+      : (ended || task.hold ? 'La tarea ya terminó su trabajo · quedan ' + steps + ' por ver' : 'La tarea real va ' + steps + ' adelante') + (real >= 15 ? ' · acá tardó ' + duration(real) : '');
     // Qué está esperando y cómo sigue: solo cuando ya llegó a su última sala.
     const hold = settled(task) ? task.hold : null;
     $('followHold').hidden = !hold;
@@ -921,6 +941,8 @@
   $('openPc').onclick = () => openPc(state.selected);
   $('closeRoom').onclick = () => select(null);
   $('followStop').onclick = () => follow(null);
+  $('followSpeed').onchange = e => { speed = Number(e.target.value); };
+  $('arrivalFollow').onclick = () => { if (arrival) follow(arrival.id); };
   $('followReplay').onclick = () => replay(followed);
   $('followPause').onclick = () => pause(!paused);
   $('followPrev').onclick = () => step(-1); $('followNext').onclick = () => step(1);
@@ -962,7 +984,7 @@
   }
   // Vacía la oficina: al cerrar la sesión o al cambiar entre demo y en vivo no queda nada del estado anterior.
   function clear() {
-    pending.length = 0; autoId = null; autoFollow = true; camera.reset();
+    pending.length = 0; newest = arrival = null; autoId = null; autoFollow = true; camera.reset();
     data = null; version = ''; followed = null; if (paused) { held += performance.now() - heldAt; paused = false; } tasks.clear(); marks.clear(); pc.open.clear();
     for (const key of Object.keys(flash)) delete flash[key];
     $('pcModal').close(); select(null); rebuild(); renderFollow();
