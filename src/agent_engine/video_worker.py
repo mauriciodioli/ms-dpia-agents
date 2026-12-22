@@ -282,8 +282,8 @@ def select_resource(data,key,selected,language=None):
     if isinstance(data,dict):data=data.get('avatars' if key=='avatar_id' else 'voices',data.get('items'))
     if not isinstance(data,list):raise EngineError('VIDEO_CATALOG_INVALID',502)
     if key=='avatar_id':
-        data=[{**r,'avatar_id':r.get('id'),'status':'ACTIVE'} for r in data if isinstance(r,dict)
-              and r.get('status','completed')=='completed' and 'avatar_iv' in r.get('supported_api_engines',[])]
+        from .heygen_resources import avatar_ready
+        data=[{**r,'avatar_id':r.get('id'),'status':'ACTIVE'} for r in data if isinstance(r,dict) and avatar_ready(r)]
     candidates=[r for r in data if isinstance(r,dict) and isinstance(r.get(key),str)
                 and r.get('status','ACTIVE')=='ACTIVE' and (not language or r.get('language')==language)]
     if selected:
