@@ -6,10 +6,10 @@
 <meta name="theme-color" content="#17132e">
 <title>Oficina · DPIA Agents</title>
 <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='images/LOGOS IA/favicon.ico') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=2">
+<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=3">
 <script src="{{ url_for('static', filename='oficina/demo.js') }}?v=2" defer></script>
-<script src="{{ url_for('static', filename='oficina/nueva-tarea.js') }}?v=1" defer></script>
-<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=3" defer></script>
+<script src="{{ url_for('static', filename='oficina/nueva-tarea.js') }}?v=2" defer></script>
+<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=4" defer></script>
 </head>
 <body>
 <header class="of-top">
@@ -41,7 +41,8 @@
       </div>
     </section>
     <canvas id="officeCanvas" tabindex="0" role="img" aria-label="Oficina con una sala por cada parte de Agents. Flechas para elegir una sala, Enter para abrir su computadora."></canvas>
-    <div id="officeHint" class="of-hint">Cada muñeco lleva una tarea. Tocá una sala, su pizarra o su computadora.</div>
+    <div id="follow" class="of-follow" hidden><div><strong id="followName"></strong><span id="followText" role="status"></span></div><button id="followRoute" type="button">Ver recorrido</button><button id="followStop" type="button">Dejar de seguir</button></div>
+    <div id="officeHint" class="of-hint">Cada muñeco lleva una tarea. Tocá uno para seguirlo, o una sala para ver su detalle.</div>
   </section>
   <aside class="of-panel">
     <div class="of-board"><h2>Tareas de Agents <small>terminadas: últimas 24 h</small></h2>
@@ -67,6 +68,7 @@
 <dialog id="sellerEdit"></dialog>
 <dialog id="newTask" class="new-task" aria-labelledby="newTaskTitle"><form id="newTaskForm" novalidate>
   <h2 id="newTaskTitle">Nueva tarea</h2>
+  <p id="newTaskHelp" class="new-help" hidden></p>
   <div id="newTaskBody"></div>
   <p id="newTaskError" class="new-error" role="alert"></p>
   <div class="new-acts"><button id="newTaskBack" type="button" class="of-ghost">Cancelar</button><button id="newTaskNext" type="submit" class="of-new">Continuar</button></div>

@@ -34,6 +34,10 @@ Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso e
 - Los pasos que llegan después se animan en orden, uno por uno.
 - La tarea que se inicia desde esta página es la excepción: se la sigue desde Recepción, porque acaba de ocurrir.
 
+### Seguir una tarea
+
+La tarea que se inicia desde la página se sigue sola: muñeco dorado y más grande, con el camino que le falta, la sala marcada cuando está adentro y una barra que dice dónde está. Las demás se atenúan. También se puede seguir otra tocando su muñeco o su fila en la lista, y dejar de seguirla desde la barra.
+
 El recorrido se reconstruye con eventos e intentos, así que algunas paradas son inferidas: todo lo anterior a la cola sale de `CREATED`, porque el motor lo hace en una sola transacción. Ninguna se agrega sin un registro que la respalde.
 
 ## Iniciar una tarea
