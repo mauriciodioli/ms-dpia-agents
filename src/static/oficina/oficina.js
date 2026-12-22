@@ -431,16 +431,19 @@
   const WORKERS = ['busca', 'imagen', 'video', 'publica'];
   const tasks = new Map(), marks = new Map(), flash = {};
   let boards = {}, data = null, version = '', updatedAt = null, timer = null, loading = false, signedOut = false;
+  // Con la demo abierta no se consulta a Agents. `run` descarta la respuesta que llegue de un modo anterior.
+  let demo = null, run = 0;
 
   const clockTime = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const short = id => '#' + id.slice(0, 4);
   const stopOf = task => task.stops[task.i];
   const settled = task => !task.courier && task.i === task.stops.length - 1;
 
-  // El servidor manda el recorrido completo. Una tarea que ya estaba al abrir la página aparece en su
-  // sala actual; desde ahí, cada paso nuevo se recorre en orden aunque hayan pasado varios juntos.
+  // El servidor manda el recorrido completo. Una tarea que se ve por primera vez aparece en su última sala
+  // registrada, sin repetir lo que ya pasó: eso queda en la computadora, con su horario. Desde ahí se anima
+  // cada paso nuevo, en orden.
   function apply(next) {
-    const first = data === null, now = performance.now(), seen = new Set();
+    const now = performance.now(), seen = new Set();
     data = next;
     for (const job of next.jobs) {
       if (!job.stops.length) continue;
@@ -448,7 +451,7 @@
       const task = tasks.get(job.id);
       if (task) { Object.assign(task, { label: job.label, state: job.state, stops: job.stops, i: Math.min(task.i, job.stops.length - 1) }); continue; }
       tasks.set(job.id, { id: job.id, agent: job.agent_id, label: job.label, state: job.state, stops: job.stops,
-        i: first || reduceMotion.matches ? job.stops.length - 1 : 0, since: now, courier: null });
+        i: job.stops.length - 1, since: now, courier: null });
     }
     for (const id of tasks.keys()) if (!seen.has(id)) tasks.delete(id);
     refresh();
@@ -630,7 +633,7 @@
     $('pcModal').style.setProperty('--room', room.color);
     $('pcTitle').textContent = room.name; $('pcSub').textContent = room.desc;
     $('pcStatus').textContent = offline ? 'Sin conexión' : board.working ? 'Trabajando' : 'Sin tareas activas'; $('pcStatus').dataset.busy = !!board.working && !offline;
-    $('pcUpdated').textContent = updatedAt ? 'Actualizado ' + clockTime(updatedAt) : '';
+    $('pcUpdated').textContent = demo ? 'Datos de ejemplo' : updatedAt ? 'Actualizado ' + clockTime(updatedAt) : '';
     document.querySelectorAll('.pc-apps button').forEach(b => b.setAttribute('aria-selected', b.dataset.view === pc.view));
     if (pc.view === 'info') {
       const nodes = [el('h3', null, 'Qué hace esta sala'), el('p', null, room.desc)];
@@ -644,6 +647,7 @@
       const ol = el('ol');
       x.stops.slice(0, x.i + (x.courier ? 0 : 1)).forEach(s => ol.append(el('li', null, clockTime(s.at) + ' · ' + byKey[s.room].name + ': ' + s.text + (s.reason ? '. ' + reasonText(s.reason) : ''))));
       const a = el('a', null, x.state === 'DELIVERED' ? 'Ver el resultado en Ejecuciones' : 'Ver en Ejecuciones'); a.href = '/executions?agent=' + encodeURIComponent(x.agent);
+      if (demo) a.hidden = true;
       d.append(el('summary', null, short(x.id) + ' · ' + x.label + ' · ' + (finished(x) ? { DELIVERED: 'Entregada', FAILED: 'Con error', CANCELLED: 'Cancelada' }[x.state] : where(x))), ol, a);
       return d;
     });
@@ -659,12 +663,36 @@
 
   // ---- Consulta ----
   function status(kind) {
-    $('badge').className = 'of-badge' + (kind === 'live' ? ' live' : ' off');
-    $('badge').textContent = kind === 'live' ? 'En vivo' : kind === 'login' ? 'Sin sesión' : 'Sin conexión';
+    $('badge').className = 'of-badge' + ({ live: ' live', demo: '', wait: '' }[kind] ?? ' off');
+    $('badge').textContent = kind === 'live' ? 'En vivo' : kind === 'demo' ? 'Demostración' : kind === 'wait' ? 'Conectando…' : kind === 'login' ? 'Sin sesión' : 'Sin conexión';
   }
+  // Vacía la oficina: al cerrar la sesión o al cambiar entre demo y en vivo no queda nada del estado anterior.
+  function clear() {
+    data = null; version = ''; tasks.clear(); marks.clear(); pc.open.clear();
+    for (const key of Object.keys(flash)) delete flash[key];
+    $('pcModal').close(); select(null); rebuild();
+    ['mRun', 'mWait', 'mDone', 'mFail'].forEach(id => { $(id).textContent = '–'; });
+    $('tasks').replaceChildren(); $('feed').replaceChildren();
+  }
+  function setDemo(on) {
+    clearTimeout(timer); run++; loading = false;
+    demo = on ? window.createOfficeDemo() : null;
+    clear();
+    document.body.classList.toggle('is-demo', on);
+    $('demoBanner').hidden = !on; $('loadError').hidden = true; $('notice').textContent = '';
+    $('demoToggle').textContent = on ? 'Salir de la demo' : 'Ver demo'; $('demoToggle').setAttribute('aria-pressed', on);
+    status(on ? 'demo' : 'wait');
+    if (on) demoTick(); else poll();
+  }
+  function demoTick() {
+    if (!demo) return;
+    apply(demo.snapshot());
+    timer = setTimeout(demoTick, 1000);
+  }
+  $('demoToggle').onclick = () => setDemo(!demo);
   function fail(login) {
     status(login ? 'login' : 'error');
-    if (login) { data = null; version = ''; tasks.clear(); $('pcModal').close(); ['mRun', 'mWait', 'mDone', 'mFail'].forEach(id => { $(id).textContent = '–'; }); $('tasks').replaceChildren(); $('feed').replaceChildren(); rebuild(); }
+    if (login) clear();
     // Un corte pasajero no borra lo último que se vio, pero se avisa que quedó viejo.
     $('notice').textContent = data ? 'No se pudo actualizar. Lo que ves es de las ' + clockTime(updatedAt) + '.' : '';
     $('loadError').hidden = !!data;
@@ -674,25 +702,30 @@
   }
   async function poll() {
     clearTimeout(timer);
-    if (loading || document.hidden) return;
+    if (demo || loading || document.hidden) return;
     loading = true;
+    const mine = ++run;
     let wait = POLL;
     try {
       const response = await fetch('/api/agents/v1/office' + (version ? '?version=' + version : ''), { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+      const next = response.ok ? await response.json() : null;
+      if (mine !== run) return;
       signedOut = response.status === 401;
-      if (!response.ok) throw new Error('office');
-      const next = await response.json();
+      if (!next) throw new Error('office');
       updatedAt = new Date().toISOString(); version = next.version;
       $('loadError').hidden = true; status('live');
       if (!next.unchanged) apply(next);
       $('notice').textContent = data.truncated ? 'Tenés muchas tareas abiertas: se dibujan las 40 más recientes. Los totales las cuentan todas.' : '';
-    } catch (_) { fail(signedOut); wait = POLL_ERROR; }
+    } catch (_) {
+      if (mine !== run) return;
+      fail(signedOut); wait = POLL_ERROR;
+    }
     loading = false;
     if (!signedOut) timer = setTimeout(poll, wait);
   }
   $('loadRetry').onclick = poll;
   // Sin mirar la pestaña no se consulta. Al volver se pide enseguida.
-  document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(timer); else poll(); });
+  document.addEventListener('visibilitychange', () => { if (demo) return; if (document.hidden) clearTimeout(timer); else poll(); });
 
   canvas.addEventListener('pointerdown', () => { state.keyNav = false; });
   canvas.addEventListener('click', e => {

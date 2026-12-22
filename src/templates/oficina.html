@@ -7,16 +7,18 @@
 <title>Oficina · DPIA Agents</title>
 <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='images/LOGOS IA/favicon.ico') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=1">
-<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=1" defer></script>
+<script src="{{ url_for('static', filename='oficina/demo.js') }}?v=1" defer></script>
+<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=2" defer></script>
 </head>
 <body>
 <header class="of-top">
   <a class="of-brand" href="/" aria-label="Volver a DPIA Agents"><img src="{{ url_for('static', filename='oficina/logo.png') }}" alt="DPIA"></a>
   <div class="of-title"><h1>Oficina <span class="of-product-tag">DPIA Agents</span></h1><p>Dónde está cada tarea y quién la tiene.</p></div>
-  <div class="of-mode"><span id="badge" class="of-badge" role="status">Conectando…</span><a class="of-ghost of-back" href="/tasks">Mis tareas</a></div>
+  <div class="of-mode"><span id="badge" class="of-badge" role="status">Conectando…</span><button id="demoToggle" type="button" class="of-ghost" aria-pressed="false">Ver demo</button><a class="of-ghost of-back" href="/tasks">Mis tareas</a></div>
 </header>
 <main class="of-layout">
   <section class="of-stage" aria-label="Oficina y recorrido de tareas">
+    <p id="demoBanner" class="of-demo-banner" role="status" hidden><b>Demostración</b> Datos de ejemplo, no son tus tareas</p>
     <div id="loadError" class="of-load-error" role="alert" hidden><h2 id="loadTitle"></h2><p id="loadText"></p><button id="loadRetry" type="button">Reintentar</button><a id="loadLogin" href="/">Iniciar sesión</a></div>
     <div class="scene-tools" id="sceneTools" hidden role="group" aria-label="Vista de la oficina">
       <button id="walkStart" type="button" hidden>Pasillo</button>

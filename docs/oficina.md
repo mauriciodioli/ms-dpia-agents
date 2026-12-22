@@ -27,6 +27,17 @@ Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso e
 - Si nada cambió desde `version`, responde `unchanged: true` sin repetir los datos.
 - Estas consultas no se guardan en la tabla de actividad.
 
+## Movimiento
+
+- Una tarea que se ve por primera vez aparece en su última sala registrada, sin repetir su recorrido. Lo anterior queda en la computadora de la sala, con su horario.
+- Los pasos que llegan después se animan en orden, uno por uno.
+
+El recorrido se reconstruye con eventos e intentos, así que algunas paradas son inferidas: “Planner” sale del mismo evento que “Recepción”, “Cola” del evento que habilita cada paso, y “Manager” del momento en que un intento se completa. Ninguna se agrega sin un registro que la respalde.
+
+## Demo
+
+El botón **Ver demo** muestra tareas de ejemplo, con el cartel “Demostración” siempre visible. La página abre siempre en vivo. La demo se genera en el navegador (`demo.js`), no consulta a Agents y se vacía al salir, sin mezclarse con las tareas reales.
+
 ## Límites
 
 - El Planner trabaja antes de que la tarea exista en la base: no se ve mientras planifica, y si falla ahí no queda ninguna tarea para mostrar.
@@ -34,4 +45,4 @@ Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso e
 
 ## Pruebas
 
-`PYTHONPATH=src python -m pytest tests/test_office.py`. Para MySQL, `OFFICE_TEST_DATABASE_URL` debe apuntar a una base descartable cuyo nombre empiece con `test_`: la prueba la borra y la vuelve a crear.
+`PYTHONPATH=src python -m pytest tests/test_office.py tests/test_office_browser.py`. La segunda usa Playwright y Chromium; si no están instalados, se omite. Para MySQL, `OFFICE_TEST_DATABASE_URL` debe apuntar a una base descartable cuyo nombre empiece con `test_`: la prueba la borra y la vuelve a crear.
