@@ -270,6 +270,8 @@ class Endpoint(unittest.TestCase):
     # --- Después de la revisión, con el Reviewer y el Dispatcher reales ---
     def reviewed(self, evidence='UNVERIFIED', assessment=None, tool='dpia.amazon.search', **job):
         """Un trabajo terminado, tal como lo deja el Manager al pasar a revisión."""
+        # MySQL redondea la hora de entrega hasta un segundo adelante: acá ya se cumplió.
+        job.setdefault('deliver_not_before', None)
         job_id = self.submit()
         payload = {'schema_version': 'agents.result.v1', 'summary': 'x', 'findings': [], 'sources': [], 'warnings': [], 'items': []}
         with self.engine.begin() as conn:
