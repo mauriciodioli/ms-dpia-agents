@@ -320,6 +320,13 @@ body{padding-bottom:0}
 .of-follow button:disabled{opacity:.45;cursor:default}
 #followPause{background:var(--gold);color:var(--ink);border-color:var(--gold);font-weight:800}
 
+/* Alternativas de una sala */
+.pc-view .tool{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:8px}
+.tool>div{flex:1 1 220px;display:grid}.tool small{color:var(--muted);font-size:13px}
+.tool .copy{margin:0}
+.tool-state{font-size:12px;font-weight:700;padding:4px 10px;border-radius:12px;background:#eeebf6;color:#4d4766}
+.tool-state[data-state=on]{background:#dff5ea;color:#0b6b3a}.tool-state[data-state=busy]{background:var(--gold);color:var(--ink)}.tool-state[data-state=off]{background:#fde4ea;color:#a3213f}
+
 /* Cámara móvil. El lienzo y la capa WebGL comparten exactamente el mismo rectángulo. */
 .of-mobile {
   --side: 0px;

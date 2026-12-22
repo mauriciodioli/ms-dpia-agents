@@ -25,6 +25,8 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
     publicacion: ['¿Qué querés publicar?', 'El menú de empanadas con sus precios'],
   };
   const nameOf = operation => OPERATIONS.find(o => o[0] === operation)[1];
+  // En la demo se elige qué tiene que pasar. El recorrido de cada caso lo grabó el motor real.
+  const OUTCOMES = [['bien', 'Sale bien'], ['reintento', 'Falla una vez'], ['falla', 'Falla siempre'], ['rechazo', 'El Manager no da por bueno el resultado']];
   let step, choice, options, library, busy = false, attempt = null;
 
   const field = (label, input) => { const l = el('label', 'new-field', label); l.append(input); return l; };
@@ -66,23 +68,28 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
     }
     const nodes = [field(inputs.video ? 'Elegí el video' : ASK[op][0], inputs.video || inputs.text)];
     if (op === 'scraping') { inputs.country = select((options?.countries || ['Argentina']).map(c => [c, c])); if (choice.country) inputs.country.value = choice.country; nodes.push(field('País', inputs.country)); }
-    if (op === 'busqueda') {
+    if (op === 'busqueda' && live) {
       inputs.skill = select([['', 'Sin skills'], ['auto', 'Que el Planner elija'], ...library.map(s => [s.slug, s.name])]);
       inputs.skill.value = choice.skill || ''; nodes.push(field('Skill', inputs.skill));
     }
     if (live && op !== 'video') { inputs.agent = select(agentsFor(op).map(a => [a.id, a.name])); if (choice.agent) inputs.agent.value = choice.agent; nodes.push(field('Agente', inputs.agent)); }
+    if (!live) {
+      inputs.outcome = select(OUTCOMES.filter(([key]) => demo().has(op, key))); inputs.outcome.value = choice.outcome || 'bien';
+      nodes.push(field('Qué querés simular', inputs.outcome));
+    }
     body.replaceChildren(...nodes); next.disabled = false; nodes[0].firstElementChild.focus();
   }
   function read() {
-    const { text, video, country, skill, agent } = choice.inputs, chosen = input => input?.selectedOptions[0].textContent;
+    const { text, video, country, skill, agent, outcome } = choice.inputs, chosen = input => input?.selectedOptions[0].textContent;
     if (text && !text.value.trim()) { $('newTaskError').textContent = 'Completá este dato para continuar.'; text.focus(); return false; }
-    Object.assign(choice, { text: text?.value.trim(), video: video?.value, videoName: chosen(video), country: country?.value, skill: skill?.value, skillName: chosen(skill), agent: agent?.value, agentName: chosen(agent) });
+    Object.assign(choice, { text: text?.value.trim(), video: video?.value, videoName: chosen(video), country: country?.value, skill: skill?.value, skillName: chosen(skill), agent: agent?.value, agentName: chosen(agent), outcome: outcome?.value, outcomeName: chosen(outcome) });
     return true;
   }
   function confirm() {
     const list = el('dl', 'new-sum'), rows = [['Operación', nameOf(choice.operation)], ['Qué', choice.text || choice.videoName]];
     if (choice.country) rows.push(['País', choice.country]);
-    if (choice.operation === 'busqueda') rows.push(['Skill', choice.skillName]);
+    if (choice.skillName) rows.push(['Skill', choice.skillName]);
+    if (choice.outcomeName) rows.push(['Qué se simula', choice.outcomeName]);
     if (choice.agentName) rows.push(['Agente', choice.agentName]);
     rows.forEach(([k, v]) => list.append(el('dt', null, k), el('dd', null, v)));
     body.replaceChildren(list, el('p', 'new-warn', demo() ? 'Es una demostración: no se envía nada a Agents.' : 'Se va a crear una tarea real. Puede gastar puntos o saldo de los proveedores.'));
@@ -96,7 +103,7 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
     return [path, { objective: choice.text, limits, skill: !!choice.skill, ...(choice.skill && choice.skill !== 'auto' ? { skill_id: choice.skill } : {}) }];
   }
   async function send() {
-    if (demo()) { dialog.close(); launchDemo({ operation: choice.operation, label: choice.text, skill: choice.skill === 'auto' ? 'commercial-search' : choice.skill }); return; }
+    if (demo()) { dialog.close(); launchDemo({ operation: choice.operation, label: choice.text, outcome: choice.outcome }); return; }
     const [path, content] = request(), print = path + JSON.stringify(content);
     // Reintentar el mismo pedido usa la misma clave, así Agents no crea la tarea dos veces.
     if (attempt?.print !== print) attempt = { print, key: crypto.randomUUID() };
@@ -124,9 +131,9 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
   back.onclick = () => step === 'choose' ? dialog.close() : show(step === 'confirm' ? 'details' : 'choose');
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 
-  return { async open() {
+  return { async open(operation) {
     if (dialog.open) return;
-    choice = {}; step = 'choose'; back.textContent = 'Cancelar'; next.textContent = 'Continuar'; next.disabled = true;
+    choice = operation ? { operation } : {}; step = 'choose'; back.textContent = 'Cancelar'; next.textContent = 'Continuar'; next.disabled = true;
     $('newTaskTitle').textContent = 'Nueva tarea'; $('newTaskHelp').hidden = true;
     $('newTaskError').textContent = ''; body.replaceChildren(el('p', null, 'Leyendo tus conexiones…'));
     dialog.showModal();

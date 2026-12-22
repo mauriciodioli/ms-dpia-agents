@@ -12,7 +12,7 @@ Muestra en vivo por qué salas pasa cada tarea del usuario. Usa el dibujo de la 
 | Planner | consumo en `ae_usage` registrado al crear la tarea: solo aparece si se lo llamó y su consumo quedó guardado |
 | Cola | `QUEUED`, `MANAGER_CONTINUE`, `TASK_RETRY_SCHEDULED`, `TASK_RECOVERED`, `TASK_INTEGRATION_DEFERRED` |
 | TaskBox | inicio y fin de cada intento de `ae_attempts` |
-| Workers: Búsqueda y scraping, Imagen, Video, Publicación | intentos de `ae_attempts`, según la capacidad de la herramienta |
+| Workers: Investigación, Imagen, Video, Publicación | intentos de `ae_attempts`, según la capacidad de la herramienta. Cada paso dice qué herramienta usó |
 | Revisión | `REVIEWING`, `APPROVED`, `CORRECTION_REQUIRED` |
 | Entregas | `READY_FOR_DELIVERY`, `DELIVERED` |
 | Incidencias | `FAILED`, `CANCELLED`, `TASK_UNCERTAIN` |
@@ -63,9 +63,21 @@ Reintentar un pedido que falló usa la misma clave y no lo duplica. `GET /office
 
 Las skills del usuario y las de Agents se ven en la computadora del Planner.
 
+## Alternativas de cada worker
+
+La computadora y la pizarra de una sala de workers muestran todo lo que ese worker puede hacer, qué se está usando y si la conexión está activa. “Sin comprobar” significa que no se puede saber sin llamar al proveedor. “Investigación” es un solo worker (`agents-worker-scraper`) con varias herramientas: scraping, análisis y conexiones MCP. Hace un paso por vez.
+
+Los nombres están en `TOOLS` y `MCP_TOOLS` de `office.py`. Una prueba falla si aparece una herramienta nueva sin nombre.
+
 ## Demo
 
-El botón **Ver demo** muestra tareas de ejemplo, con el cartel “Demostración” siempre visible. La página abre siempre en vivo. La demo se genera en el navegador (`demo.js`), no consulta a Agents y se vacía al salir, sin mezclarse con las tareas reales.
+El botón **Ver demo** muestra tareas de ejemplo, con el cartel “Demostración” siempre visible. La página abre siempre en vivo, la demo no consulta a Agents y no se mezcla con las tareas reales.
+
+Los recorridos no están escritos a mano: `tests/office_recorder.py` corre cada operación por el Dispatcher, el Manager y el TaskBox de este repositorio y guarda el resultado en `demo-recorridos.json`. Si el motor cambia, `tests/test_office_demo.py` falla hasta que se vuelva a grabar:
+
+    PYTHONPATH=src python tests/office_recorder.py --write
+
+Sirve para comprobar el recorrido y las decisiones del motor. **No comprueba** la respuesta de los proveedores, el plan que arma la IA, su evaluación, las credenciales, Redis ni el outbox: eso está simulado. La duración de cada paso también es inventada.
 
 ## Cámara móvil
 
@@ -100,4 +112,4 @@ Las capturas corresponden al entorno local con ventanas emuladas. No se usaron c
 
 ## Pruebas
 
-`PYTHONPATH=src python -m pytest tests/test_office.py tests/test_office_browser.py`. La segunda usa Playwright y Chromium; si no están instalados, se omite. Para MySQL, `OFFICE_TEST_DATABASE_URL` debe apuntar a una base descartable cuyo nombre empiece con `test_`: la prueba la borra y la vuelve a crear.
+`PYTHONPATH=src python -m pytest tests/test_office.py tests/test_office_demo.py tests/test_office_browser.py`. La última usa Playwright y Chromium; si no están instalados, se omite. Para MySQL, `OFFICE_TEST_DATABASE_URL` debe apuntar a una base descartable cuyo nombre empiece con `test_`: la prueba la borra y la vuelve a crear.

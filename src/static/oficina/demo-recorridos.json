@@ -1,0 +1,1986 @@
+{
+ "nota": "Generado por tests/office_recorder.py con el motor real. No editar a mano.",
+ "herramientas": [
+  {
+   "enabled": true,
+   "id": "dpia.amazon.search",
+   "name": "Scraping de productos",
+   "operation": "scraping",
+   "room": "busca",
+   "text": "Busca productos en Amazon, con precios y enlaces."
+  },
+  {
+   "enabled": true,
+   "id": "openai.analysis",
+   "name": "Análisis con IA",
+   "operation": "busqueda",
+   "room": "busca",
+   "text": "Compara, resume y ordena los resultados de los pasos anteriores."
+  },
+  {
+   "enabled": true,
+   "id": "dpia.script.adjust",
+   "name": "Ajuste de guion",
+   "operation": null,
+   "room": "busca",
+   "text": "Adapta un guion a la duración pedida. Lo solicita Bot421."
+  },
+  {
+   "enabled": true,
+   "id": "dpia.business.image",
+   "name": "Generación de imagen",
+   "operation": "imagen",
+   "room": "imagen",
+   "text": "Crea las imágenes de un negocio."
+  },
+  {
+   "enabled": true,
+   "id": "dpia.business.publication",
+   "name": "Publicación del negocio",
+   "operation": "publicacion",
+   "room": "publica",
+   "text": "Publica el micrositio del negocio en B2B."
+  },
+  {
+   "enabled": true,
+   "id": "dpia.business.catalog",
+   "name": "Publicación del catálogo",
+   "operation": "publicacion",
+   "room": "publica",
+   "text": "Guarda los productos y sus imágenes en el micrositio."
+  },
+  {
+   "enabled": true,
+   "id": "dpia.video.script",
+   "name": "Guion del video",
+   "operation": "video",
+   "room": "video",
+   "text": "Escribe el guion según la configuración."
+  },
+  {
+   "enabled": true,
+   "id": "dpia.video.produce",
+   "name": "Producción del video",
+   "operation": "video",
+   "room": "video",
+   "text": "Produce el video con HeyGen a partir del guion."
+  },
+  {
+   "enabled": true,
+   "id": "mcp.11111111111141118111111111111111",
+   "name": "Búsqueda web",
+   "operation": "busqueda",
+   "room": "busca",
+   "text": "Busca páginas en internet, por ejemplo de proveedores locales."
+  }
+ ],
+ "recorridos": [
+  {
+   "operacion": "scraping",
+   "resultado": "bien",
+   "estado": "DELIVERED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Resultado aceptado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Tarea entregada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "scraping",
+   "resultado": "reintento",
+   "estado": "DELIVERED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Resultado aceptado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Tarea entregada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "scraping",
+   "resultado": "falla",
+   "estado": "FAILED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "incidencias",
+     "texto": "Tarea fallida",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "scraping",
+   "resultado": "rechazo",
+   "estado": "REVIEWING",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 1 · Scraping de productos",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.amazon.search"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "El resultado necesita revisión",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "active",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "busqueda",
+   "resultado": "bien",
+   "estado": "DELIVERED",
+   "skill": "commercial-search",
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "planner",
+     "texto": "Armó un plan de 2 pasos con la skill commercial-search",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Recibió el plan",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Paso aceptado, sigue el próximo",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 2 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 2 de 2 · Análisis con IA",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "openai.analysis"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 2 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Resultado aceptado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Tarea entregada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "busqueda",
+   "resultado": "reintento",
+   "estado": "DELIVERED",
+   "skill": "commercial-search",
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "planner",
+     "texto": "Armó un plan de 2 pasos con la skill commercial-search",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Recibió el plan",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Paso aceptado, sigue el próximo",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 2 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 2 de 2 · Análisis con IA",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "openai.analysis"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 2 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Resultado aceptado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Tarea entregada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "busqueda",
+   "resultado": "falla",
+   "estado": "FAILED",
+   "skill": "commercial-search",
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "planner",
+     "texto": "Armó un plan de 2 pasos con la skill commercial-search",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Recibió el plan",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "incidencias",
+     "texto": "Tarea fallida",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "busqueda",
+   "resultado": "rechazo",
+   "estado": "REVIEWING",
+   "skill": "commercial-search",
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Pedido recibido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "planner",
+     "texto": "Armó un plan de 2 pasos con la skill commercial-search",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Recibió el plan",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "busca",
+     "texto": "Paso 1 de 2 · Búsqueda web",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "mcp.11111111111141118111111111111111"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "El resultado necesita revisión",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "active",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "video",
+   "resultado": "bien",
+   "estado": "DELIVERED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "video",
+     "texto": "Paso 1 de 2 · Guion del video",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.video.script"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Paso aceptado, sigue el próximo",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 2 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "video",
+     "texto": "Paso 2 de 2 · Producción del video",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.video.produce"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 2 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Resultado aceptado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Tarea entregada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "video",
+   "resultado": "reintento",
+   "estado": "DELIVERED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "video",
+     "texto": "Paso 1 de 2 · Guion del video",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.video.script"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "video",
+     "texto": "Paso 1 de 2 · Guion del video",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.video.script"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Paso aceptado, sigue el próximo",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 2 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "video",
+     "texto": "Paso 2 de 2 · Producción del video",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.video.produce"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 2 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Resultado aceptado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Tarea entregada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "video",
+   "resultado": "falla",
+   "estado": "FAILED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "video",
+     "texto": "Paso 1 de 2 · Guion del video",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.video.script"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "video",
+     "texto": "Paso 1 de 2 · Guion del video",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.video.script"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 2",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "video",
+     "texto": "Paso 1 de 2 · Guion del video",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.video.script"
+    },
+    {
+     "sala": "incidencias",
+     "texto": "Tarea fallida",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "imagen",
+   "resultado": "bien",
+   "estado": "REVIEWING",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 1 de 3 · Generación de imagen",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Paso aceptado, sigue el próximo",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 2 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 2 de 3 · Generación de imagen",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 2 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Paso aceptado, sigue el próximo",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 3 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 3 de 3 · Generación de imagen",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 3 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Resultado aceptado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "active",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "imagen",
+   "resultado": "reintento",
+   "estado": "FAILED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 1 de 3 · Generación de imagen",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 1 de 3 · Generación de imagen",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Paso aceptado, sigue el próximo",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 2 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 2 de 3 · Generación de imagen",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 2 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "No se pudo continuar",
+     "resultado": "error",
+     "motivo": "TASK_ATTEMPT_BUDGET_EXCEEDED",
+     "herramienta": null
+    },
+    {
+     "sala": "incidencias",
+     "texto": "Tarea fallida",
+     "resultado": "error",
+     "motivo": "TASK_ATTEMPT_BUDGET_EXCEEDED",
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "imagen",
+   "resultado": "falla",
+   "estado": "FAILED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 1 de 3 · Generación de imagen",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 1 de 3 · Generación de imagen",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "cola",
+     "texto": "Reintento en la cola",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 3",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "imagen",
+     "texto": "Paso 1 de 3 · Generación de imagen",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.business.image"
+    },
+    {
+     "sala": "incidencias",
+     "texto": "Tarea fallida",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "publicacion",
+   "resultado": "bien",
+   "estado": "REVIEWING",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "publica",
+     "texto": "Paso 1 de 1 · Publicación del negocio",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": "dpia.business.publication"
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Recibe el resultado del paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Resultado aceptado",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Guardó el resultado final",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "revision",
+     "texto": "Se revisa el resultado",
+     "resultado": "active",
+     "motivo": null,
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "publicacion",
+   "resultado": "reintento",
+   "estado": "FAILED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "publica",
+     "texto": "Paso 1 de 1 · Publicación del negocio",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.business.publication"
+    },
+    {
+     "sala": "incidencias",
+     "texto": "Tarea fallida",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": null
+    }
+   ]
+  },
+  {
+   "operacion": "publicacion",
+   "resultado": "falla",
+   "estado": "FAILED",
+   "skill": null,
+   "recorrido": [
+    {
+     "sala": "recepcion",
+     "texto": "Llegó la hora programada",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Recibió y validó el pedido",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "manager",
+     "texto": "Preparó la ejecución",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó y encoló la tarea",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "cola",
+     "texto": "Espera un worker libre",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "taskbox",
+     "texto": "Autoriza y asigna el paso 1 de 1",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "publica",
+     "texto": "Paso 1 de 1 · Publicación del negocio",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": "dpia.business.publication"
+    },
+    {
+     "sala": "incidencias",
+     "texto": "Tarea fallida",
+     "resultado": "error",
+     "motivo": "HANDLER_FAILED",
+     "herramienta": null
+    }
+   ]
+  }
+ ]
+}
