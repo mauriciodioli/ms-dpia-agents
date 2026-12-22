@@ -38,6 +38,14 @@ Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso e
 
 La tarea que se inicia desde la página se sigue sola: muñeco dorado y más grande, con el camino que le falta, la sala marcada cuando está adentro y una barra que dice dónde está. Las demás se atenúan. También se puede seguir otra tocando su muñeco o su fila en la lista, y dejar de seguirla desde la barra.
 
+### Pausar y examinar
+
+Tocar un muñeco lo sigue y detiene la oficina; tocarlo otra vez la deja continuar. En pausa, la barra permite ir al paso anterior o al siguiente, con el número de paso y la hora registrada. En vivo la pausa es solo del dibujo: Agents sigue trabajando y al continuar se recorren los pasos que faltan. En la demo se detiene también el tiempo.
+
+### Copiar un recorrido
+
+La barra de seguimiento y la computadora de cada sala copian el recorrido en JSON (`dpia-oficina-v1`): identificadores, estado, horas exactas (UTC), códigos de error, skill, workers conectados y si es demo o en vivo. Incluye el nombre de la tarea, que puede ser el objetivo que escribió el usuario. No incluye resultados ni credenciales.
+
 El recorrido se reconstruye con eventos e intentos, así que algunas paradas son inferidas: todo lo anterior a la cola sale de `CREATED`, porque el motor lo hace en una sola transacción. Ninguna se agrega sin un registro que la respalde.
 
 ## Iniciar una tarea

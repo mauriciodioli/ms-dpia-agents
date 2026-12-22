@@ -310,3 +310,12 @@ body{padding-bottom:0}
 .task-list button[aria-pressed=true]{outline:3px solid var(--gold);outline-offset:-1px;background:#fff7e0}
 .new-help{margin:-6px 0 14px;color:var(--muted);font-size:14px}
 @media(max-width:560px){.of-follow:not([hidden]){flex-wrap:wrap;width:calc(100% - 16px);bottom:8px}.of-follow div{width:100%}}
+
+/* Copiar */
+.pc-view .copy{border:1px solid var(--violet);background:#f3efff;color:var(--violet);font-weight:700;font-size:13px;border-radius:12px;padding:8px 14px;min-height:40px;margin:6px 14px 6px 0}
+.copy-area{position:fixed;top:0;left:0;opacity:0}
+
+/* Pausa */
+.of-follow small{color:#d5cff3;font-size:13px}
+.of-follow button:disabled{opacity:.45;cursor:default}
+#followPause{background:var(--gold);color:var(--ink);border-color:var(--gold);font-weight:800}
