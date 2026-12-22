@@ -26,6 +26,17 @@ def index(agent_id=None, task_id=None):
     return response
 
 
+@main_bp.get('/oficina')
+def office():
+    """Página sin datos: los pide el navegador a /api/agents/v1/office con la sesión del usuario."""
+    response = make_response(render_template('oficina.html'))
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+    response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'self'; base-uri 'none'"
+    return response
+
+
 @main_bp.get('/api/publicaciones/locales')
 def local_publications():
     from flask import jsonify, request, current_app, session

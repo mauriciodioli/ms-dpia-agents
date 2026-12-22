@@ -1,0 +1,770 @@
+// Oficina de DPIA Agents. Muestra por qué salas pasó cada tarea según /api/agents/v1/office.
+// Los muñecos solo se mueven cuando el motor registró ese paso: acá no se inventa actividad.
+// El dibujo de salas, muñecos y pizarras viene de la oficina de DPIA B2B (oficina.js).
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const canvas = $('officeCanvas'), ctx = canvas.getContext('2d');
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const TW = 64, TH = 32, ROOM = 6, GAP = 1, WALL = 46;
+  let scene, walk, walking = false, walkChat = null, prefer3D = true, use3D = false, angle = Math.PI / 4, zoom = 1, lastStatic = -Infinity;
+  const unit = 32 * Math.SQRT2;
+  const iso = (gx, gy, z = 0) => use3D ? {
+    x: unit * (gx * Math.cos(angle) - gy * Math.sin(angle)),
+    y: unit / 2 * (gx * Math.sin(angle) + gy * Math.cos(angle)) - z
+  } : ({ x: (gx - gy) * TW / 2, y: (gx + gy) * TH / 2 - z });
+  // `role` solo elige la decoración que ya existe en la escena de B2B.
+  const ROOMS = [
+    ['recepcion', 'Recepción', 'recepcion', '#8b7bb8', 'Recibe los pedidos y las tareas programadas.'],
+    ['planner', 'Planner', 'auditoria', '#d99a1c', 'Divide el pedido en pasos y elige qué herramienta usa cada uno.'],
+    ['dispatcher', 'Dispatcher', 'recepcion', '#5c3fb8', 'Comprueba permisos y límites, y autoriza la tarea.'],
+    ['cola', 'Cola', 'soporte', '#6b7a90', 'Guarda los pasos listos hasta que un worker esté libre.'],
+    ['busca', 'Búsqueda', 'soporte', '#2f94b5', 'Worker de búsqueda, análisis y conexiones MCP.'],
+    ['imagen', 'Imagen', 'diseno', '#d1406a', 'Worker que genera imágenes.'],
+    ['video', 'Video', 'diseno', '#c8562c', 'Worker que produce videos.'],
+    ['publica', 'Publicación', 'marketing', '#8a45c9', 'Worker que prepara y publica en B2B.'],
+    ['manager', 'Manager', 'gerencia', '#4a3ea8', 'Evalúa cada paso: sigue con el próximo, da por bueno el resultado o lo rechaza.'],
+    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo.'],
+    ['entregas', 'Entregas', 'recepcion', '#239a63', 'Reúne los resultados listos.'],
+    ['incidencias', 'Incidencias', 'soporte', '#b3384f', 'Reúne las tareas fallidas, con su motivo.'],
+  ].map(([key, name, role, color, desc]) => ({ key, name, role, color, label: name, desc, skills: [] }));
+  const byKey = Object.fromEntries(ROOMS.map(r => [r.key, r]));
+  const state = { mode: 'agents', office: { rooms: ROOMS }, selected: null, focusIndex: 0, active: {}, layout: [], unread: {},
+    view: { scale: 1, ox: 0, oy: 0 }, hoverChat: null, hoverBoard: null, keyNav: false };
+  const roleOf = room => room;
+  const pop = { key: null };
+  const sales = { paint: () => false, show() {}, open() {}, boxes() {}, rename() {}, availability: () => null };
+  const WALL_HEAD = ['#b9b2d6', '#40b7d8', '#e5527a', '#2fb67c'];
+  const seeded = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
+  const chatPx = () => (canvas.width / Math.max(1, canvas.getBoundingClientRect().width)) * (canvas.getBoundingClientRect().width < 600 ? 2.1 : 2.5);
+  const inside = (r, p) => r && p.sx >= r.x && p.sx <= r.x + r.w && p.sy >= r.y && p.sy <= r.y + r.h;
+
+  // ---- Dibujo de la oficina de B2B ----
+  function shade(hex, f) {
+    const n = parseInt(hex.slice(1), 16);
+    let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+    if (f >= 0) { r += (255 - r) * f; g += (255 - g) * f; b += (255 - b) * f; }
+    else { r *= 1 + f; g *= 1 + f; b *= 1 + f; }
+    return `rgb(${r | 0},${g | 0},${b | 0})`;
+  }
+  function fit() {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    if (!state.layout.length) return;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const box of state.layout) {
+      for (const [gx, gy, z] of [[box.x0, box.y0, use3D ? 116 : WALL + 30], [box.x1, box.y0, use3D ? 110 : WALL], [box.x0, box.y1, use3D ? 110 : WALL], [box.x1, box.y1, -34]]) {
+        const p = iso(gx, gy, z);
+        minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+      }
+    }
+    const pad = 24 * dpr;
+    const inset = use3D ? 38 * dpr : 0;
+    const scale = zoom * Math.min((canvas.width - pad * 2) / (maxX - minX), (canvas.height - pad * 2 - inset) / (maxY - minY), 1.6 * dpr);
+    state.view = { scale, ox: (canvas.width - (maxX - minX) * scale) / 2 - minX * scale, oy: (canvas.height + inset - (maxY - minY) * scale) / 2 - minY * scale };
+    const focus = state.layout.find(b => b.room.key === state.selected);
+    if (zoom > 1 && focus) {
+      const center = iso(focus.x0 + ROOM/2, focus.y0 + ROOM/2, 36);
+      const weight = Math.min(1, (zoom - 1) * 2);
+      state.view.ox += (canvas.width/2 - center.x*scale - state.view.ox)*weight;
+      state.view.oy += (canvas.height/2 - center.y*scale - state.view.oy)*weight;
+    }
+  }
+  function poly(points, fill, stroke) {
+    ctx.beginPath();
+    points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.fillStyle = fill; ctx.fill();
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+  }
+  function box(gx, gy, w, d, h, color, z = 0) {
+    poly([iso(gx, gy, z + h), iso(gx + w, gy, z + h), iso(gx + w, gy + d, z + h), iso(gx, gy + d, z + h)], shade(color, 0.15));
+    poly([iso(gx, gy + d, z), iso(gx + w, gy + d, z), iso(gx + w, gy + d, z + h), iso(gx, gy + d, z + h)], shade(color, -0.12));
+    poly([iso(gx + w, gy, z), iso(gx + w, gy + d, z), iso(gx + w, gy + d, z + h), iso(gx + w, gy, z + h)], shade(color, -0.28));
+  }
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function bubble(x, y, text, color, signLeft) {
+    ctx.font = '700 12px Inter, "Segoe UI", Arial, sans-serif';
+    const w = ctx.measureText(text).width + 18, h = 24;
+    const tip = x;
+    x = Math.min(x, signLeft - w/2 - 5);
+    const tail = Math.min(tip,x+w/2-10);
+    roundRect(x - w / 2, y - h - 10, w, h, 10);
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(tail - 5, y - 10); ctx.lineTo(tip, y - 2); ctx.lineTo(tail + 5, y - 10); ctx.closePath();
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.fillStyle = '#17132e'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y - h / 2 - 10);
+  }
+  function person(gx, gy, color, t, busy) {
+    const base = iso(gx, gy);
+    const bob = reduceMotion.matches ? 0 : Math.sin(t / (busy ? 140 : 600) + gx) * (busy ? 2 : 1.2);
+    ctx.fillStyle = 'rgba(0,0,0,.22)';
+    ctx.beginPath(); ctx.ellipse(base.x, base.y, 11, 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = color;
+    roundRect(base.x - 9, base.y - 30 + bob, 18, 26, 8); ctx.fill();
+    ctx.fillStyle = '#f1c7a6';
+    ctx.beginPath(); ctx.arc(base.x, base.y - 38 + bob, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = shade(color, -0.45);
+    ctx.beginPath(); ctx.arc(base.x, base.y - 41 + bob, 8, Math.PI, Math.PI * 2); ctx.fill();
+    return { x: base.x, y: base.y - 48 + bob };
+  }
+  function paintSign(name) {
+    const board = document.createElement('canvas');
+    board.width = 768;
+    board.height = 192;
+    const g = board.getContext('2d');
+    const wood = g.createLinearGradient(0,0,0,192);
+    wood.addColorStop(0,'#ffe0a6');
+    wood.addColorStop(.55,'#eec18b');
+    wood.addColorStop(1,'#ce9157');
+    g.fillStyle = wood;
+    g.fillRect(0,0,768,192);
+    g.strokeStyle = '#78401d25';
+    for (let i=0; i<42; i++) {
+      const y = i*4.6;
+      g.lineWidth = 1+i%3;
+      g.beginPath();
+      g.moveTo(0,y);
+      g.bezierCurveTo(210,y+10*Math.sin(i),530,y-9,768,y+5*Math.cos(i));
+      g.stroke();
+    }
+    g.strokeStyle = '#754723';
+    g.lineWidth = 9;
+    g.strokeRect(4,4,760,184);
+    g.fillStyle = '#15100b';
+    g.font = 'bold 112px Arial, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const text = name.trim() || 'Sala';
+    const spaces = [...text.matchAll(/ /g)].map(match => match.index);
+    const space = spaces.sort((a,b) => Math.abs(a-text.length/2)-Math.abs(b-text.length/2))[0];
+    if (space && g.measureText(text).width > 940) {
+      g.font = 'bold 78px Arial, sans-serif';
+      g.fillText(text.slice(0,space),384,58,704);
+      g.fillText(text.slice(space+1),384,138,704);
+    } else g.fillText(text,384,100,704);
+    return board;
+  }
+  function wallSign(b) {
+    if (!b.sign) b.sign = paintSign(b.room.name);
+    const anchor = iso(b.x0+.45,b.y0,WALL);
+    ctx.save();
+    ctx.translate(anchor.x,anchor.y);
+    ctx.transform(1,.5,0,1,0,0);
+    ctx.strokeStyle = '#45392f';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([2,1]);
+    for (const x of [9,67]) {
+      ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,8); ctx.stroke();
+    }
+    ctx.drawImage(b.sign,0,7,76,21);
+    ctx.restore();
+  }
+  function drawRoom(b, t) {
+    const color = roleOf(b.room).color;
+    // Piso con baldosas
+    for (let i = 0; i < ROOM; i++) for (let j = 0; j < ROOM; j++) {
+      const tone = (i + j) % 2 ? 0.86 : 0.8;
+      poly([iso(b.x0 + i, b.y0 + j), iso(b.x0 + i + 1, b.y0 + j), iso(b.x0 + i + 1, b.y0 + j + 1), iso(b.x0 + i, b.y0 + j + 1)], shade(color, tone));
+    }
+    // Paredes del fondo
+    poly([iso(b.x0, b.y0), iso(b.x1, b.y0), iso(b.x1, b.y0, WALL), iso(b.x0, b.y0, WALL)], shade(color, 0.55));
+    poly([iso(b.x0, b.y0), iso(b.x0, b.y1), iso(b.x0, b.y1, WALL), iso(b.x0, b.y0, WALL)], shade(color, 0.4));
+    poly([iso(b.x0, b.y0, WALL), iso(b.x1, b.y0, WALL), iso(b.x1, b.y0, WALL + 4), iso(b.x0, b.y0, WALL + 4)], shade(color, -0.2));
+    poly([iso(b.x0, b.y0, WALL), iso(b.x0, b.y1, WALL), iso(b.x0, b.y1, WALL + 4), iso(b.x0, b.y0, WALL + 4)], shade(color, -0.3));
+    wallSign(b);
+    // Ventana
+    poly([iso(b.x0 + 3.6, b.y0, 16), iso(b.x0 + 5.2, b.y0, 16), iso(b.x0 + 5.2, b.y0, 36), iso(b.x0 + 3.6, b.y0, 36)], '#bfe6f5', '#ffffff');
+
+    const active = state.active[b.room.key];
+    const busy = active && active.until > t;
+    wallBoard2D(b, t);
+    // Planta
+    box(b.x0 + 0.4, b.y1 - 1.1, 0.7, 0.7, 10, '#b5835a');
+    ctx.fillStyle = '#2fb67c';
+    const leaf = iso(b.x0 + 0.75, b.y1 - 0.75, 22);
+    ctx.beginPath(); ctx.arc(leaf.x, leaf.y, 10, 0, Math.PI * 2); ctx.fill();
+    // Escritorio, monitor y agente
+    box(b.x0 + 2.2, b.y0 + 1.6, 2.4, 1.1, 16, '#8a6a4f');
+    // El monitor titila siempre (suave en reposo, rápido cuando el agente trabaja).
+    const idleBlink = !reduceMotion.matches && Math.floor(t / 1100 + b.x0 + b.y0) % 3 === 0;
+    const screen = busy ? (Math.floor(t / 180) % 2 ? '#40b7d8' : '#2b2b3d') : (idleBlink ? '#3a3a6a' : '#2b2b3d');
+    box(b.x0 + 3, b.y0 + 1.75, 0.9, 0.18, 14, screen, 16);
+    b.chatAnchor = iso(b.x0 + 4.65, b.y0 + 1.45, 28);
+    b.busy = busy;
+    const head = person(b.x0 + 3.45, b.y0 + 3.6, color, t, busy);
+    b.personBase = iso(b.x0 + 3.45, b.y0 + 3.6);
+    b.personRect = { x: b.personBase.x - 13, y: head.y - 2, w: 26, h: b.personBase.y - head.y + 8 };
+    b.bubble = busy ? { x: head.x, y: head.y, text: active.text, color: active.color || color } : null;
+    if (state.mode === 'armado') buildDrawRoom(b, t);
+  }
+  function miniChat(b, color, t) {
+    const W = 50, H = 36, a = b.chatAnchor;
+    const x = a.x - W / 2 + 10, y = a.y - H - 12;
+    const hover = state.hoverChat === b.room.key;
+    const seed = [...b.room.key].reduce((n, ch) => n + ch.charCodeAt(0), 0);
+    ctx.save();
+    ctx.globalAlpha = hover ? 1 : 0.82;
+    roundRect(x, y, W, H, 7);
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.strokeStyle = hover ? '#ffbb29' : color; ctx.lineWidth = hover ? 2.5 : 1.5; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(a.x - 4, y + H); ctx.lineTo(a.x, a.y - 3); ctx.lineTo(a.x + 5, y + H); ctx.closePath();
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    // Barra de ventana con luz que titila
+    ctx.fillStyle = shade(color, 0.75);
+    roundRect(x + 1, y + 1, W - 2, 6, 5); ctx.fill();
+    const pulse = reduceMotion.matches ? 1 : 0.35 + 0.65 * Math.abs(Math.sin(t / (b.busy ? 160 : 520) + seed));
+    ctx.globalAlpha = (hover ? 1 : 0.82) * pulse;
+    ctx.fillStyle = b.busy ? '#2fb67c' : '#ffbb29';
+    ctx.beginPath(); ctx.arc(x + W - 6, y + 4, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = hover ? 1 : 0.82;
+    // Renglones del chat
+    ctx.save();
+    roundRect(x + 1, y + 7, W - 2, H - 8, 6); ctx.clip();
+    const step = reduceMotion.matches ? 3 : t / (b.busy ? 650 : 1700) + seed;
+    const n = Math.floor(step), frac = step - n, slide = reduceMotion.matches ? 0 : (1 - Math.min(1, frac * 4)) * 8.5;
+    for (let k = -1; k < 3; k++) {
+      const idx = n - 2 + k, rowY = y + 10 + k * 8.5 + slide, mine = idx % 2 === 0;
+      const w = 12 + seeded(idx + seed) * 22;
+      if (k === 2 && frac < 0.4 && !reduceMotion.matches) {
+        ctx.fillStyle = '#b9b2d6';
+        for (let d = 0; d < 3; d++) {
+          ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(t / 180 + d));
+          ctx.beginPath(); ctx.arc(x + 9 + d * 4.5, rowY + 2.75, 1.5, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = hover ? 1 : 0.82;
+        continue;
+      }
+      if (k === 2) ctx.globalAlpha = (hover ? 1 : 0.82) * Math.min(1, (frac - 0.4) * 4 + (reduceMotion.matches ? 1 : 0));
+      roundRect(mine ? x + 5 : x + W - 5 - w, rowY, w, 5.5, 2.75);
+      ctx.fillStyle = mine ? '#ddd8ee' : shade(color, 0.25); ctx.fill();
+    }
+    ctx.restore();
+    // Novedades sin ver
+    const unread = state.unread[b.room.key] || 0;
+    if (unread) {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#e5527a';
+      ctx.beginPath(); ctx.arc(x + W, y, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = '800 9px Inter, "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(unread > 9 ? '9+' : String(unread), x + W, y + 0.5);
+    }
+    ctx.restore();
+    b.chatRect = { x: x - 6, y: y - 8, w: W + 14, h: H + 18 };
+  }
+  function wallBoard2D(b, t) {
+    const gx = b.x0, gy0 = b.y0 + 0.9, gy1 = b.y0 + 4.6, z0 = 9, z1 = WALL - 3;
+    const hover = state.hoverBoard === b.room.key;
+    poly([iso(gx, gy0, z0), iso(gx, gy1, z0), iso(gx, gy1, z1), iso(gx, gy0, z1)], '#ffffff', hover ? '#ffbb29' : shade(roleOf(b.room).color, -0.1));
+    if (hover) { ctx.lineWidth = 2.5; ctx.strokeStyle = '#ffbb29'; ctx.stroke(); }
+    const laneW = (gy1 - gy0 - 0.2) / 4;
+    // Encabezados y separadores de columna.
+    ['#b9b2d6', '#40b7d8', '#e5527a', '#2fb67c'].forEach((color, lane) => {
+      // La pared corre de derecha a izquierda en pantalla: se invierte para leer como un tablero.
+      const a = gy0 + 0.1 + (3 - lane) * laneW;
+      poly([iso(gx, a + 0.05, z1 - 4.5), iso(gx, a + laneW - 0.05, z1 - 4.5), iso(gx, a + laneW - 0.05, z1 - 2.5), iso(gx, a + 0.05, z1 - 2.5)], color);
+      if (lane < 3) poly([iso(gx, a - 0.01, z0 + 2), iso(gx, a + 0.01, z0 + 2), iso(gx, a + 0.01, z1 - 5.5), iso(gx, a - 0.01, z1 - 5.5)], '#ddd8ee');
+    });
+    for (const { op, id, color } of wallItems(b.room, t)) {
+      const a = gy0 + 0.1 + (3 - op.wall.lane) * laneW + 0.07, w = laneW - 0.14;
+      const top = z1 - 6.5 - op.wall.slot * 3.1, bottom = top - 2.4;
+      if (bottom < z0 + 1) continue;
+      poly([iso(gx, a, bottom), iso(gx, a + w, bottom), iso(gx, a + w, top), iso(gx, a, top)], color);
+      // Garabato ilegible: el «texto» de la tarjeta.
+      const scribble = 0.25 + seeded(id) * 0.55;
+      poly([iso(gx, a + 0.06, top - 1.3), iso(gx, a + 0.06 + w * scribble, top - 1.3), iso(gx, a + 0.06 + w * scribble, top - 0.8), iso(gx, a + 0.06, top - 0.8)], 'rgba(23,19,46,.45)');
+    }
+    const corners = [iso(gx, gy0, z0), iso(gx, gy1, z0), iso(gx, gy1, z1), iso(gx, gy0, z1)];
+    const xs = corners.map(p => p.x), ys = corners.map(p => p.y);
+    b.wallBoard = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+  }
+  function wallItems(room, t) {
+    const slots = [0, 0, 0, 0];
+    const step = reduceMotion.matches ? 1 : 0.14;
+    return boardEntries(room).map(({ obj, id, lane, hot }) => {
+      const slot = slots[lane]++;
+      obj.wall = obj.wall ? { lane: obj.wall.lane + (lane - obj.wall.lane) * step, slot: obj.wall.slot + (slot - obj.wall.slot) * step } : { lane, slot };
+      let color = WALL_HEAD[lane];
+      if (hot && !reduceMotion.matches && Math.floor(t / 380) % 2) color = shade(color, 0.35);
+      return { op: obj, id, color };
+    });
+  }
+  function paintWallBoard(room, c, w, h, t) {
+    if (sales.paint(room,c,w,h)) return;
+    const hover = state.hoverBoard === room.key;
+    c.fillStyle = '#ffffff'; c.fillRect(0, 0, w, h);
+    const pad = 14, laneW = (w - pad * 2) / 4;
+    WALL_HEAD.forEach((color, lane) => {
+      const x = pad + lane * laneW;
+      c.fillStyle = color; c.fillRect(x + 4, pad, laneW - 8, 10);
+      if (lane) { c.fillStyle = '#ddd8ee'; c.fillRect(x - 1, pad + 16, 2, h - pad * 2 - 16); }
+    });
+    for (const { op, id, color } of wallItems(room, t)) {
+      const x = pad + op.wall.lane * laneW + 8, y = pad + 20 + op.wall.slot * 22, bw = laneW - 16;
+      if (y + 17 > h - 6) continue;
+      c.fillStyle = color; c.fillRect(x, y, bw, 17);
+      c.fillStyle = 'rgba(23,19,46,.45)';
+      c.fillRect(x + 5, y + 6, (bw - 10) * (0.3 + seeded(id) * 0.6), 3);
+      c.fillRect(x + 5, y + 12, (bw - 10) * (0.2 + seeded(id + 7) * 0.4), 2);
+    }
+    c.lineWidth = hover ? 10 : 4; c.strokeStyle = hover ? '#ffbb29' : roleOf(room).color;
+    c.strokeRect(0, 0, w, h);
+  }
+  function wallBoard3D(b) {
+    const px = 0.866 * 32 * Math.SQRT2;
+    const corners = [[0.845, 1.11], [3.155, 1.11], [3.155, 2.21], [0.845, 2.21]].map(([gy, y]) => iso(b.x0 + 0.255, b.y0 + gy, y * px));
+    const xs = corners.map(p => p.x), ys = corners.map(p => p.y);
+    b.wallBoard = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+  }
+  function along(path, p) {
+    const lengths = path.slice(1).map((pt, i) => Math.hypot(pt[0] - path[i][0], pt[1] - path[i][1]));
+    let rest = p * lengths.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < lengths.length; i++) {
+      if (rest <= lengths[i] || i === lengths.length - 1) {
+        const f = lengths[i] ? Math.min(1, rest / lengths[i]) : 1;
+        return [path[i][0] + (path[i + 1][0] - path[i][0]) * f, path[i][1] + (path[i + 1][1] - path[i][1]) * f];
+      }
+      rest -= lengths[i];
+    }
+    return path[path.length - 1];
+  }
+  function insideChat(inside, t) {
+    const world = scene.chatWorld;
+    if (!world) { walkChat = null; return; }
+    const p = world.clone().project(inside.camera);
+    if (p.z > 1) { walkChat = null; return; }
+    const k = chatPx();
+    const room = inside.room, active = state.active[room.key];
+    walkChat = walkChat && walkChat.room.key === room.key ? walkChat : { room };
+    walkChat.busy = active?.until > t;
+    walkChat.k = k;
+    // Se mantiene dentro de la pantalla aunque el monitor quede en el borde.
+    const x = Math.max(24, Math.min(canvas.width / k - 46, (p.x + 1) / 2 * canvas.width / k));
+    const y = Math.max(70, (1 - p.y) / 2 * canvas.height / k);
+    walkChat.chatAnchor = { x, y };
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    miniChat(walkChat, roleOf(room).color, t);
+    if (walkChat.busy) bubble(x, y - 52, active.text, active.color || roleOf(room).color, Infinity);
+  }
+  function overWalkChat(e) {
+    if (!walkChat || !walkChat.chatRect) return false;
+    const rect = canvas.getBoundingClientRect(), dpr = canvas.width / rect.width;
+    const sx = (e.clientX - rect.left) * dpr / walkChat.k, sy = (e.clientY - rect.top) * dpr / walkChat.k, r = walkChat.chatRect;
+    return sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h;
+  }
+  function toWorld(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect(), dpr = canvas.width / rect.width;
+    return { sx: ((clientX - rect.left) * dpr - state.view.ox) / state.view.scale, sy: ((clientY - rect.top) * dpr - state.view.oy) / state.view.scale };
+  }
+  function chatAt(clientX, clientY) {
+    const { sx, sy } = toWorld(clientX, clientY);
+    for (let i = state.layout.length - 1; i >= 0; i--) {
+      const r = state.layout[i].chatRect;
+      if (r && sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h) return state.layout[i];
+    }
+    return null;
+  }
+  function roomAt(clientX, clientY) {
+    const { sx, sy } = toWorld(clientX, clientY);
+    if (use3D) {
+      const gx = (sx*Math.cos(angle)+2*sy*Math.sin(angle))/unit;
+      const gy = (-sx*Math.sin(angle)+2*sy*Math.cos(angle))/unit;
+      return state.layout.find(b => gx >= b.x0 && gx <= b.x1 && gy >= b.y0 && gy <= b.y1);
+    }
+    const gx = (sy / (TH / 2) + sx / (TW / 2)) / 2, gy = (sy / (TH / 2) - sx / (TW / 2)) / 2;
+    return state.layout.find(b => gx >= b.x0 && gx <= b.x1 && gy >= b.y0 && gy <= b.y1);
+  }
+  function boardAt(clientX, clientY) {
+    const p = toWorld(clientX, clientY);
+    return state.layout.find(b => inside(b.wallBoard, p)) || null;
+  }
+  function adjustView(turn, factor) {
+    angle = Math.max(.32, Math.min(1.25, angle + turn));
+    zoom = Math.max(.72, Math.min(2.4, zoom * factor));
+    fit();
+    lastStatic = -Infinity;
+    if (pop.key) requestAnimationFrame(placeAgentPop);
+  }
+  function toggleScene(enabled) {
+    prefer3D = enabled;
+    use3D = enabled;
+    $('sceneTools').hidden = false;
+    enabled = use3D;
+    scene.layer.hidden = !enabled;
+    $('sceneMode').textContent = enabled ? 'Ver 2D' : 'Ver 3D';
+    $('turnLeft').hidden = $('turnRight').hidden = !enabled;
+    angle = Math.PI/4;
+    adjustView(0,1/zoom);
+  }
+
+  // ---- Recorrido real de las tareas ----
+  let narrow = false;
+  function computeLayout() {
+    narrow = canvas.getBoundingClientRect().width < 600;
+    state.layout = ROOMS.map((room, i) => {
+      const c = narrow ? Math.ceil(i / 2) : i % 4, r = narrow ? Math.floor(i / 2) : Math.floor(i / 4), x0 = c * (ROOM + GAP), y0 = r * (ROOM + GAP);
+      return { room, c, r, x0, y0, x1: x0 + ROOM, y1: y0 + ROOM };
+    }).sort((a, b) => (a.c + a.r) - (b.c + b.r) || a.c - b.c);
+    fit();
+  }
+  const boxOf = key => state.layout.find(b => b.room.key === key);
+  const POLL = 5000, POLL_ERROR = 30000, REASONS = {
+    JOB_DEADLINE_EXCEEDED: 'Superó su hora límite.', DISPATCH_DEADLINE_EXCEEDED: 'No pudo empezar antes de su hora límite.',
+    PENDING_EXPIRED_48H: 'Estuvo 48 horas sin poder empezar.', TASK_ATTEMPT_BUDGET_EXCEEDED: 'Se agotaron los intentos permitidos.',
+    TASK_ATTEMPTS_EXHAUSTED: 'Se agotaron los intentos permitidos.', HANDLER_FAILED: 'El paso falló sin una causa más específica.',
+    LEASE_EXPIRED: 'El worker dejó de responder.', insufficient_quota: 'Se agotó el saldo o la cuota del proveedor.',
+    RESULT_OBJECTIVE_NOT_SATISFIED: 'El resultado no cumple el objetivo.', MANAGER_SEMANTIC_REJECT: 'El Manager rechazó el resultado.',
+    PROVIDER_CONFIRMATION_REQUIRED: 'El proveedor no confirmó si completó la acción.', no_sources_available: 'Ninguna fuente está disponible.',
+    integration_disabled: 'La conexión está deshabilitada.',
+  };
+  const reasonText = code => !code ? '' : REASONS[code] || 'Código: ' + code;
+  const LANE = { waiting: 0, active: 1, error: 2, done: 3 };
+  const WORKERS = ['busca', 'imagen', 'video', 'publica'];
+  const tasks = new Map(), marks = new Map(), flash = {};
+  let boards = {}, data = null, version = '', updatedAt = null, timer = null, loading = false, signedOut = false;
+  // Con la demo abierta no se consulta a Agents. `run` descarta la respuesta que llegue de un modo anterior.
+  let demo = null, run = 0;
+
+  const clockTime = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const short = id => '#' + id.slice(0, 4);
+  const stopOf = task => task.stops[task.i];
+  const settled = task => !task.courier && task.i === task.stops.length - 1;
+
+  // El servidor manda el recorrido completo. Una tarea que se ve por primera vez aparece en su última sala
+  // registrada, sin repetir lo que ya pasó: eso queda en la computadora, con su horario. Desde ahí se anima
+  // cada paso nuevo, en orden.
+  function apply(next) {
+    const now = performance.now(), seen = new Set();
+    data = next;
+    for (const job of next.jobs) {
+      if (!job.stops.length) continue;
+      seen.add(job.id);
+      const task = tasks.get(job.id);
+      if (task) { Object.assign(task, { label: job.label, state: job.state, stops: job.stops, i: Math.min(task.i, job.stops.length - 1) }); continue; }
+      tasks.set(job.id, { id: job.id, agent: job.agent_id, label: job.label, state: job.state, stops: job.stops,
+        i: job.stops.length - 1, since: now, courier: null });
+    }
+    for (const id of tasks.keys()) if (!seen.has(id)) tasks.delete(id);
+    refresh();
+  }
+  function route(a, b) {
+    const path = [[a.x0 + 3.1, a.y0 + 4.4], [a.x0 + 3.1, a.y1 + .5]];
+    if (narrow) {
+      // Salas en diagonal: se avanza de esquina en esquina para no salir del edificio.
+      const from = ROOMS.indexOf(a.room), to = ROOMS.indexOf(b.room), d = Math.sign(to - from);
+      for (let k = from; ; k += d) { const c = boxOf(ROOMS[k].key); path.push([c.x1 + .5, c.y1 + .5]); if (k === to) break; }
+    } else if (a.r !== b.r) path.push([b.x1 + .5, a.y1 + .5], [b.x1 + .5, b.y1 + .5]);
+    path.push([b.x0 + 3.1, b.y1 + .5], [b.x0 + 3.1, b.y0 + 4.4]);
+    return path;
+  }
+  function advance(now) {
+    let changed = false;
+    for (const task of tasks.values()) {
+      const left = task.stops.length - 1 - task.i;
+      if (task.courier) {
+        if (now - task.courier.start < task.courier.dur) continue;
+        task.courier = null; task.since = now; changed = true;
+        flash[stopOf(task).room] = { text: stopOf(task).text, until: now + 2600 };
+      } else if (left > 0) {
+        if (reduceMotion.matches) { task.i = task.stops.length - 1; changed = true; continue; }
+        if (now - task.since < (left > 3 ? 250 : 900)) continue;
+        const from = boxOf(stopOf(task).room); task.i++;
+        const to = boxOf(stopOf(task).room);
+        if (from === to) { task.since = now; changed = true; continue; }
+        const path = route(from, to), length = path.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - path[i][0], p[1] - path[i][1]), 0);
+        // Si quedó atrasado respecto del motor, camina más rápido.
+        task.courier = { path, start: now, dur: Math.max(1400, length * 190) / (left > 3 ? 2 : 1), color: to.room.color };
+        changed = true;
+      }
+    }
+    if (changed) refresh();
+    const active = {};
+    for (const room of ROOMS) {
+      const f = flash[room.key], working = boards[room.key]?.working;
+      if (working) active[room.key] = { text: working, until: Infinity };
+      else if (f && f.until > now) active[room.key] = { text: f.text, until: Infinity };
+    }
+    state.active = active;
+  }
+  const BUBBLE = { recepcion: 'Recibiendo', planner: 'Planificando', manager: 'Evaluando', revision: 'Revisando' };
+  function rebuild() {
+    boards = Object.fromEntries(ROOMS.map(r => [r.key, { marks: [], here: [], tasks: [], working: '' }]));
+    const used = new Set();
+    for (const task of tasks.values()) {
+      task.stops.slice(0, task.i + (task.courier ? 0 : 1)).forEach((stop, index) => {
+        const board = boards[stop.room], key = task.id + ':' + index; if (!board) return;
+        used.add(key);
+        if (!marks.has(key)) marks.set(key, { seed: parseInt(task.id.slice(0, 6), 16) + index });
+        const lane = settled(task) && index === task.i ? LANE[stop.result] : stop.result === 'error' ? 2 : 3;
+        board.marks.push({ obj: marks.get(key), id: marks.get(key).seed, lane, hot: lane === 1, at: stop.at });
+        if (!board.tasks.includes(task)) board.tasks.push(task);
+      });
+      if (!task.courier) {
+        const stop = stopOf(task), board = boards[stop.room]; if (!board) continue;
+        board.here.push(task);
+        if (settled(task) && stop.result === 'active') board.working = BUBBLE[stop.room] || stop.text;
+      }
+    }
+    for (const key of marks.keys()) if (!used.has(key)) marks.delete(key);
+    for (const board of Object.values(boards)) { board.marks.sort((a, b) => a.at < b.at ? -1 : 1); board.marks = board.marks.slice(-9); }
+  }
+  const boardEntries = room => boards[room.key]?.marks || [];
+
+  function drawCouriers(t) {
+    const now = performance.now();
+    for (const task of tasks.values()) {
+      const c = task.courier; if (!c) continue;
+      const [gx, gy] = along(c.path, Math.min(1, (now - c.start) / c.dur)), head = person(gx, gy, c.color, t, true);
+      roundRect(head.x - 16, head.y - 18, 32, 14, 3);
+      ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.strokeStyle = c.color; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#17132e'; ctx.font = '800 9px Inter, "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(short(task.id), head.x, head.y - 10.5);
+    }
+  }
+  function counter(key) {
+    if (!data) return '';
+    const here = boards[key]?.here || [];
+    if (key === 'entregas') return data.totals.delivered + (data.totals.delivered === 1 ? ' entregada' : ' entregadas');
+    if (key === 'incidencias') return data.totals.failed + ' con error';
+    if (WORKERS.includes(key) && !data.workers[key]) return 'Sin conexión';
+    if (key === 'cola') return here.length ? here.length + ' en cola' : '';
+    return here.length > 2 ? here.length + ' tareas' : here.map(x => short(x.id)).join(' ');
+  }
+  function drawLabel(b, t) {
+    miniChat(b, b.room.color, t);
+    if (b.bubble) bubble(b.bubble.x, b.bubble.y, b.bubble.text, b.bubble.color, (use3D ? iso(b.x0 + 1.37, b.y0 + .25) : iso(b.x0 + .45, b.y0)).x);
+    const text = counter(b.room.key), front = { x: b.chatAnchor.x + 10, y: b.chatAnchor.y - 2 };
+    if (text) {
+      ctx.font = 'bold 13px Arial, sans-serif';
+      const width = ctx.measureText(text).width + 16;
+      roundRect(front.x - width / 2, front.y + 6, width, 22, 10); ctx.fillStyle = '#17132e'; ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, front.x, front.y + 17);
+    }
+    const focus = state.keyNav && state.layout[state.focusIndex] === b && document.activeElement === canvas;
+    if (state.selected === b.room.key || focus) {
+      ctx.strokeStyle = focus ? '#ffbb29' : b.room.color; ctx.lineWidth = 3; ctx.beginPath();
+      [iso(b.x0, b.y0), iso(b.x1, b.y0), iso(b.x1, b.y1), iso(b.x0, b.y1)].forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      ctx.closePath(); ctx.stroke();
+    }
+  }
+  function draw(t) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(state.view.scale, 0, 0, state.view.scale, state.view.ox, state.view.oy);
+    if (walking) {
+      walk.sync(ROOMS);
+      const visit = walk.render(canvas, t);
+      if (visit) { scene.render(state, canvas, angle, roleOf, t, reduceMotion.matches, paintWallBoard, visit); insideChat(visit, t); } else walkChat = null;
+      return;
+    }
+    if (use3D) {
+      scene.render(state, canvas, angle, roleOf, t, reduceMotion.matches, paintWallBoard);
+      for (const b of state.layout) {
+        const active = state.active[b.room.key];
+        b.busy = !!active;
+        b.chatAnchor = iso(b.x0 + 3, b.y0 + 2.35, 44); b.chatAnchor.x += 52;
+        b.chatAnchor.y = Math.max(b.chatAnchor.y, iso(b.x0 + 3.53, b.y0 + .25, 64).y + 59);
+        const p = iso(b.x0 + 3, b.y0 + 2.35);
+        b.bubble = active ? { x: p.x, y: p.y - 100, text: active.text, color: b.room.color } : null;
+        wallBoard3D(b);
+      }
+    } else for (const b of state.layout) drawRoom(b, t);
+    drawCouriers(t);
+    for (const b of state.layout) drawLabel(b, t);
+  }
+  function loop(t) {
+    // Con movimiento reducido alcanza con un cuadro por segundo.
+    if (walking || !reduceMotion.matches || t - lastStatic > 1000) { advance(performance.now()); draw(t); lastStatic = t; }
+    requestAnimationFrame(loop);
+  }
+
+  // ---- Panel y computadora ----
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const where = task => (task.courier ? 'Va a ' : '') + byKey[stopOf(task).room].name;
+  const finished = task => ['DELIVERED', 'FAILED', 'CANCELLED'].includes(task.state) && settled(task);
+  function refresh() {
+    rebuild();
+    if (!data) return;
+    $('mRun').textContent = data.totals.active; $('mWait').textContent = data.totals.waiting;
+    $('mDone').textContent = data.totals.delivered; $('mFail').textContent = data.totals.failed;
+    const open = [...tasks.values()].filter(x => !finished(x)).reverse(), list = $('tasks');
+    if (!open.length) list.replaceChildren(el('li', 'empty', 'No hay tareas en curso. Cuando llegue una, vas a ver cómo recorre las salas.'));
+    else {
+      list.querySelector('.empty')?.remove();
+      while (list.children.length > open.length) list.lastChild.remove();
+      open.forEach((x, i) => {
+        let li = list.children[i];
+        if (!li) { li = el('li'); const b = el('button'); b.type = 'button'; b.append(el('b'), el('span'), el('em')); li.append(b); list.append(li); }
+        const b = li.firstChild; b.style.setProperty('--tone', byKey[stopOf(x).room].color);
+        [short(x.id), x.label, where(x)].forEach((text, k) => { if (b.children[k].textContent !== text) b.children[k].textContent = text; });
+        b.onclick = () => select(stopOf(x).room);
+      });
+    }
+    const feed = [...tasks.values()].flatMap(x => x.stops.slice(0, x.i + (x.courier ? 0 : 1)).map((stop, n) => ({ stop, n, task: x })))
+      .sort((a, b) => a.stop.at < b.stop.at ? 1 : a.stop.at > b.stop.at ? -1 : b.n - a.n).slice(0, 12);
+    $('feed').replaceChildren(...(feed.length ? feed.map(({ stop, task }) => {
+      const li = el('li'), dot = el('i'), div = el('div'); dot.style.background = byKey[stop.room].color;
+      div.append(el('b', null, byKey[stop.room].name), short(task.id) + ' · ' + stop.text);
+      li.append(dot, div, el('time', null, clockTime(stop.at))); return li;
+    }) : [el('li', 'empty', 'Todavía no hay actividad en las últimas 24 horas.')]));
+    if ($('pcModal').open) renderPc();
+  }
+  function select(key) {
+    state.selected = key;
+    const i = state.layout.findIndex(b => b.room.key === key); if (i >= 0) state.focusIndex = i;
+    $('roomDetail').hidden = !key; if (!key) return;
+    $('roomName').textContent = byKey[key].name; $('roomDot').style.background = byKey[key].color; $('roomRole').textContent = byKey[key].desc;
+  }
+  const pc = { key: null, view: 'board', open: new Set() };
+  function openPc(key, view) {
+    pc.key = key; pc.view = view === 'info' ? 'info' : 'board'; renderPc();
+    if (!$('pcModal').open) $('pcModal').showModal();
+  }
+  function renderPc() {
+    const room = byKey[pc.key], board = boards[pc.key] || { tasks: [], here: [] }, offline = data && WORKERS.includes(pc.key) && !data.workers[pc.key];
+    $('pcModal').style.setProperty('--room', room.color);
+    $('pcTitle').textContent = room.name; $('pcSub').textContent = room.desc;
+    $('pcStatus').textContent = offline ? 'Sin conexión' : board.working ? 'Trabajando' : 'Sin tareas activas'; $('pcStatus').dataset.busy = !!board.working && !offline;
+    $('pcUpdated').textContent = demo ? 'Datos de ejemplo' : updatedAt ? 'Actualizado ' + clockTime(updatedAt) : '';
+    document.querySelectorAll('.pc-apps button').forEach(b => b.setAttribute('aria-selected', b.dataset.view === pc.view));
+    if (pc.view === 'info') {
+      const nodes = [el('h3', null, 'Qué hace esta sala'), el('p', null, room.desc)];
+      if (WORKERS.includes(pc.key)) nodes.push(el('p', null, offline ? 'El worker no dio señales en el último minuto. Las tareas de esta sala esperan en la cola.' : 'El worker está conectado.'));
+      $('pcView').replaceChildren(...nodes); return;
+    }
+    const focused = document.activeElement?.closest?.('details')?.dataset.id;
+    const nodes = board.tasks.slice().reverse().map(x => {
+      const d = el('details'); d.dataset.id = x.id; d.open = pc.open.has(x.id);
+      d.ontoggle = () => d.open ? pc.open.add(x.id) : pc.open.delete(x.id);
+      const ol = el('ol');
+      x.stops.slice(0, x.i + (x.courier ? 0 : 1)).forEach(s => ol.append(el('li', null, clockTime(s.at) + ' · ' + byKey[s.room].name + ': ' + s.text + (s.reason ? '. ' + reasonText(s.reason) : ''))));
+      const a = el('a', null, x.state === 'DELIVERED' ? 'Ver el resultado en Ejecuciones' : 'Ver en Ejecuciones'); a.href = '/executions?agent=' + encodeURIComponent(x.agent);
+      if (demo) a.hidden = true;
+      d.append(el('summary', null, short(x.id) + ' · ' + x.label + ' · ' + (finished(x) ? { DELIVERED: 'Entregada', FAILED: 'Con error', CANCELLED: 'Cancelada' }[x.state] : where(x))), ol, a);
+      return d;
+    });
+    const upcoming = pc.key !== 'recepcion' || !data?.upcoming.length ? [] : [el('h3', null, 'Próximas programadas'),
+      ...data.upcoming.map(u => el('p', null, new Date(u.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + u.label))];
+    $('pcView').replaceChildren(...upcoming, el('h3', null, 'Tareas que pasaron por acá'), ...(nodes.length ? nodes : [el('p', null, 'Ninguna tarea en curso ni de las últimas 24 horas pasó por esta sala.')]));
+    if (focused) $('pcView').querySelector('[data-id="' + focused + '"] summary')?.focus({ preventScroll: true });
+  }
+  document.querySelectorAll('.pc-apps button').forEach(b => { b.onclick = () => { pc.view = b.dataset.view; renderPc(); }; });
+  $('pcClose').onclick = () => $('pcModal').close();
+  $('openPc').onclick = () => openPc(state.selected);
+  $('closeRoom').onclick = () => select(null);
+
+  // ---- Consulta ----
+  function status(kind) {
+    $('badge').className = 'of-badge' + ({ live: ' live', demo: '', wait: '' }[kind] ?? ' off');
+    $('badge').textContent = kind === 'live' ? 'En vivo' : kind === 'demo' ? 'Demostración' : kind === 'wait' ? 'Conectando…' : kind === 'login' ? 'Sin sesión' : 'Sin conexión';
+  }
+  // Vacía la oficina: al cerrar la sesión o al cambiar entre demo y en vivo no queda nada del estado anterior.
+  function clear() {
+    data = null; version = ''; tasks.clear(); marks.clear(); pc.open.clear();
+    for (const key of Object.keys(flash)) delete flash[key];
+    $('pcModal').close(); select(null); rebuild();
+    ['mRun', 'mWait', 'mDone', 'mFail'].forEach(id => { $(id).textContent = '–'; });
+    $('tasks').replaceChildren(); $('feed').replaceChildren();
+  }
+  function setDemo(on) {
+    clearTimeout(timer); run++; loading = false;
+    demo = on ? window.createOfficeDemo() : null;
+    clear();
+    document.body.classList.toggle('is-demo', on);
+    $('demoBanner').hidden = !on; $('loadError').hidden = true; $('notice').textContent = '';
+    $('demoToggle').textContent = on ? 'Salir de la demo' : 'Ver demo'; $('demoToggle').setAttribute('aria-pressed', on);
+    status(on ? 'demo' : 'wait');
+    if (on) demoTick(); else poll();
+  }
+  function demoTick() {
+    if (!demo) return;
+    apply(demo.snapshot());
+    timer = setTimeout(demoTick, 1000);
+  }
+  $('demoToggle').onclick = () => setDemo(!demo);
+  function fail(login) {
+    status(login ? 'login' : 'error');
+    if (login) clear();
+    // Un corte pasajero no borra lo último que se vio, pero se avisa que quedó viejo.
+    $('notice').textContent = data ? 'No se pudo actualizar. Lo que ves es de las ' + clockTime(updatedAt) + '.' : '';
+    $('loadError').hidden = !!data;
+    $('loadTitle').textContent = login ? 'Iniciá sesión para ver tu oficina' : 'No pudimos cargar tu oficina';
+    $('loadText').textContent = login ? 'Tus tareas solo se muestran con tu sesión de DPIA Agents.' : 'Hubo un problema al leer tus tareas. Se reintenta solo cada 30 segundos.';
+    $('loadRetry').hidden = login; $('loadLogin').hidden = !login;
+  }
+  async function poll() {
+    clearTimeout(timer);
+    if (demo || loading || document.hidden) return;
+    loading = true;
+    const mine = ++run;
+    let wait = POLL;
+    try {
+      const response = await fetch('/api/agents/v1/office' + (version ? '?version=' + version : ''), { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+      const next = response.ok ? await response.json() : null;
+      if (mine !== run) return;
+      signedOut = response.status === 401;
+      if (!next) throw new Error('office');
+      updatedAt = new Date().toISOString(); version = next.version;
+      $('loadError').hidden = true; status('live');
+      if (!next.unchanged) apply(next);
+      $('notice').textContent = data.truncated ? 'Tenés muchas tareas abiertas: se dibujan las 40 más recientes. Los totales las cuentan todas.' : '';
+    } catch (_) {
+      if (mine !== run) return;
+      fail(signedOut); wait = POLL_ERROR;
+    }
+    loading = false;
+    if (!signedOut) timer = setTimeout(poll, wait);
+  }
+  $('loadRetry').onclick = poll;
+  // Sin mirar la pestaña no se consulta. Al volver se pide enseguida.
+  document.addEventListener('visibilitychange', () => { if (demo) return; if (document.hidden) clearTimeout(timer); else poll(); });
+
+  canvas.addEventListener('pointerdown', () => { state.keyNav = false; });
+  canvas.addEventListener('click', e => {
+    const b = boardAt(e.clientX, e.clientY) || chatAt(e.clientX, e.clientY);
+    if (b) { select(b.room.key); openPc(b.room.key); return; }
+    const room = roomAt(e.clientX, e.clientY); select(room ? room.room.key : null);
+  });
+  canvas.addEventListener('mousemove', e => {
+    const chat = chatAt(e.clientX, e.clientY), board = chat ? null : boardAt(e.clientX, e.clientY);
+    state.hoverChat = chat?.room.key || null; state.hoverBoard = board?.room.key || null;
+    canvas.style.cursor = chat || board || roomAt(e.clientX, e.clientY) ? 'pointer' : 'default';
+  });
+  canvas.addEventListener('keydown', e => {
+    const n = state.layout.length, d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (d) state.focusIndex = (state.focusIndex + d + n) % n;
+    else if (e.key === 'Enter' || e.key === ' ') { const k = state.layout[state.focusIndex].room.key; select(k); openPc(k); }
+    else if (e.key === 'Escape') select(null); else return;
+    state.keyNav = true; e.preventDefault();
+  });
+  function setWalk(on) {
+    walking = on; if (on && !use3D) toggleScene(true);
+    $('sceneTools').hidden = on; $('walkPanel').hidden = !on; $('officeHint').hidden = on; canvas.inert = on;
+    walk.reset(); if (on) { select(null); walk.sync(ROOMS); $('walkPanel').focus({ preventScroll: true }); }
+  }
+  import('./escena.js').then(async ({ createOffice }) => {
+    scene = createOffice(canvas, paintSign);
+    $('turnLeft').onclick = () => adjustView(-.15, 1); $('turnRight').onclick = () => adjustView(.15, 1);
+    $('zoomIn').onclick = () => adjustView(0, 1.2); $('zoomOut').onclick = () => adjustView(0, 1 / 1.2);
+    $('fitOffice').onclick = () => toggleScene(use3D); $('sceneMode').onclick = () => toggleScene(!use3D);
+    scene.layer.addEventListener('webglcontextlost', () => { if (walking) setWalk(false); toggleScene(false); $('sceneTools').hidden = true; });
+    toggleScene(true);
+    const { createWalk } = await import('./pasillo.js');
+    walk = createWalk(scene.renderer, roleOf, select, openPc, reduceMotion, { hits: () => scene.hits, sales, salesEnabled: () => false, overChat: overWalkChat,
+      onTap: (e, room) => { if (!overWalkChat(e)) return false; openPc(room.key); return true; }, onHit: (kind, room) => openPc(room.key) });
+    $('walkStart').hidden = false; $('walkStart').onclick = () => setWalk(true); $('walkMap').onclick = () => setWalk(false);
+  }).catch(error => console.warn('Se mantiene la vista 2D.', error));
+
+  new ResizeObserver(computeLayout).observe(canvas);
+  computeLayout(); rebuild();
+  requestAnimationFrame(loop);
+  poll();
+})();

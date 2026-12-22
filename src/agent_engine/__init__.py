@@ -16,6 +16,7 @@ def init_app(app):
     from . import video_cost_api
     from . import integration_api  # Register routes before blueprint registration.
     from . import script_adjustment
+    from . import office
     app.register_blueprint(api)
     app.register_blueprint(admin)
     from .developer_portal import portal
