@@ -177,6 +177,25 @@ class OfficeMovement(unittest.TestCase):
         self.assertEqual(self.seen('Ya estaba'), [WORKER])
         self.assertEqual(self.errors, [])
 
+    def test_a_task_can_be_followed_without_moving_the_camera(self):
+        self.open(job(1, 'Quieta', BASE))
+        self.page.select_option('#officeSpeed', '5')  # Sin seguir ninguna.
+        self.assertEqual(self.page.input_value('#followSpeed'), '5')
+        self.page.locator('#tasks button', has_text='Quieta').click()
+        self.page.click('#followZoom')
+        self.assertEqual(self.page.inner_text('#followZoom'), 'Acercar')
+        spots = []
+        while self.page.inner_text('#followText') != 'En ' + WORKER + ': Paso 1 de 1':
+            spots.append(self.page.evaluate(FIGURE))
+            self.page.wait_for_timeout(60)
+        spots = [spot for spot in spots if spot]
+        # Con la cámara quieta es el muñeco el que cruza la pantalla.
+        self.assertGreater(max(x for x, _ in spots) - min(x for x, _ in spots), 200)
+        self.assertTrue(self.page.locator('#follow').is_visible())
+        self.page.click('#followZoom')
+        self.assertEqual(self.page.inner_text('#followZoom'), 'Ver toda la oficina')
+        self.assertEqual(self.errors, [])
+
     def test_an_older_task_that_enters_the_list_appears_in_its_last_room(self):
         old = job(3, 'Ya estaba', BASE)
         self.open(old)
