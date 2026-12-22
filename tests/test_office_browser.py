@@ -123,6 +123,31 @@ class OfficeMovement(unittest.TestCase):
     def seen(self, label):
         return self.page.evaluate('label => seen[label] || []', label)
 
+    def test_mobile_pause_preserves_versions_and_manual_focus(self):
+        page = self.page
+        page.set_viewport_size({'width': 390, 'height': 844})
+        self.open(job(1, 'Inspección', BASE[:1]))
+        page.locator('.of-camera strong', has_text='Recepción').wait_for()
+        page.click('.of-inspect')
+        self.assertIn('Pedido recibido', page.inner_text('#pcView'))
+        page.click('#pcClose')
+        self.assertEqual(page.inner_text('#followPause'), 'Continuar')
+        for n in (2, 2, 3):
+            self.update(job(1, 'Inspección', BASE[:n]))
+        self.assertEqual(page.locator('#feed li').count(), 1)
+        page.click('.of-map [title="Video"]')
+        page.locator('.of-camera strong', has_text='Video').wait_for()
+        page.click('.of-auto')
+        page.locator('.of-camera strong', has_text='Recepción').wait_for()
+        page.click('#followPause')
+        page.locator('#feed li').nth(2).wait_for(timeout=16000)
+        self.assertEqual(self.seen('Inspección'), [
+            'Recepción', 'Va a Dispatcher', 'Dispatcher', 'Va a Manager', 'Manager'])
+        self.assertEqual(page.locator('.of-map .visited').count(), 3)
+        self.assertEqual(page.locator('.of-map [aria-current=true]').get_attribute('title'), 'Manager')
+        self.assertFalse(self.posts)
+        self.assertEqual(self.errors, [])
+
     def test_a_task_seen_for_the_first_time_appears_in_its_last_room(self):
         old = job(1, 'Ya estaba', BASE)
         self.open(old)

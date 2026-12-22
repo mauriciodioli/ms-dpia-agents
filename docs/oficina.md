@@ -79,6 +79,31 @@ Los recorridos no están escritos a mano: `tests/office_recorder.py` corre cada 
 
 Sirve para comprobar el recorrido y las decisiones del motor. **No comprueba** la respuesta de los proveedores, el plan que arma la IA, su evaluación, las credenciales, Redis ni el outbox: eso está simulado. La duración de cada paso también es inventada.
 
+## Cámara móvil
+
+En un teléfono de 390 px, ajustar las 13 salas a la pantalla dejaba unos 130 px por sala. La cámara ahora encuadra una sala y acompaña al muñeco entre paradas. Se activa hasta 600 px de ancho y también en pantallas táctiles de hasta 980 × 540 px en horizontal. En escritorio se conserva el encuadre general.
+
+- Deslizá sobre la escena para recorrer salas en orden de lectura o tocá una en el plano. El borde dorado indica la vista, el punto indica la tarea y el trazo une las salas visitadas en orden. **Volver a seguir** devuelve la cámara al recorrido.
+- **Inspeccionar** pausa el recorrido seguido y abre la computadora de la sala. El detalle muestra el texto, el estado del paso y el motivo cuando existe. Los resultados completos se consultan en Ejecuciones. Cerrá la computadora y tocá **Continuar** para reanudar.
+- En vivo, la consulta versionada sigue funcionando durante la pausa. El navegador conserva las respuestas con cambios en memoria y las aplica en orden cuando termina de representar la anterior. Cada respuesta reemplaza el recorrido completo por identificador. No se concatenan historiales. Cambiar de modo o cerrar sesión descarta la cola. En demo se usa el reloj de `demo.js`.
+
+`camara.js` recibe la geometría, la proyección, la interpolación del camino y las acciones de la página. Ajusta `state.view` para el Canvas 2D y la cámara ortográfica existente de `escena.js`. El panel queda fuera del área de dibujo y se oculta en Pasillo. La cámara no conoce endpoints ni depende de B2B.
+
+### Evidencias en Edge con Playwright
+
+| Vista | Vertical | Horizontal |
+|---|---|---|
+| Antes | [390 × 844](office-mobile/before-390.jpg) | [844 × 390](office-mobile/before-844.jpg) |
+| Demo | [360 × 800](office-mobile/demo-360.jpg) | [800 × 360](office-mobile/landscape-360.jpg) |
+| Demo | [390 × 844](office-mobile/demo-390.jpg) | [844 × 390](office-mobile/landscape-390.jpg) |
+| Demo | [430 × 932](office-mobile/demo-430.jpg) | [932 × 430](office-mobile/landscape-430.jpg) |
+
+Se comprobó la selección de Imagen, el gesto hasta Video, el regreso al seguimiento, la inspección y la reanudación. [Selección manual](office-mobile/manual-390.jpg) · [Escritorio 1024 × 768](office-mobile/desktop-1024.jpg) · [Escritorio 1440 × 900](office-mobile/desktop-1440.jpg).
+
+En la página Flask con sesión de prueba y SQLite temporal, el motor asignó la tarea mientras la vista seguía en Cola. La respuesta del endpoint incluyó TaskBox y el worker. El navegador recorrió las siete paradas al continuar. El worker de prueba usa la capacidad local de prueba, por eso aparecen indicadores de desconexión de las capacidades comerciales. [Pausa](office-mobile/engine-paused.jpg) · [Inspección](office-mobile/engine-inspect.jpg) · [Movimiento](office-mobile/engine-walk.jpg) · [Llegada](office-mobile/engine-resumed.jpg).
+
+Las capturas corresponden al entorno local con ventanas emuladas. No se usaron cuentas de producción ni dispositivos físicos. La prueba `test_mobile_pause_preserves_versions_and_manual_focus` verifica en 2D que las actualizaciones repetidas no dupliquen visitas.
+
 ## Límites
 
 - El Dispatcher, el Manager y el Planner preparan el pedido antes de que la tarea exista en la base. Ese tramo no se ve en vivo, y si falla ahí no queda ninguna tarea para mostrar.
