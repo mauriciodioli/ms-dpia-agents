@@ -20,8 +20,10 @@ except ImportError:
 CHROMIUM = os.environ.get('CHROMIUM_PATH') or next(filter(None, map(shutil.which, (
     'chromium', 'chromium-browser', 'google-chrome'))), None)
 TOTALS = {'active': 1, 'waiting': 0, 'delivered': 0, 'failed': 0, 'cancelled': 0}
-BASE = [('recepcion', 'Pedido recibido'), ('planner', 'Plan listo: 1 paso'), ('dispatcher', 'Tarea autorizada'),
-        ('cola', 'Espera un worker libre'), ('busca', 'Paso 1 de 1')]
+BASE = [('recepcion', 'Pedido recibido'), ('dispatcher', 'Recibió y validó el pedido'), ('manager', 'Preparó la ejecución'),
+        ('dispatcher', 'Autorizó y encoló la tarea'), ('cola', 'Espera un worker libre'), ('taskbox', 'Autoriza y asigna el paso 1 de 1'),
+        ('busca', 'Paso 1 de 1')]
+WORKER = 'Búsqueda y scraping'
 # Guarda cada texto distinto de «Dónde está cada tarea», en el orden en que se vio.
 WATCH = """() => {
   window.seen = {};
@@ -32,6 +34,9 @@ WATCH = """() => {
   new MutationObserver(look).observe(document.querySelector('#tasks'), {childList: true, subtree: true, characterData: true});
   look();
 }"""
+
+
+NEW = '00000009-0000-4000-8000-000000000000'
 
 
 def job(number, label, route, state='RUNNING'):
@@ -61,6 +66,12 @@ class OfficeMovement(unittest.TestCase):
         self.page.route('**/api/agents/v1/office*', lambda route: route.fulfill(json={
             'version': str(self.version), 'unchanged': False, 'jobs': self.jobs, 'totals': TOTALS, 'truncated': False,
             'workers': dict.fromkeys(('busca', 'imagen', 'video', 'publica'), True), 'upcoming': []}))
+        self.posts, self.answer = [], {'json': {'job': {'id': NEW}}, 'status': 202}
+        self.page.route('**/api/agents/v1/office/operations', lambda route: route.fulfill(json={'countries': ['Argentina', 'Italia'],
+            'agents': [{'id': 'a1', 'name': 'Mi agente', 'limits': {'max_tool_calls': 4}, 'scraping': True, 'planning': True}], 'videos': []}))
+        self.page.route('**/api/agents/v1/skills', lambda route: route.fulfill(json={
+            'builtin': [{'slug': 'commercial-search'}], 'items': [{'slug': 'mia', 'name': 'Mi skill', 'description': 'Prueba', 'enabled': True}]}))
+        self.page.route('**/requests', self.receive)
         # La vista 2D alcanza para probar el movimiento y no necesita placa de video.
         self.page.route('**/escena.js', lambda route: route.abort())
         self.url = f'http://127.0.0.1:{server.server_port}/oficina'
@@ -77,33 +88,44 @@ class OfficeMovement(unittest.TestCase):
         with self.page.expect_response('**/api/agents/v1/office*'):
             self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
 
+    def receive(self, route):
+        self.posts.append((route.request.headers.get('idempotency-key'), route.request.headers.get('x-dpia-action'), route.request.post_data_json))
+        if self.answer['status'] == 202:
+            self.jobs, self.version = [job(9, 'Harina 000', BASE)], self.version + 1
+        route.fulfill(**self.answer)
+
+    def choose(self, operation):
+        self.page.click('#newTaskOpen')
+        self.page.check(f'#newTask input[value={operation}]')
+        self.page.click('#newTaskNext')
+
     def seen(self, label):
         return self.page.evaluate('label => seen[label] || []', label)
 
     def test_a_task_seen_for_the_first_time_appears_in_its_last_room(self):
         old = job(1, 'Ya estaba', BASE)
         self.open(old)
-        self.assertEqual(self.seen('Ya estaba'), ['Búsqueda'])
+        self.assertEqual(self.seen('Ya estaba'), [WORKER])
         self.update(old, job(2, 'Apareció después', BASE + [('manager', 'Evalúa el resultado del paso')]))
         self.page.locator('#tasks button', has_text='Apareció después').wait_for()
         self.page.wait_for_timeout(4000)  # Con el error anterior ya habría salido de Recepción.
         self.assertEqual(self.seen('Apareció después'), ['Manager'])
-        self.assertEqual(self.seen('Ya estaba'), ['Búsqueda'])
+        self.assertEqual(self.seen('Ya estaba'), [WORKER])
         # Lo anterior no se pierde: está en la computadora de la sala, con su horario.
         self.page.locator('#tasks button', has_text='Apareció después').click()
         self.page.click('#openPc')
         self.page.click('.pc-view summary')
-        self.assertEqual(self.page.locator('.pc-view li').count(), 6)
+        self.assertEqual(self.page.locator('.pc-view details[open] li').count(), 8)
         self.assertEqual(self.errors, [])
 
     def test_a_task_that_changes_room_while_open_walks_every_new_step(self):
         self.open()
         self.update(job(1, 'En marcha', BASE))
         self.page.locator('#tasks button', has_text='En marcha').wait_for()
-        self.assertEqual(self.seen('En marcha'), ['Búsqueda'])
+        self.assertEqual(self.seen('En marcha'), [WORKER])
         self.update(job(1, 'En marcha', BASE + [('manager', 'Resultado aceptado'), ('revision', 'Se revisa el resultado')], 'REVIEWING'))
         self.page.locator('#tasks em').get_by_text('Revisión', exact=True).wait_for(timeout=20000)
-        self.assertEqual(self.seen('En marcha'), ['Búsqueda', 'Va a Manager', 'Manager', 'Va a Revisión', 'Revisión'])
+        self.assertEqual(self.seen('En marcha'), [WORKER, 'Va a Manager', 'Manager', 'Va a Revisión', 'Revisión'])
         self.assertEqual(self.errors, [])
 
     def test_demo_is_opened_by_hand_and_never_mixes_with_real_tasks(self):
@@ -130,6 +152,70 @@ class OfficeMovement(unittest.TestCase):
         self.assertEqual(self.page.locator('#tasks button').count(), 1)
         self.assertIn('Tarea real', self.page.inner_text('#tasks'))
         self.assertNotIn('demo', self.page.inner_text('.of-panel').lower())
+        self.assertEqual(self.errors, [])
+
+    def test_a_task_started_here_asks_first_and_is_followed_from_reception(self):
+        self.open()
+        self.choose('scraping')
+        self.page.click('#newTaskNext')
+        self.assertIn('Completá', self.page.inner_text('#newTaskError'))
+        self.page.fill('#newTask input', 'Harina 000')
+        self.page.click('#newTaskNext')
+        self.assertIn('tarea real', self.page.inner_text('.new-warn'))
+        self.assertEqual(self.posts, [])  # Nada se envía sin confirmar.
+        self.answer = {'json': {'error': 'agent_paused'}, 'status': 409}
+        self.page.click('#newTaskNext')
+        self.page.locator('#newTaskError', has_text='en pausa').wait_for()
+        self.answer = {'json': {'job': {'id': NEW}}, 'status': 202}
+        self.page.click('#newTaskNext')
+        self.page.locator('#tasks button', has_text='Harina 000').wait_for()
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(self.posts[0], self.posts[1])  # Misma clave: reintentar no duplica la tarea.
+        self.assertEqual(self.posts[1][1:], ('manage-agents', {'instructions': 'Buscar productos: Harina 000', 'limits': {'max_tool_calls': 4},
+            'pipeline': [{'tool': 'dpia.amazon.search', 'parameters': {'query': 'Harina 000', 'country': 'Argentina'}}]}))
+        self.page.locator('#tasks em').get_by_text(WORKER, exact=True).wait_for(timeout=40000)
+        self.assertEqual(self.seen('Harina 000'), ['Recepción', 'Va a Dispatcher', 'Dispatcher', 'Va a Manager', 'Manager', 'Va a Dispatcher',
+            'Dispatcher', 'Va a Cola', 'Cola', 'Va a TaskBox', 'TaskBox', 'Va a ' + WORKER, WORKER])
+        self.assertEqual(self.errors, [])
+
+    def test_skills_reach_the_planner_and_missing_operations_say_why(self):
+        self.open()
+        self.page.click('#newTaskOpen')
+        for operation in ('imagen', 'publicacion', 'video'):
+            self.assertTrue(self.page.locator(f'#newTask input[value={operation}]').is_disabled())
+        self.assertIn('al armar un negocio', self.page.inner_text('#newTaskBody'))
+        self.page.click('#newTaskBack')
+        self.choose('busqueda')
+        self.page.fill('#newTask textarea', 'Harina 000')
+        self.page.locator('#newTask select').first.select_option('mia')
+        self.page.click('#newTaskNext')
+        self.page.click('#newTaskNext')
+        self.page.locator('#tasks button', has_text='Harina 000').wait_for()
+        self.assertEqual(self.posts[0][2], {'objective': 'Harina 000', 'limits': {'max_tool_calls': 4}, 'skill': True, 'skill_id': 'mia'})
+        self.page.locator('#officeCanvas').focus()
+        for _ in range(12):  # Hasta la sala del Planner con el teclado.
+            self.page.keyboard.press('ArrowRight')
+            self.page.keyboard.press('Enter')
+            if self.page.inner_text('#pcTitle') == 'Planner':
+                break
+            self.page.click('#pcClose')
+            self.page.locator('#officeCanvas').focus()
+        self.assertIn('Mi skill: Prueba', self.page.inner_text('#pcView'))
+        self.assertEqual(self.errors, [])
+
+    def test_demo_runs_every_operation_without_calling_agents(self):
+        self.open()
+        self.page.click('#demoToggle')
+        asked = len(self.requests)
+        for operation in ('scraping', 'busqueda', 'imagen', 'video', 'publicacion'):
+            self.choose(operation)
+            self.page.fill('#newTask :is(input, textarea)', 'Prueba ' + operation)
+            self.page.click('#newTaskNext')
+            self.assertIn('demostración', self.page.inner_text('.new-warn'))
+            self.page.click('#newTaskNext')
+            self.page.locator('#tasks button', has_text='Prueba ' + operation).wait_for()
+            self.assertEqual(self.seen('Prueba ' + operation)[0], 'Recepción')
+        self.assertEqual((len(self.requests), self.posts), (asked, []))
         self.assertEqual(self.errors, [])
 
 

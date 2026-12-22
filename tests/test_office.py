@@ -12,6 +12,7 @@ from sqlalchemy import event, func, select, text, update
 
 from agent_engine import init_app, models as m, office
 from agent_engine.auth import now_utc
+from agent_engine import integration_models
 from agent_engine.demo_handler import demo_handlers
 from agent_engine.dispatcher import Dispatcher
 from agent_engine.task_box import TaskBox
@@ -41,42 +42,46 @@ def log(*items):
              'reason_code': item[2] if len(item) > 2 else None} for i, item in enumerate(items)]
 
 
+# El pedido traía sus pasos, así que el Manager no llamó al Planner.
+ENTRY = ['recepcion', 'dispatcher', 'manager', 'dispatcher']
+RUN = ['taskbox', 'busca', 'taskbox', 'manager']
+
+
 def rooms(stops):
     return [stop['room'] for stop in stops]
 
 
 class Route(unittest.TestCase):
-    def stops(self, state, events, tasks, attempts, schedule=None):
-        return office.build_stops({'state': state, 'schedule_id': schedule}, events, tasks, attempts)
+    def stops(self, state, events, tasks, attempts, schedule=None, **extra):
+        return office.build_stops({'state': state, 'schedule_id': schedule}, events, tasks, attempts, **extra)
 
     def test_two_steps_in_the_same_second_keep_the_real_order(self):
         # MySQL guarda segundos: todo empata y solo el orden de los eventos lo aclara.
         stops = self.stops('DELIVERED', log(('CREATED', 0), ('QUEUED', 0), ('RUNNING', 0), ('MANAGER_CONTINUE', 0),
             ('REVIEWING', 0), ('DELIVERED', 0)), [step('a'), step('b', 1, 'dpia.codex.unknown')],
             [attempt('b'), attempt('a')])
-        self.assertEqual(rooms(stops), ['recepcion', 'planner', 'dispatcher', 'cola', 'busca', 'manager', 'cola',
-                                        'busca', 'manager', 'revision', 'entregas'])
+        self.assertEqual(rooms(stops), [*ENTRY, 'cola', *RUN, 'cola', *RUN, 'dispatcher', 'revision', 'entregas'])
         self.assertEqual([s['text'] for s in stops if s['room'] == 'busca'], ['Paso 1 de 2', 'Paso 2 de 2'])
         self.assertEqual({s['result'] for s in stops}, {'done'})
 
     def test_rounded_dates_do_not_move_an_attempt_before_its_queue(self):
         # MySQL redondea el evento a 10:00:01 y el motor trunca el intento a 10:00:00.
         stops = self.stops('RUNNING', log(('CREATED', 1), ('QUEUED', 1), ('RUNNING', 0)), [step('a')], [attempt('a', 'RUNNING')])
-        self.assertEqual(rooms(stops), ['recepcion', 'planner', 'dispatcher', 'cola', 'busca'])
+        self.assertEqual(rooms(stops), [*ENTRY, 'cola', 'taskbox', 'busca'])
 
     def test_retry_returns_to_the_queue_and_keeps_the_reason(self):
         stops = self.stops('RUNNING', log(('CREATED', 0), ('QUEUED', 0), ('RUNNING', 5), ('TASK_RETRY_SCHEDULED', 9, 'HANDLER_FAILED')),
             [step('a')], [attempt('a', 'RETRYABLE_ERROR', 1, 5, 'HANDLER_FAILED'), attempt('a', 'RUNNING', 2, 14)])
-        self.assertEqual(rooms(stops)[3:], ['cola', 'busca', 'cola', 'busca'])
-        self.assertEqual((stops[4]['result'], stops[4]['reason']), ('error', 'HANDLER_FAILED'))
+        self.assertEqual(rooms(stops)[4:], ['cola', 'taskbox', 'busca', 'cola', 'taskbox', 'busca'])
+        self.assertEqual((stops[6]['result'], stops[6]['reason']), ('error', 'HANDLER_FAILED'))
         self.assertEqual(stops[-1]['result'], 'active')
 
     def test_failure_without_attempts_and_manager_rejection_end_in_incidents(self):
         early = self.stops('FAILED', log(('CREATED', 0), ('QUEUED', 0), ('FAILED', 60, 'JOB_DEADLINE_EXCEEDED')), [step('a')], [])
-        self.assertEqual(rooms(early), ['recepcion', 'planner', 'dispatcher', 'cola', 'incidencias'])
+        self.assertEqual(rooms(early), [*ENTRY, 'cola', 'incidencias'])
         rejected = self.stops('FAILED', log(('CREATED', 0), ('QUEUED', 0), ('RUNNING', 1), ('FAILED', 3, 'RESULT_OBJECTIVE_NOT_SATISFIED')),
             [step('a')], [attempt('a', at=1)])
-        self.assertEqual(rooms(rejected)[-3:], ['busca', 'manager', 'incidencias'])
+        self.assertEqual(rooms(rejected)[-4:], ['busca', 'taskbox', 'manager', 'incidencias'])
         self.assertEqual([s['result'] for s in rejected[-2:]], ['error', 'error'])
 
     def test_current_stop_says_if_it_works_or_waits(self):
@@ -89,6 +94,22 @@ class Route(unittest.TestCase):
                          ('Llegó la hora programada', 'dispatcher', 'waiting'))
         approved = self.stops('APPROVED', log(*created, ('REVIEWING', 2), ('APPROVED', 3)), [step('a')], [attempt('a', at=1)])[-1]
         self.assertEqual((approved['room'], approved['result']), ('revision', 'waiting'))
+
+    def test_planner_appears_only_when_it_was_called(self):
+        events = log(('CREATED', 0), ('QUEUED', 0))
+        stops = self.stops('QUEUED', events, [step('a')], [], planned=True, skill='commercial-search')
+        self.assertEqual(rooms(stops), ['recepcion', 'dispatcher', 'manager', 'planner', 'manager', 'dispatcher', 'cola'])
+        self.assertEqual(stops[3]['text'], 'Armó un plan de 1 paso con la skill commercial-search')
+        self.assertNotIn('planner', rooms(self.stops('QUEUED', events, [step('a')], [])))
+
+    def test_manager_says_when_it_reasons_and_dispatcher_authorizes_approved_deliveries(self):
+        events = [('CREATED', 0), ('QUEUED', 0), ('RUNNING', 1)]
+        self.assertEqual(self.stops('RUNNING', log(*events), [step('a')], [attempt('a', at=1)], reasoning=True)[-1]['text'],
+                         'Evalúa el resultado con IA')
+        stops = self.stops('READY_FOR_DELIVERY', log(*events, ('REVIEWING', 2), ('APPROVED', 3), ('READY_FOR_DELIVERY', 4)),
+                           [step('a')], [attempt('a', at=1)])
+        self.assertEqual(rooms(stops)[-3:], ['revision', 'dispatcher', 'entregas'])
+        self.assertEqual(stops[-1]['result'], 'waiting')
 
     def test_every_tool_goes_to_the_worker_that_really_runs_it(self):
         found = {tool: office.worker_room(tool) for tool in office.TOOL_CAPABILITY}
@@ -128,6 +149,7 @@ class Endpoint(unittest.TestCase):
         self.engine.dispose()
         m.metadata.create_all(self.engine)
         legacy_metadata.create_all(self.engine)
+        integration_models.metadata.create_all(self.engine)
         Logs.__table__.create(self.engine)
         self.box = TaskBox(self.engine)
         self.client = self.client_for(99)
@@ -205,8 +227,8 @@ class Endpoint(unittest.TestCase):
             row = conn.execute(select(m.jobs).where(m.jobs.c.id == job)).mappings().one()
             Dispatcher(conn)._fail(row, 'RESULT_OBJECTIVE_NOT_SATISFIED')
         data = here()
-        self.assertEqual(rooms(data['jobs'][0]['stops']), ['recepcion', 'planner', 'dispatcher', 'cola', 'busca', 'manager',
-            'cola', 'busca', 'manager', 'revision', 'incidencias'])
+        self.assertEqual(rooms(data['jobs'][0]['stops']), [*ENTRY, 'cola', *RUN, 'cola', *RUN,
+            'dispatcher', 'revision', 'incidencias'])
         self.assertEqual((data['totals']['failed'], data['totals']['active']), (1, 0))
 
     def test_only_the_owner_sees_the_task(self):
@@ -282,6 +304,49 @@ class Endpoint(unittest.TestCase):
         with self.engine.begin() as conn:
             conn.execute(update(agentes).values(usuario_id=98))
         self.assertEqual(self.look()['jobs'][0]['label'], 'Verificar el circuito')
+
+    def video(self, owner=99, enabled=True):
+        with self.engine.begin() as conn:
+            conn.execute(agentes.insert().values(id=7, usuario_id=owner, zona_horaria='UTC'))
+            conn.execute(tareas.insert().values(id=5, agente_id=7, tipo='VIDEO_GENERAR', nombre='Video del menú',
+                                                habilitada=enabled, parametros={}))
+            conn.execute(update(m.agents).where(m.agents.c.id == self.agent).values(legacy_agent_id=7))
+
+    def test_operations_list_only_what_the_user_can_start(self):
+        self.video()
+        with self.engine.begin() as conn:
+            conn.execute(integration_models.integrations.insert().values(id='dpia-scraper', config={}, enabled=True,
+                credential_ciphertext='x', revision=1, diagnostic={}, updated_at=now_utc()))
+        with patch('agent_engine.owner_identity.owner_email', return_value='yo@example.com'):
+            data = self.client.get(URL + '/operations').json
+            self.assertEqual([(a['id'], a['name'], a['limits']) for a in data['agents']], [(self.agent, 'yo@example.com', LIMITS)])
+            self.assertEqual((data['agents'][0]['scraping'], data['agents'][0]['planning']), (True, False))
+            self.assertEqual(data['videos'], [{'id': 5, 'name': 'Video del menú'}])
+            self.assertIn('Argentina', data['countries'])
+            other = self.client_for(98).get(URL + '/operations').json
+            self.assertEqual((other['agents'], other['videos']), ([], []))
+        self.assertEqual(self.app.test_client().get(URL + '/operations').status_code, 401)
+
+    def test_running_a_video_reuses_the_existing_rules_for_its_owner(self):
+        self.video()
+        url, body = URL + '/videos/5/run', {'request_id': str(uuid4())}
+        answer = {'schedule': {'id': 's1'}, 'replayed': False}
+        with patch('agent_engine.immediate_tasks.schedule_now', return_value=answer) as run:
+            self.assertEqual(self.client.post(url, json=body).status_code, 403)  # Falta la cabecera de la página.
+            self.assertEqual(self.client_for(98).post(url, json=body, headers=HEADERS).status_code, 404)
+            self.assertEqual(self.client.post(url, json={**body, 'owner_id': 98}, headers=HEADERS).status_code, 400)
+            run.assert_not_called()
+            sent = self.client.post(url, json=body, headers=HEADERS)
+            self.assertEqual((sent.status_code, sent.json['schedule_id']), (202, 's1'))
+            self.assertEqual(run.call_args.args[1], {'operation': 'run_existing_task_now', 'owner_id': 99,
+                                                     'source_agent_id': 7, 'task_id': 5, **body})
+
+    def test_a_refused_video_leaves_nothing_behind(self):
+        self.video(enabled=False)
+        sent = self.client.post(URL + '/videos/5/run', json={'request_id': str(uuid4())}, headers=HEADERS)
+        self.assertEqual((sent.status_code, sent.json['error']), (404, 'task_not_found'))
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(func.count()).select_from(m.schedules)).scalar(), 0)
 
     def test_page_has_no_data_and_a_strict_policy(self):
         page = self.app.test_client().get('/oficina')
