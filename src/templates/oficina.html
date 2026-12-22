@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#17132e">
+<title>Oficina · DPIA Agents</title>
+<link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='images/LOGOS IA/favicon.ico') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=1">
+<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=1" defer></script>
+</head>
+<body>
+<header class="of-top">
+  <a class="of-brand" href="/" aria-label="Volver a DPIA Agents"><img src="{{ url_for('static', filename='oficina/logo.png') }}" alt="DPIA"></a>
+  <div class="of-title"><h1>Oficina <span class="of-product-tag">DPIA Agents</span></h1><p>Dónde está cada tarea y quién la tiene.</p></div>
+  <div class="of-mode"><span id="badge" class="of-badge" role="status">Conectando…</span><a class="of-ghost of-back" href="/tasks">Mis tareas</a></div>
+</header>
+<main class="of-layout">
+  <section class="of-stage" aria-label="Oficina y recorrido de tareas">
+    <div id="loadError" class="of-load-error" role="alert" hidden><h2 id="loadTitle"></h2><p id="loadText"></p><button id="loadRetry" type="button">Reintentar</button><a id="loadLogin" href="/">Iniciar sesión</a></div>
+    <div class="scene-tools" id="sceneTools" hidden role="group" aria-label="Vista de la oficina">
+      <button id="walkStart" type="button" hidden>Pasillo</button>
+      <button id="sceneMode" type="button">Ver 2D</button>
+      <button id="turnLeft" type="button" aria-label="Girar a la izquierda">↺</button>
+      <button id="turnRight" type="button" aria-label="Girar a la derecha">↻</button>
+      <button id="zoomOut" type="button" aria-label="Alejar">−</button>
+      <button id="zoomIn" type="button" aria-label="Acercar">+</button>
+      <button id="fitOffice" type="button">Centrar</button>
+    </div>
+    <section id="walkPanel" hidden tabindex="0" aria-label="Recorrido de salas. Flechas para moverse, Escape para volver.">
+      <div class="walk-bar"><button id="walkMap" type="button">Ver plano</button><select id="walkArea" aria-label="Ir a una sala"></select></div>
+      <div class="walk-dock">
+        <button id="salesReturn" type="button" hidden></button>
+        <strong id="walkTitle" aria-live="polite"></strong>
+        <div id="walkHall"><button id="walkPrev" type="button">Retroceder</button><span id="walkLevel"></span><button id="walkNext" type="button">Avanzar</button></div>
+        <div id="walkInside" hidden><button id="walkExit" type="button">Volver al pasillo</button><button id="walkComputer" type="button">Computadora</button><button id="salesDoor" type="button" hidden></button><button id="walkBoard" type="button">Pizarra</button></div>
+        <small id="walkHint"></small>
+      </div>
+    </section>
+    <canvas id="officeCanvas" tabindex="0" role="img" aria-label="Oficina con una sala por cada parte de Agents. Flechas para elegir una sala, Enter para abrir su computadora."></canvas>
+    <div id="officeHint" class="of-hint">Cada muñeco lleva una tarea. Tocá una sala, su pizarra o su computadora.</div>
+  </section>
+  <aside class="of-panel">
+    <div class="of-board"><h2>Tareas de Agents <small>terminadas: últimas 24 h</small></h2>
+      <div class="of-metrics">
+        <div><strong id="mRun">–</strong><span>En curso</span></div><div><strong id="mWait">–</strong><span>En espera</span></div>
+        <div><strong id="mDone">–</strong><span>Entregadas</span></div><div><strong id="mFail">–</strong><span>Con error</span></div>
+      </div>
+    </div>
+    <p id="notice" class="of-notice" role="status"></p>
+    <div id="roomDetail" class="of-room" hidden>
+      <div class="of-room-head"><span id="roomDot" class="of-dot"></span><h3 id="roomName"></h3><button id="closeRoom" type="button" class="of-ghost" aria-label="Cerrar detalle">×</button></div>
+      <p id="roomRole" class="of-muted"></p>
+      <button id="openPc" type="button" class="of-open-pc">Abrir la computadora</button>
+    </div>
+    <h3 class="of-feed-title">Dónde está cada tarea</h3>
+    <ul id="tasks" class="task-list"></ul>
+    <h3 class="of-feed-title">Actividad de la oficina</h3>
+    <ul id="feed" class="of-feed"></ul>
+  </aside>
+</main>
+<dialog id="sellerEdit"></dialog>
+<dialog id="pcModal" class="pc" aria-labelledby="pcTitle"><div class="pc-monitor"><div class="pc-screen">
+  <header class="pc-top"><span class="pc-lights" aria-hidden="true"><i></i><i></i><i></i></span><div class="pc-name"><h2 id="pcTitle"></h2><small id="pcSub"></small></div><span id="pcStatus" class="pc-status"></span><button id="pcClose" type="button" class="pc-close" aria-label="Cerrar computadora">×</button></header>
+  <div class="pc-body"><nav class="pc-apps" role="tablist" aria-label="Aplicaciones"><button type="button" role="tab" data-view="board">Tareas</button><button type="button" role="tab" data-view="info">Qué hace</button></nav><section id="pcView" class="pc-view" role="tabpanel"></section></div>
+  <footer class="pc-taskbar"><span>DPIA Agents</span><span id="pcUpdated"></span></footer>
+</div></div><div class="pc-stand" aria-hidden="true"></div></dialog>
+<noscript>Activá JavaScript para ver la oficina.</noscript>
+</body>
+</html>

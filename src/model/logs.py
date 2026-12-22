@@ -164,6 +164,10 @@ def browser_activity():
     return ('',204) if write_log(values) else (jsonify(success=False),503)
 
 
+# La oficina consulta cada pocos segundos: registrar cada pedido llenaría la tabla de actividad.
+UNLOGGED=('logs.browser_activity','agent_engine.office_snapshot')
+
+
 def init_request_logging(app):
     if app.extensions.get('activity_logging'):
         return
@@ -175,7 +179,7 @@ def init_request_logging(app):
 
     @app.after_request
     def activity_finish(response):
-        if not app.config.get('ACTIVITY_LOGGING_ENABLED',True) or request.path.startswith('/static/') or request.endpoint=='logs.browser_activity' or request.method=='OPTIONS':
+        if not app.config.get('ACTIVITY_LOGGING_ENABLED',True) or request.path.startswith('/static/') or request.endpoint in UNLOGGED or request.method=='OPTIONS':
             return response
         values=base_values()
         handler=app.view_functions.get(request.endpoint)
