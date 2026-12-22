@@ -427,7 +427,9 @@
   });
   const mobile = () => camera.media.matches && !walking;
   // La cámara acompaña a la tarea que se sigue. Sin tarea, en escritorio se ve toda la oficina.
-  const chasing = () => mobile() || (!walking && !!followed);
+  // `closeUp` permite seguirla con la cámara quieta, viendo toda la oficina.
+  let closeUp = true;
+  const chasing = () => mobile() || (!walking && !!followed && closeUp);
   let autoFollow = true, autoId = null;
   let narrow = false;
   function computeLayout() {
@@ -499,7 +501,7 @@
         i: (mine || replay || fresh.includes(job.id)) && !reduceMotion.matches ? 0 : job.stops.length - 1,
         // Si entran varias juntas, salen de a una.
         since: now + Math.max(0, fresh.indexOf(job.id)) * 1500, courier: null });
-      if (!mine && fresh.includes(job.id)) arrival = { id: job.id, until: now + 15000 };
+      if (!mine && fresh.includes(job.id)) arrival = { id: job.id, until: now + 45000 };
     }
     for (const id of tasks.keys()) if (!seen.has(id) && id !== followed && settled(tasks.get(id))) tasks.delete(id); // Primero termina de recorrerse.
     refresh();
@@ -586,7 +588,10 @@
       ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#ffbb29aa'; ctx.beginPath(); ctx.ellipse(base.x, base.y, 27, 13, 0, 0, Math.PI * 2); ctx.fill();
       ctx.translate(base.x, base.y); ctx.scale(1.7, 1.7); ctx.translate(-base.x, -base.y);
-    } else if (followed) ctx.globalAlpha = .4;
+    } else {
+      if (followed) ctx.globalAlpha = .4;
+      ctx.translate(base.x, base.y); ctx.scale(1.3, 1.3); ctx.translate(-base.x, -base.y);
+    }
     const head = person(gx, gy, mine ? '#ffbb29' : c.color, paused ? 0 : t, true);
     roundRect(head.x - 16, head.y - 18, 32, 14, 3);
     ctx.fillStyle = mine ? '#17132e' : '#ffffff'; ctx.fill(); ctx.strokeStyle = mine ? '#ffbb29' : c.color; ctx.lineWidth = 2; ctx.stroke();
@@ -675,8 +680,8 @@
       }
     } else for (const b of state.layout) drawRoom(b, t);
     drawZone();
-    drawCouriers(t, false);
     for (const b of state.layout) drawLabel(b, t);
+    drawCouriers(t, false); // Por delante de los íconos de cada sala, así no quedan tapados.
     drawFollowedRoom(t);
     drawCouriers(t, true);
   }
@@ -941,7 +946,8 @@
   $('openPc').onclick = () => openPc(state.selected);
   $('closeRoom').onclick = () => select(null);
   $('followStop').onclick = () => follow(null);
-  $('followSpeed').onchange = e => { speed = Number(e.target.value); };
+  document.querySelectorAll('.of-speed select').forEach((select, i, all) => { select.onchange = () => { speed = Number(select.value); all.forEach(other => { other.value = select.value; }); }; });
+  $('followZoom').onclick = () => { closeUp = !closeUp; $('followZoom').textContent = closeUp ? 'Ver toda la oficina' : 'Acercar'; camera.reset(); fit(); };
   $('arrivalFollow').onclick = () => { if (arrival) follow(arrival.id); };
   $('followReplay').onclick = () => replay(followed);
   $('followPause').onclick = () => pause(!paused);

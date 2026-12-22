@@ -102,7 +102,7 @@ Sirve para comprobar el recorrido y las decisiones del motor. **No comprueba** l
 
 ## Cámara
 
-En escritorio se ve toda la oficina hasta que se sigue una tarea. Desde ahí la cámara acompaña al muñeco y centra cada sala al llegar, en 2D y 3D. Dejar de seguir vuelve al plano general. En el celular, si la tarea que se sigue sola termina o queda esperando, la cámara pasa a otra en marcha.
+En escritorio se ve toda la oficina hasta que se sigue una tarea. Desde ahí la cámara acompaña al muñeco y centra cada sala al llegar, en 2D y 3D. **Ver toda la oficina** sigue la tarea con la cámara quieta, y **Acercar** la vuelve a acompañar. Dejar de seguir vuelve al plano general. En el celular, si la tarea que se sigue sola termina o queda esperando, la cámara pasa a otra en marcha.
 
 ### En el celular
 
