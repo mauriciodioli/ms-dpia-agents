@@ -54,7 +54,7 @@
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    if (!state.layout.length) return;
+    if (!state.layout.length || mobile()) return;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const box of state.layout) {
       for (const [gx, gy, z] of [[box.x0, box.y0, use3D ? 116 : WALL + 30], [box.x1, box.y0, use3D ? 110 : WALL], [box.x0, box.y1, use3D ? 110 : WALL], [box.x1, box.y1, box.room.zone ? -58 : -34]]) {
@@ -412,9 +412,26 @@
   }
 
   // ---- Recorrido real de las tareas ----
+  const camera = window.createOfficeCamera({
+    canvas, rooms: ROOMS, pitch: ROOM + GAP, iso, along, selectRoom: select,
+    invalidate: () => { lastStatic = -Infinity; },
+    resume() {
+      autoFollow = true;
+      if (!followed) refresh();
+    },
+    inspect(key) {
+      if (followed) pause(true);
+      const task = boards[key]?.tasks.find(x => x.id === followed) || boards[key]?.tasks.at(-1);
+      if (task) pc.open.add(task.id);
+      openPc(key);
+    }
+  });
+  const mobile = () => camera.media.matches && !walking;
+  let autoFollow = true, autoId = null;
   let narrow = false;
   function computeLayout() {
-    narrow = canvas.getBoundingClientRect().width < 600;
+    camera.show(mobile());
+    narrow = !camera.media.matches && canvas.getBoundingClientRect().width < 600;
     state.layout = ROOMS.map((room, i) => {
       const c = narrow ? Math.ceil(i / 2) : room.c, r = narrow ? Math.floor(i / 2) : room.r, x0 = c * (ROOM + GAP), y0 = r * (ROOM + GAP);
       return { room, c, r, x0, y0, x1: x0 + ROOM, y1: y0 + ROOM };
@@ -453,7 +470,10 @@
   // El servidor manda el recorrido completo. Una tarea que se ve por primera vez aparece en su última sala
   // registrada, sin repetir lo que ya pasó: eso queda en la computadora, con su horario. Desde ahí se anima
   // cada paso nuevo, en orden.
-  function apply(next) {
+  // Las respuestas son instantáneas completas y versionadas. Al reanudar,
+  // aplicar cada versión en orden sin concatenar paradas que ya se recibieron.
+  const pending = [];
+  function apply(next, replay = false) {
     const now = moment(), seen = new Set();
     data = next;
     for (const job of next.jobs) {
@@ -462,11 +482,11 @@
       const task = tasks.get(job.id);
       if (task) { Object.assign(task, { label: job.label, state: job.state, stops: job.stops, i: Math.min(task.i, job.stops.length - 1) }); continue; }
       const mine = launched.delete(job.id) || launched.delete(job.schedule_id);
-      if (mine) followed = job.id;
+      if (mine) { followed = job.id; autoId = null; camera.reset(); }
       tasks.set(job.id, { id: job.id, agent: job.agent_id, label: job.label, state: job.state, stops: job.stops,
         schedule: job.schedule_id, skill: job.skill,
-        // Solo la que se inició en esta página se sigue desde Recepción: acaba de ocurrir.
-        i: mine && !reduceMotion.matches ? 0 : job.stops.length - 1, since: now, courier: null });
+        // Las tareas nuevas recibidas en pausa también se muestran desde su primer registro.
+        i: (mine || replay) && !reduceMotion.matches ? 0 : job.stops.length - 1, since: now, courier: null });
     }
     for (const id of tasks.keys()) if (!seen.has(id)) tasks.delete(id);
     refresh();
@@ -482,6 +502,9 @@
     return path;
   }
   function advance(now) {
+    if (!paused && pending.length && [...tasks.values()].every(settled)) {
+      apply(pending.shift(), true);
+    }
     let changed = false;
     for (const task of paused ? [] : tasks.values()) {
       const left = task.stops.length - 1 - task.i, hurry = left > 3 && !task.calm;
@@ -613,6 +636,7 @@
     }
   }
   function draw(t) {
+    if (mobile()) camera.frame(state.view, tasks.get(followed), t, moment(), zoom, reduceMotion.matches);
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(state.view.scale, 0, 0, state.view.scale, state.view.ox, state.view.oy);
     if (walking) {
@@ -655,6 +679,10 @@
     $('mRun').textContent = data.totals.active; $('mWait').textContent = data.totals.waiting;
     $('mDone').textContent = data.totals.delivered; $('mFail').textContent = data.totals.failed;
     if (followed && !tasks.has(followed)) { followed = null; if (paused) { held += performance.now() - heldAt; paused = false; } }
+    if (mobile() && autoFollow && !paused && (!followed || (autoId === followed && finished(tasks.get(followed))))) {
+      const current = [...tasks.values()].reverse().find(x => !finished(x));
+      if (current) followed = autoId = current.id;
+    }
     renderFollow();
     const open = [...tasks.values()].filter(x => !finished(x)).reverse().sort((a, b) => (b.id === followed) - (a.id === followed)), list = $('tasks');
     if (!open.length) list.replaceChildren(el('li', 'empty', 'No hay tareas en curso. Cuando llegue una, vas a ver cómo recorre las salas.'));
@@ -679,7 +707,13 @@
     }) : [el('li', 'empty', 'Todavía no hay actividad en las últimas 24 horas.')]));
     if ($('pcModal').open && !busyHere()) renderPc();
   }
-  function follow(id) { followed = id; if (id) select(null); else pause(false); refresh(); }
+  function follow(id) {
+    autoId = null;
+    if (mobile()) { autoFollow = !!id; camera.reset(); }
+    followed = id;
+    if (id) select(null); else pause(false);
+    refresh();
+  }
   function pause(on) {
     if (on === paused) return;
     if (on) { heldAt = performance.now(); paused = true; } else { held += performance.now() - heldAt; paused = false; }
@@ -690,6 +724,7 @@
   function step(by) {
     const task = tasks.get(followed); if (!task) return;
     pause(true);
+    if (mobile()) camera.reset();
     if (task.courier && by > 0) task.courier = null; // Iba en camino: el siguiente paso es llegar.
     else { task.courier = null; task.i = Math.max(0, Math.min(task.stops.length - 1, task.i + by)); }
     // Quien retrocedió quiere mirar: al continuar camina a velocidad normal.
@@ -698,6 +733,7 @@
   function renderFollow() {
     const task = tasks.get(followed), bar = $('follow');
     const hidden = !task || walking;
+    if (mobile()) lastStatic = -Infinity;
     if (bar.hidden !== hidden) { bar.hidden = hidden; requestAnimationFrame(fit); }
     $('officeHint').hidden = !!task || walking;
     if (!task) return;
@@ -766,7 +802,7 @@
     $('pcModal').style.setProperty('--room', room.color);
     $('pcTitle').textContent = room.name; $('pcSub').textContent = room.desc;
     $('pcStatus').textContent = offline ? 'Sin conexión' : board.working ? 'Trabajando' : 'Sin tareas activas'; $('pcStatus').dataset.busy = !!board.working && !offline;
-    $('pcUpdated').textContent = demo ? 'Datos de ejemplo' : updatedAt ? 'Actualizado ' + clockTime(updatedAt) : '';
+    $('pcUpdated').textContent = demo ? 'Datos de ejemplo' : mobile() && paused ? 'Vista en pausa · Agents sigue trabajando' : updatedAt ? 'Actualizado ' + clockTime(updatedAt) : '';
     document.querySelectorAll('.pc-apps button').forEach(b => b.setAttribute('aria-selected', b.dataset.view === pc.view));
     if (pc.view === 'info') {
       const nodes = [el('h3', null, 'Qué hace esta sala'), el('p', null, room.desc)];
@@ -780,6 +816,12 @@
       d.ontoggle = () => d.open ? pc.open.add(x.id) : pc.open.delete(x.id);
       const ol = el('ol');
       x.stops.slice(0, x.i + (x.courier ? 0 : 1)).forEach(s => ol.append(el('li', null, clockTime(s.at) + ' · ' + byKey[s.room].name + ': ' + s.text + (s.reason ? '. ' + reasonText(s.reason) : ''))));
+      if (mobile()) {
+        const visit = x.stops.slice(0, x.i + (x.courier ? 0 : 1)).reverse().find(s => s.room === pc.key);
+        const result = {done:'Completada', waiting:'En espera', active:'En curso', error:'Con error'};
+        if (visit) d.append(el('p', null, [visit.text, result[visit.result] || visit.result,
+          visit.reason && reasonText(visit.reason)].filter(Boolean).join(' · ')));
+      }
       const a = el('a', null, x.state === 'DELIVERED' ? 'Ver el resultado en Ejecuciones' : 'Ver en Ejecuciones'); a.href = '/executions?agent=' + encodeURIComponent(x.agent);
       if (demo) a.hidden = true;
       d.append(el('summary', null, short(x.id) + ' · ' + x.label + ' · ' + (finished(x) ? { DELIVERED: 'Entregada', FAILED: 'Con error', CANCELLED: 'Cancelada' }[x.state] : where(x))), ol, copyButton(x.id, 'Copiar recorrido', () => report([x])), a);
@@ -846,6 +888,7 @@
   }
   // Vacía la oficina: al cerrar la sesión o al cambiar entre demo y en vivo no queda nada del estado anterior.
   function clear() {
+    pending.length = 0; autoId = null; autoFollow = true; camera.reset();
     data = null; version = ''; followed = null; if (paused) { held += performance.now() - heldAt; paused = false; } tasks.clear(); marks.clear(); pc.open.clear();
     for (const key of Object.keys(flash)) delete flash[key];
     $('pcModal').close(); select(null); rebuild(); renderFollow();
@@ -894,7 +937,10 @@
       updatedAt = new Date().toISOString(); version = next.version;
       $('loadError').hidden = true; status('live'); $('newTaskOpen').hidden = false;
       if (!askedSkills) { askedSkills = true; loadSkills(); }
-      if (!next.unchanged) apply(next);
+      if (!next.unchanged) {
+        if (pending.length || (camera.media.matches && paused)) pending.push(next);
+        else apply(next);
+      }
       $('notice').textContent = data.truncated ? 'Tenés muchas tareas abiertas: se dibujan las 40 más recientes. Los totales las cuentan todas.' : '';
     } catch (_) {
       if (mine !== run) return;
@@ -933,7 +979,8 @@
     state.keyNav = true; e.preventDefault();
   });
   function setWalk(on) {
-    walking = on; if (on && !use3D) toggleScene(true);
+    walking = on; camera.show(mobile()); fit();
+    if (on && !use3D) toggleScene(true);
     $('sceneTools').hidden = on; $('walkPanel').hidden = !on; $('officeHint').hidden = on; canvas.inert = on;
     walk.reset(); if (on) { select(null); walk.sync(ROOMS); $('walkPanel').focus({ preventScroll: true }); }
     renderFollow();
@@ -951,6 +998,11 @@
     $('walkStart').hidden = false; $('walkStart').onclick = () => setWalk(true); $('walkMap').onclick = () => setWalk(false);
   }).catch(error => console.warn('Se mantiene la vista 2D.', error));
 
+  camera.media.addEventListener('change', () => {
+    if (!mobile() && autoId && followed === autoId) follow(null);
+    camera.reset(); autoFollow = true;
+    computeLayout(); refresh();
+  });
   new ResizeObserver(computeLayout).observe(canvas);
   computeLayout(); rebuild();
   requestAnimationFrame(loop);

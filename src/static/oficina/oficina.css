@@ -319,3 +319,86 @@ body{padding-bottom:0}
 .of-follow small{color:#d5cff3;font-size:13px}
 .of-follow button:disabled{opacity:.45;cursor:default}
 #followPause{background:var(--gold);color:var(--ink);border-color:var(--gold);font-weight:800}
+
+/* Cámara móvil. El lienzo y la capa WebGL comparten exactamente el mismo rectángulo. */
+.of-mobile {
+  --side: 0px;
+  --tools: 54px;
+  --scene: clamp(310px, 44dvh, 470px);
+  padding-top: var(--tools);
+}
+.is-demo .of-mobile { --tools: 82px }
+.of-mobile:has(#sceneTools[hidden]) { --tools: 0px }
+.is-demo .of-mobile:has(#sceneTools[hidden]) { --tools: 30px }
+.of-mobile .office-render,.of-mobile #officeCanvas {
+  width:calc(100% - var(--side)); height:var(--scene); min-height:0;
+}
+.of-mobile .office-render { top:var(--tools) }
+.of-mobile::after {
+  content:""; position:absolute; pointer-events:none; top:var(--tools); left:0;
+  width:calc(100% - var(--side)); height:var(--scene);
+  background:radial-gradient(ellipse 52% 47% at center, transparent 56%, #100c2499 100%, #100c24ed 135%);
+}
+.of-mobile #officeCanvas { touch-action:pan-y pinch-zoom }
+.of-mobile .of-hint { display:none }
+.of-mobile .scene-tools:not([hidden]) {
+  top:calc(var(--tools) - 48px); left:calc((100% - var(--side)) / 2);
+  transform:translateX(-50%); flex-wrap:nowrap; max-width:calc(100% - var(--side) - 8px);
+}
+.of-mobile .scene-tools button { font-size:13px; padding:0 6px; height:36px; white-space:nowrap; flex:none }
+.of-camera:not([hidden]) {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:10px 12px; color:white; background:#17132e;
+  border-top:1px solid #ffffff24;
+}
+.of-camera nav { display:grid; gap:5px; flex:1 }
+.of-camera strong { line-height:1.15; font-size:15px }
+.of-camera nav button {
+  border-radius:12px; background:#403360; color:white; font-size:13px; font-weight:700;
+  min-height:36px; border:1px solid #ffffff30;
+}
+.of-camera nav .of-auto { background:var(--gold); color:var(--ink) }
+.of-camera nav .of-auto:disabled { background:transparent; color:var(--gold); border:none; cursor:default }
+.of-map {
+  position:relative; flex:none; width:clamp(165px,48vw,210px); aspect-ratio:var(--cols) / var(--rows);
+  display:grid; grid-template-columns:repeat(var(--cols),1fr); grid-template-rows:repeat(var(--rows),1fr);
+}
+.of-map button {
+  margin:2px; border:1px solid #726990; border-radius:7px; background:#332953;
+  color:#fff; font-size:10px; line-height:1; padding:0 0 11px; font-weight:600;
+}
+.of-map button.visited { background:#6448b3; border-color:#ac96ff }
+.of-map button[aria-current=true] { border:2px solid var(--gold); background:#725323 }
+.of-map svg,.of-map i { position:absolute; pointer-events:none; z-index:1 }
+.of-map svg { inset:0; width:100%; height:100% }
+.of-map i { width:13px; height:13px; border-radius:50%; transform:translate(-50%,-50%); background:var(--gold); border:2px solid white; box-shadow:0 1px 5px #17132e }
+.of-mobile .of-follow:not([hidden]) {
+  position:static; transform:none; margin:0; width:100%; max-width:none;
+  flex-wrap:wrap; gap:6px; padding:10px 12px; border:0; border-top:1px solid #ffffff24; border-radius:0;
+}
+.of-mobile .of-follow div { width:100%; line-height:1.3; margin:0 }
+.of-mobile .of-follow strong,.of-mobile .of-follow small { font-size:12px }
+.of-mobile .of-follow span { font-size:14px }
+.of-mobile .of-follow button { flex:auto; font-size:12px; padding:6px 8px; min-height:38px }
+.of-mobile #followPause { order:1 }
+.of-mobile #followRoute { order:2 }
+.of-mobile #followCopy { order:3 }
+.of-mobile #followStop { order:4 }
+@media(max-width:600px) {
+  .of-top:has(+ .of-layout .of-mobile) { gap:8px; padding:10px 12px }
+  .of-top:has(+ .of-layout .of-mobile) .of-mode { gap:6px; justify-content:space-between }
+  .of-top:has(+ .of-layout .of-mobile) .of-mode > * { font-size:12px; padding:7px 9px }
+  .of-top:has(+ .of-layout .of-mobile) .of-title p { display:none }
+}
+@media(orientation:landscape) {
+  .of-mobile { --side:220px; --scene:max(270px,calc(100dvh - var(--tools))) }
+  .of-mobile::after { background:radial-gradient(ellipse 74% 65% at center, transparent 35%, #100c24dd 85%) }
+  .of-mobile .of-camera:not([hidden]) {
+    position:absolute; top:var(--tools); right:0; width:var(--side); height:var(--scene);
+    flex-direction:column; justify-content:flex-end; border:0; border-left:1px solid #ffffff24;
+  }
+  .of-mobile .of-camera nav { flex:none; width:100%; text-align:center }
+  .of-mobile .of-map { width:190px }
+  .of-mobile .of-follow:not([hidden]) { flex-wrap:wrap }
+  .of-mobile .of-follow div { flex:1 1 200px; width:auto }
+}
