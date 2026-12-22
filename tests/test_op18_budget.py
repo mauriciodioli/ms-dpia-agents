@@ -400,3 +400,21 @@ class BudgetTemplateFlow(BudgetFlow):
         self.step('draft', 'openai.analysis', draft(plantillas=TEMPLATES[1:]))
         workflow, decision, _ = self.step('quote:0', 'mcp.quote', {'publicacion_id': 9})
         self.assertEqual(decision, ('REJECT', 'business_budget_invalid_evidence'))
+
+
+def test_regeneration_starts_fresh_only_after_a_verified_budget():
+    from agent_engine.business_progress import keeps_frozen_budget
+    frozen = {'payload': {'datos': {}}, 'publication_id': 1521}
+    assert keeps_frozen_budget(frozen, 1521) is True                      # unfinished attempt: same budget
+    assert keeps_frozen_budget({**frozen, 'verified': {'x': 1}}, 1521) is False  # verified: new estimate + templates
+    assert keeps_frozen_budget(frozen, 9) is False                        # other microsite
+    assert keeps_frozen_budget({}, 1521) is False
+
+
+def test_completed_budget_offers_regeneration_in_the_plan():
+    import inspect
+    from agent_engine import business_progress
+    source = inspect.getsource(business_progress._project)
+    assert "entry['can_regenerate'] = bool(entry.get('budget_persisted'))" in source
+    assert "or bool(entry.get('budget_persisted'))" in source
+    assert "operation == BUDGET and entry.get('budget_persisted')" not in inspect.getsource(business_progress._continue_operation)
