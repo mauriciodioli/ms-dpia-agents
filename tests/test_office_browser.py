@@ -24,7 +24,7 @@ TOTALS = {'active': 1, 'waiting': 0, 'delivered': 0, 'failed': 0, 'cancelled': 0
 BASE = [('recepcion', 'Pedido recibido'), ('dispatcher', 'Recibió y validó el pedido'), ('manager', 'Preparó la ejecución'),
         ('dispatcher', 'Autorizó y encoló la tarea'), ('cola', 'Espera un worker libre'), ('taskbox', 'Autoriza y asigna el paso 1 de 1'),
         ('busca', 'Paso 1 de 1')]
-WORKER = 'Búsqueda y scraping'
+WORKER = 'Investigación'
 # Guarda cada texto distinto de «Dónde está cada tarea», en el orden en que se vio.
 WATCH = """() => {
   window.seen = {};
@@ -38,6 +38,11 @@ WATCH = """() => {
 
 
 NEW = '00000009-0000-4000-8000-000000000000'
+
+
+TOOLS = [{'id': 'dpia.amazon.search', 'room': 'busca', 'name': 'Scraping de productos', 'text': 'Busca productos.', 'operation': 'scraping', 'enabled': True},
+         {'id': 'openai.analysis', 'room': 'busca', 'name': 'Análisis con IA', 'text': 'Compara.', 'operation': 'busqueda', 'enabled': False},
+         {'id': 'dpia.video.produce', 'room': 'video', 'name': 'Producción del video', 'text': 'Produce.', 'operation': 'video', 'enabled': None}]
 
 
 # Centro del muñeco que se sigue: cuerpo dorado con una cara encima (el cartel «Workers» también es dorado).
@@ -72,6 +77,8 @@ class OfficeMovement(unittest.TestCase):
         browser = play.chromium.launch(executable_path=CHROMIUM, args=['--no-sandbox'])
         self.addCleanup(browser.close)
         self.page = browser.new_page(viewport={'width': 1200, 'height': 800})
+        # El portapapeles de prueba: se guarda lo que la página quiso copiar.
+        self.page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiado = text; }}})")
         self.errors = []
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
         self.jobs, self.version = [], 0
@@ -82,7 +89,7 @@ class OfficeMovement(unittest.TestCase):
             'workers': dict.fromkeys(('busca', 'imagen', 'video', 'publica'), True), 'upcoming': []}))
         self.posts, self.answer = [], {'json': {'job': {'id': NEW}}, 'status': 202}
         self.page.route('**/api/agents/v1/office/operations', lambda route: route.fulfill(json={'countries': ['Argentina', 'Italia'],
-            'agents': [{'id': 'a1', 'name': 'Mi agente', 'limits': {'max_tool_calls': 4}, 'scraping': True, 'planning': True}], 'videos': []}))
+            'agents': [{'id': 'a1', 'name': 'Mi agente', 'limits': {'max_tool_calls': 4}, 'scraping': True, 'planning': True}], 'videos': [], 'tools': TOOLS}))
         self.page.route('**/api/agents/v1/skills', lambda route: route.fulfill(json={
             'builtin': [{'slug': 'commercial-search'}], 'items': [{'slug': 'mia', 'name': 'Mi skill', 'description': 'Prueba', 'enabled': True}]}))
         self.page.route('**/requests', self.receive)
@@ -146,7 +153,7 @@ class OfficeMovement(unittest.TestCase):
         self.open(job(1, 'Tarea real', BASE))
         self.assertTrue(self.page.locator('#demoBanner').is_hidden())
         self.page.click('#demoToggle')
-        self.assertTrue(self.page.locator('#demoBanner').is_visible())
+        self.page.locator('#demoBanner').wait_for()
         self.assertEqual(self.page.inner_text('#badge'), 'Demostración')
         self.page.locator('#tasks button').first.wait_for()
         self.assertNotIn('Tarea real', self.page.inner_text('.of-panel'))
@@ -283,8 +290,6 @@ class OfficeMovement(unittest.TestCase):
         failed = BASE[:-1] + [('busca', 'Paso 1 de 1'), ('incidencias', 'Tarea fallida')]
         first, second = job(1, 'Primera', failed, 'FAILED'), job(2, 'Segunda', BASE)
         first['stops'][-1].update(result='error', reason='JOB_DEADLINE_EXCEEDED')
-        # El portapapeles de prueba: se guarda lo que la página quiso copiar.
-        self.page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiado = text; }}})")
         self.open(first, second)
         self.page.locator('#tasks button', has_text='Segunda').click()
         self.page.click('#followCopy')
@@ -305,6 +310,46 @@ class OfficeMovement(unittest.TestCase):
         self.page.locator('#tasks button', has_text='Tercera').wait_for(state='attached')
         self.assertIn('Recepción: Pedido recibido', self.page.evaluate('getSelection().toString()'))
         self.page.evaluate('getSelection().removeAllRanges()')
+        self.assertEqual(self.errors, [])
+
+    def test_a_worker_room_shows_every_alternative_and_starts_one(self):
+        running = job(1, 'En curso', BASE)
+        running['stops'][-1]['tool'] = 'dpia.amazon.search'
+        self.open(running)
+        self.page.locator('#tasks button', has_text='En curso').click()
+        self.page.click('#followStop')
+        self.page.locator('#officeCanvas').focus()
+        for _ in range(13):
+            self.page.keyboard.press('ArrowRight')
+            self.page.keyboard.press('Enter')
+            if self.page.inner_text('#pcTitle') == WORKER:
+                break
+            self.page.click('#pcClose')
+            self.page.locator('#officeCanvas').focus()
+        cards = self.page.locator('.tool')
+        self.assertEqual(cards.count(), 2)  # Solo las de esta sala.
+        self.assertIn('En uso por #0000', cards.nth(0).inner_text())
+        self.assertIn('Conexión desactivada', cards.nth(1).inner_text())
+        cards.nth(0).get_by_role('button').click()
+        self.page.locator('#newTask input[value=scraping]').wait_for()
+        self.assertTrue(self.page.is_checked('#newTask input[value=scraping]'))
+        self.assertEqual(self.errors, [])
+
+    def test_demo_plays_what_the_engine_recorded(self):
+        self.open()
+        self.page.click('#demoToggle')
+        self.choose('imagen')
+        self.page.fill('#newTask input', 'Imagen con falla')
+        self.assertEqual(self.page.locator('#newTask option').all_inner_texts(), ['Sale bien', 'Falla una vez', 'Falla siempre'])
+        self.page.locator('#newTask select').select_option('reintento')
+        self.page.click('#newTaskNext')
+        self.assertIn('Falla una vez', self.page.inner_text('.new-sum'))
+        self.page.click('#newTaskNext')
+        self.page.locator('#followText', has_text='Imagen').wait_for(timeout=60000)
+        self.page.click('#followCopy')
+        copied = self.page.evaluate('window.copiado')
+        steps = [s for s in json.loads(copied)['tareas'][0]['recorrido'] if s['sala'] == 'imagen']
+        self.assertEqual((steps[0]['herramienta'], steps[0]['texto']), ('dpia.business.image', 'Paso 1 de 3 · Generación de imagen'))
         self.assertEqual(self.errors, [])
 
 

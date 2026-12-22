@@ -6,16 +6,16 @@
 <meta name="theme-color" content="#17132e">
 <title>Oficina · DPIA Agents</title>
 <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='images/LOGOS IA/favicon.ico') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=4">
-<script src="{{ url_for('static', filename='oficina/demo.js') }}?v=3" defer></script>
-<script src="{{ url_for('static', filename='oficina/nueva-tarea.js') }}?v=2" defer></script>
-<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=5" defer></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=5">
+<script src="{{ url_for('static', filename='oficina/demo.js') }}?v=4" defer></script>
+<script src="{{ url_for('static', filename='oficina/nueva-tarea.js') }}?v=3" defer></script>
+<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=6" defer></script>
 </head>
 <body>
 <header class="of-top">
   <a class="of-brand" href="/" aria-label="Volver a DPIA Agents"><img src="{{ url_for('static', filename='oficina/logo.png') }}" alt="DPIA"></a>
   <div class="of-title"><h1>Oficina <span class="of-product-tag">DPIA Agents</span></h1><p>Dónde está cada tarea y quién la tiene.</p></div>
-  <div class="of-mode"><span id="badge" class="of-badge" role="status">Conectando…</span><button id="demoToggle" type="button" class="of-ghost" aria-pressed="false">Ver demo</button><a class="of-ghost of-back" href="/tasks">Mis tareas</a></div>
+  <div class="of-mode"><span id="badge" class="of-badge" role="status">Conectando…</span><button id="demoToggle" data-source="{{ url_for('static', filename='oficina/demo-recorridos.json') }}?v=1" type="button" class="of-ghost" aria-pressed="false">Ver demo</button><a class="of-ghost of-back" href="/tasks">Mis tareas</a></div>
 </header>
 <main class="of-layout">
   <section class="of-stage" aria-label="Oficina y recorrido de tareas">

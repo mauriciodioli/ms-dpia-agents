@@ -37,7 +37,45 @@ REQUEUED = {
 }
 TOOL_CAPABILITY = {name: spec.capability for name, spec in default_registry().tools.items()}
 
+# Qué puede hacer cada worker, con el nombre que ve el usuario y la operación del menú que lo usa.
+TOOLS = {
+    'dpia.amazon.search': ('Scraping de productos', 'Busca productos en Amazon, con precios y enlaces.', 'scraping'),
+    'openai.analysis': ('Análisis con IA', 'Compara, resume y ordena los resultados de los pasos anteriores.', 'busqueda'),
+    'dpia.script.adjust': ('Ajuste de guion', 'Adapta un guion a la duración pedida. Lo solicita Bot421.', None),
+    'dpia.business.image': ('Generación de imagen', 'Crea las imágenes de un negocio.', 'imagen'),
+    'dpia.video.script': ('Guion del video', 'Escribe el guion según la configuración.', 'video'),
+    'dpia.video.produce': ('Producción del video', 'Produce el video con HeyGen a partir del guion.', 'video'),
+    'dpia.business.publication': ('Publicación del negocio', 'Publica el micrositio del negocio en B2B.', 'publicacion'),
+    'dpia.business.catalog': ('Publicación del catálogo', 'Guarda los productos y sus imágenes en el micrositio.', 'publicacion'),
+    'dpia.commercial.search': ('Búsqueda comercial', 'Prepara la búsqueda en B2B y consulta los productos.', None),
+    'dpia.test.echo': ('Prueba interna', 'Comprueba el circuito sin llamar a proveedores.', None),
+}
+MCP_TOOLS = {
+    'web_search_exa': ('Búsqueda web', 'Busca páginas en internet, por ejemplo de proveedores locales.', 'busqueda'),
+    'web_fetch_exa': ('Lectura de páginas web', 'Lee el contenido de las páginas encontradas.', 'busqueda'),
+}
+# No tienen un worker desplegado o son solo para pruebas: no se ofrecen como alternativas.
+HIDDEN_TOOLS = {'dpia.commercial.search', 'dpia.test.echo'}
+
 _cache, _cache_lock = {}, Lock()
+
+
+def tool_card(tool_id, mcp_names=None):
+    """(nombre, descripción, operación del menú) de una herramienta, incluidas las MCP."""
+    if tool_id.startswith('mcp.'):
+        name = (mcp_names or {}).get(tool_id)
+        return MCP_TOOLS.get(name) or (f'Conexión MCP: {name}' if name else 'Conexión MCP', 'Herramienta de una conexión MCP.', 'busqueda')
+    return TOOLS.get(tool_id) or (tool_id, '', None)
+
+
+def mcp_tool_names(session, tool_ids):
+    from .mcp_catalog import uuid_for_tool
+    from .mcp_models import tools
+    wanted = {uuid_for_tool(tool): tool for tool in tool_ids if tool.startswith('mcp.')}
+    if not wanted:
+        return {}
+    return {wanted[key]: name for key, name in session.execute(
+        select(tools.c.id, tools.c.tool_name).where(tools.c.id.in_(wanted))).all()}
 
 
 def worker_room(tool_id):
@@ -45,7 +83,7 @@ def worker_room(tool_id):
     return CAPABILITY_ROOM.get(TOOL_CAPABILITY.get(tool_id), 'busca')
 
 
-def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reasoning=False):
+def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reasoning=False, mcp_names=None):
     """Reconstruye el recorrido en orden.
 
     Las fechas se guardan en segundos, unas truncadas y otras redondeadas, así que no
@@ -59,8 +97,8 @@ def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reas
     pending = sorted(attempts, key=lambda a: (a['started_at'], steps[a['task_id']]['position'], a['number']))
     stops, queued = [], False
 
-    def add(room, at, text, result='done', reason=None):
-        stop = {'room': room, 'at': iso(at), 'text': text, 'result': result, 'reason': reason}
+    def add(room, at, text, result='done', reason=None, tool=None):
+        stop = {'room': room, 'at': iso(at), 'text': text, 'result': result, 'reason': reason, 'tool': tool}
         if stops and stops[-1]['room'] == room:
             stop['at'] = stops[-1]['at']
             stops[-1] = stop
@@ -73,7 +111,8 @@ def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reas
         result = {'RUNNING': 'active', 'COMPLETED': 'done', 'DEFERRED': 'waiting'}.get(attempt['state'], 'error')
         number = f"paso {task['position'] + 1} de {len(steps)}"
         add('taskbox', attempt['started_at'], f'Autoriza y asigna el {number}')
-        add(worker_room(task['tool_id']), attempt['started_at'], number.capitalize(), result, attempt['error_code'])
+        add(worker_room(task['tool_id']), attempt['started_at'], number.capitalize() + ' · ' + tool_card(task['tool_id'], mcp_names)[0],
+            result, attempt['error_code'], task['tool_id'])
         if attempt['state'] == 'COMPLETED':
             add('taskbox', attempt['finished_at'] or attempt['started_at'], f'Recibe el resultado del {number}')
             add('manager', attempt['finished_at'] or attempt['started_at'], 'Evalúa el resultado del paso')
@@ -172,7 +211,7 @@ def snapshot(session, principal, now):
     ids = [row['id'] for row in rows]
 
     events, tasks, attempts, names = defaultdict(list), defaultdict(list), defaultdict(list), {}
-    planned = set()
+    planned, mcp_names = set(), {}
     if ids:
         owner = principal.owner_id
         for row in session.execute(select(m.events.c.job_id, m.events.c.sequence, m.events.c.type,
@@ -182,6 +221,7 @@ def snapshot(session, principal, now):
         for row in session.execute(select(m.tasks.c.id, m.tasks.c.job_id, m.tasks.c.position, m.tasks.c.tool_id)
                 .where(m.tasks.c.owner_id == owner, m.tasks.c.job_id.in_(ids))).mappings():
             tasks[row['job_id']].append(row)
+        mcp_names = mcp_tool_names(session, {task['tool_id'] for found in tasks.values() for task in found})
         for row in session.execute(select(m.tasks.c.job_id, m.attempts.c.task_id, m.attempts.c.number,
                 m.attempts.c.state, m.attempts.c.error_code, m.attempts.c.started_at, m.attempts.c.finished_at)
                 .join(m.tasks, (m.tasks.c.id == m.attempts.c.task_id) & (m.tasks.c.owner_id == m.attempts.c.owner_id))
@@ -213,7 +253,7 @@ def snapshot(session, principal, now):
                   'label': job_label(row, names), 'schedule_id': row['schedule_id'], 'skill': row['skill'],
                   'stops': build_stops(row, events[row['id']], tasks[row['id']], attempts[row['id']],
                                        planned=row['id'] in planned, skill=row['skill'],
-                                       reasoning=row['reasoning'] is not None)} for row in rows],
+                                       reasoning=row['reasoning'] is not None, mcp_names=mcp_names)} for row in rows],
         'totals': {'active': sum(open_counts.values()) - open_counts.get('QUEUED', 0) - open_counts.get('SCHEDULED', 0),
                    'waiting': open_counts.get('QUEUED', 0) + open_counts.get('SCHEDULED', 0),
                    'delivered': done_counts.get('DELIVERED', 0),
@@ -258,6 +298,25 @@ def office_snapshot():
     return jsonify(api_version=API_VERSION, version=version, unchanged=False, **data)
 
 
+def room_tools(session, owner_id, reasoner):
+    """Alternativas de cada sala. `enabled` es None cuando no se puede saber sin llamar al proveedor."""
+    from .mcp_repository import MCPRepository, tool_id
+    from .provider_access import available
+    scraper, planner = available(session, 'dpia-scraper'), available(session, reasoner)
+    enabled = {'dpia.amazon.search': scraper, 'openai.analysis': planner, 'dpia.video.script': planner,
+               'dpia.business.image': available(session, 'codex'), 'dpia.script.adjust': available(session, 'codex')}
+    names = {}
+    for row in MCPRepository(session.connection()).catalog(owner_id):
+        names[tool_id(row['id'])] = row['tool_name']
+    found = [(tool, enabled.get(tool)) for tool in TOOL_CAPABILITY if tool not in HIDDEN_TOOLS]
+    found += [(tool, True) for tool in names]
+    result = []
+    for tool, state in found:
+        name, text, operation = tool_card(tool, names)
+        result.append({'id': tool, 'room': worker_room(tool), 'name': name, 'text': text, 'operation': operation, 'enabled': state})
+    return result
+
+
 @api.get('/office/operations')
 def office_operations():
     """Qué puede iniciar el usuario desde la oficina. No llama a ningún proveedor."""
@@ -291,8 +350,9 @@ def office_operations():
                            tareas.c.parametros['_deleted_at'].as_string().is_(None))
                     .order_by(tareas.c.id.desc()).limit(50)).mappings():
                 videos.append({'id': task['id'], 'name': task['nombre'] or 'Video sin nombre'})
+        tools = room_tools(session, principal.owner_id, reasoner)
     schema = default_registry().tools['dpia.amazon.search'].input_schema['properties']
-    return jsonify(api_version=API_VERSION, agents=agents, videos=videos, countries=schema['country']['enum'])
+    return jsonify(api_version=API_VERSION, agents=agents, videos=videos, tools=tools, countries=schema['country']['enum'])
 
 
 @api.post('/office/videos/<int:task_id>/run')

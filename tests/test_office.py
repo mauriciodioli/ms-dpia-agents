@@ -61,7 +61,7 @@ class Route(unittest.TestCase):
             ('REVIEWING', 0), ('DELIVERED', 0)), [step('a'), step('b', 1, 'dpia.codex.unknown')],
             [attempt('b'), attempt('a')])
         self.assertEqual(rooms(stops), [*ENTRY, 'cola', *RUN, 'cola', *RUN, 'dispatcher', 'revision', 'entregas'])
-        self.assertEqual([s['text'] for s in stops if s['room'] == 'busca'], ['Paso 1 de 2', 'Paso 2 de 2'])
+        self.assertEqual([s['text'] for s in stops if s['room'] == 'busca'], ['Paso 1 de 2 · Scraping de productos', 'Paso 2 de 2 · dpia.codex.unknown'])
         self.assertEqual({s['result'] for s in stops}, {'done'})
 
     def test_rounded_dates_do_not_move_an_attempt_before_its_queue(self):
@@ -118,6 +118,14 @@ class Route(unittest.TestCase):
         self.assertEqual({found[t] for t, c in office.TOOL_CAPABILITY.items() if c == 'image'}, {'imagen'})
         self.assertEqual({found[t] for t, c in office.TOOL_CAPABILITY.items() if c == 'publication'}, {'publica'})
         self.assertEqual(office.worker_room('mcp.cualquiera'), 'busca')
+        self.assertEqual(set(office.TOOLS), set(office.TOOL_CAPABILITY))  # Ninguna herramienta queda sin nombre.
+
+    def test_each_step_says_which_tool_was_used(self):
+        events = log(('CREATED', 0), ('QUEUED', 0), ('RUNNING', 1), ('MANAGER_CONTINUE', 2))
+        stops = self.stops('RUNNING', events, [step('a', 0, 'mcp.uno'), step('b', 1, 'mcp.dos')], [attempt('a', at=1), attempt('b', 'RUNNING', at=3)],
+                           mcp_names={'mcp.uno': 'web_search_exa', 'mcp.dos': 'otra'})
+        self.assertEqual([(s['text'], s['tool']) for s in stops if s['room'] == 'busca'],
+                         [('Paso 1 de 2 · Búsqueda web', 'mcp.uno'), ('Paso 2 de 2 · Conexión MCP: otra', 'mcp.dos')])
 
 
 class Endpoint(unittest.TestCase):
@@ -323,6 +331,10 @@ class Endpoint(unittest.TestCase):
             self.assertEqual((data['agents'][0]['scraping'], data['agents'][0]['planning']), (True, False))
             self.assertEqual(data['videos'], [{'id': 5, 'name': 'Video del menú'}])
             self.assertIn('Argentina', data['countries'])
+            state = {x['id']: (x['room'], x['enabled']) for x in data['tools']}
+            self.assertEqual((state['dpia.amazon.search'], state['openai.analysis'], state['dpia.video.produce']),
+                             (('busca', True), ('busca', False), ('video', None)))
+            self.assertFalse(office.HIDDEN_TOOLS & set(state))
             other = self.client_for(98).get(URL + '/operations').json
             self.assertEqual((other['agents'], other['videos']), ([], []))
         self.assertEqual(self.app.test_client().get(URL + '/operations').status_code, 401)

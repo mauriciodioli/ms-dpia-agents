@@ -22,11 +22,11 @@
     ['planner', 'Planner', 'auditoria', '#d99a1c', 'Arma los pasos cuando el pedido no los trae. Puede guiarse con una skill.', 3, 0],
     ['cola', 'Cola', 'soporte', '#6b7a90', 'Guarda los pasos listos hasta que un worker esté libre.', 0, 1],
     ['taskbox', 'TaskBox', 'soporte', '#3f7f6b', 'Puerta de los workers: comprueba permisos, asigna cada paso y recibe el resultado.', 1, 1],
-    ['busca', 'Búsqueda y scraping', 'soporte', '#2f94b5', 'Worker de scraping, búsqueda, análisis y conexiones MCP.', 0, 2, 'workers'],
+    ['busca', 'Investigación', 'soporte', '#2f94b5', 'Un solo worker para buscar en la web, hacer scraping de productos, analizar con IA y usar conexiones MCP. Hace un paso por vez.', 0, 2, 'workers'],
     ['imagen', 'Imagen', 'diseno', '#d1406a', 'Worker que genera imágenes.', 1, 2, 'workers'],
     ['video', 'Video', 'diseno', '#c8562c', 'Worker que produce videos.', 2, 2, 'workers'],
     ['publica', 'Publicación', 'marketing', '#8a45c9', 'Worker que prepara y publica en B2B.', 3, 2, 'workers'],
-    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo.', 2, 1],
+    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo. Lo que el Manager no da por bueno espera acá a una persona. Las imágenes y publicaciones de un negocio terminan en esta sala, donde las toma el armado.', 2, 1],
     ['entregas', 'Entregas', 'recepcion', '#239a63', 'Reúne los resultados listos.', 3, 1],
     ['incidencias', 'Incidencias', 'soporte', '#b3384f', 'Reúne las tareas fallidas, con su motivo.', 4, 1],
   ].map(([key, name, role, color, desc, c, r, zone]) => ({ key, name, role, color, label: name, desc, c, r, zone, skills: [] }));
@@ -121,7 +121,6 @@
     return { x: base.x, y: base.y - 48 + bob };
   }
   function paintSign(name) {
-    if (name === byKey.busca.name) name = 'Scraping'; // El nombre completo no se lee en el cartel.
     const board = document.createElement('canvas');
     board.width = 768;
     board.height = 192;
@@ -733,7 +732,7 @@
       sala: room || null, workers_conectados: data?.workers || null, totales: data?.totals || null,
       tareas: list.map(x => ({ id: x.id, tarea: x.label, estado: x.state, agente: x.agent, programacion: x.schedule, skill: x.skill,
         // Todo lo registrado, aunque el muñeco todavía no haya terminado de recorrerlo.
-        recorrido: x.stops.map(({ room: sala, at: hora, text: texto, result: resultado, reason: motivo }) => ({ sala, hora, texto, resultado, motivo })) })),
+        recorrido: x.stops.map(({ room: sala, at: hora, text: texto, result: resultado, reason: motivo, tool: herramienta }) => ({ sala, hora, texto, herramienta: herramienta || null, resultado, motivo })) })),
     }, null, 2);
   }
   const copied = { key: null, ok: true };
@@ -761,6 +760,39 @@
     const selection = getSelection();
     return pressing || (!selection.isCollapsed && $('pcView').contains(selection.anchorNode));
   }
+  // Cambia solo lo que es distinto: lo demás queda en su lugar, así no se pierde un clic ni el foco.
+  function patch(host, wanted) {
+    const before = new Map([...host.children].map(n => [n.dataset.key, n]));
+    wanted.forEach((node, i) => {
+      node.dataset.key = node.dataset.id || node.dataset.copy || node.textContent;
+      node.content = node.innerHTML;
+      const old = before.get(node.dataset.key), use = old && old.content === node.content ? old : node;
+      if (use === node && old && host.children[i] === old) old.replaceWith(node);
+      else if (host.children[i] !== use) host.insertBefore(use, host.children[i] || null);
+    });
+    while (host.children.length > wanted.length) host.lastChild.remove();
+  }
+  // Todo lo que puede hacer una sala, qué se está usando ahora y cómo probarlo.
+  function alternatives(key, offline) {
+    const list = (demo ? demo.tools : tools)?.filter(x => x.room === key);
+    const title = el('h3', null, 'Qué puede hacer esta sala');
+    if (!list) return [title, el('p', null, 'No se pudieron leer las operaciones.')];
+    return [title, ...(offline ? [el('p', null, 'El worker no dio señales en el último minuto: por ahora no puede tomar tareas.')] : []), ...list.map(item => {
+      const used = [...tasks.values()].filter(x => x.stops.slice(0, x.i + (x.courier ? 0 : 1)).some(s => s.tool === item.id));
+      const now = used.filter(x => settled(x) && stopOf(x).tool === item.id && stopOf(x).result === 'active');
+      const card = el('div', 'tool'); card.dataset.id = item.id;
+      const text = el('div'), state = el('span', 'tool-state', now.length ? 'En uso por ' + now.map(x => short(x.id)).join(', ')
+        : item.enabled === false ? 'Conexión desactivada' : item.enabled ? 'Disponible' : 'Sin comprobar');
+      state.dataset.state = now.length ? 'busy' : item.enabled === false ? 'off' : item.enabled ? 'on' : 'unknown';
+      text.append(el('b', null, item.name), el('small', null, item.text + (used.length ? ' Se usó en ' + (used.length === 1 ? '1 tarea.' : used.length + ' tareas.') : '')));
+      card.append(text, state);
+      if (item.operation) {
+        const b = el('button', 'copy', demo ? 'Probar' : 'Iniciar'); b.type = 'button'; b.setAttribute('aria-label', (demo ? 'Probar ' : 'Iniciar ') + item.name);
+        b.onclick = () => { $('pcModal').close(); newTask.open(item.operation); }; card.append(b);
+      }
+      return card;
+    })];
+  }
   function renderPc() {
     const room = byKey[pc.key], board = boards[pc.key] || { tasks: [], here: [] }, offline = data && WORKERS.includes(pc.key) && !data.workers[pc.key];
     $('pcModal').style.setProperty('--room', room.color);
@@ -785,7 +817,7 @@
       d.append(el('summary', null, short(x.id) + ' · ' + x.label + ' · ' + (finished(x) ? { DELIVERED: 'Entregada', FAILED: 'Con error', CANCELLED: 'Cancelada' }[x.state] : where(x))), ol, copyButton(x.id, 'Copiar recorrido', () => report([x])), a);
       return d;
     });
-    const extra = [];
+    const extra = WORKERS.includes(pc.key) ? alternatives(pc.key, offline) : [];
     if (pc.key === 'recepcion' && data?.upcoming.length) extra.push(el('h3', null, 'Próximas programadas'),
       ...data.upcoming.map(u => el('p', null, new Date(u.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + u.label)));
     if (pc.key === 'planner') {
@@ -796,7 +828,7 @@
       if (!demo) { const a = el('a', null, 'Administrar mis skills'); a.href = '/skills'; extra.push(a); }
     }
     if (listed.length) extra.push(copyButton('sala', 'Copiar todas (' + listed.length + ')', () => report(listed, pc.key)));
-    $('pcView').replaceChildren(...extra, el('h3', null, 'Tareas que pasaron por acá'), ...(nodes.length ? nodes : [el('p', null, 'Ninguna tarea en curso ni de las últimas 24 horas pasó por esta sala.')]));
+    patch($('pcView'), [...extra, el('h3', null, 'Tareas que pasaron por acá'), ...(nodes.length ? nodes : [el('p', null, 'Ninguna tarea en curso ni de las últimas 24 horas pasó por esta sala.')])]);
     if (copied.key) paintCopy();
     if (focusedCopy) $('pcView').querySelector('[data-copy="' + focusedCopy + '"]')?.focus({ preventScroll: true });
     else if (focused) $('pcView').querySelector('[data-id="' + focused + '"] summary')?.focus({ preventScroll: true });
@@ -815,7 +847,7 @@
   const BUILTIN = { 'commercial-search': 'compara ofertas de productos y proveedores, con precios y enlaces.', 'business-creation': 'arma un plan de negocio, con costos, permisos y lanzamiento.' };
   const DEMO_SKILLS = Object.entries(BUILTIN).map(([slug, text]) => ({ slug, name: slug, text }));
   const API = '/api/agents/v1';
-  let skills = [], askedSkills = false;
+  let skills = [], tools = null, askedSkills = false;
   async function call(path, options = {}) {
     const response = await fetch(API + path, { credentials: 'same-origin', cache: 'no-store', ...options,
       headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json', 'X-DPIA-Action': 'manage-agents' } : {}), ...options.headers } });
@@ -831,7 +863,7 @@
     } catch (_) { skills = null; }
   }
   const newTask = window.createNewTask({
-    demo: () => !!demo, call,
+    demo: () => demo, call,
     skills: async () => { if (demo) return DEMO_SKILLS; await loadSkills(); return skills || []; },
     launchDemo: choice => { pause(false); launched.add(demo.launch(choice)); clearTimeout(timer); demoTick(); },
     sending: on => { sending = on; },
@@ -852,9 +884,16 @@
     ['mRun', 'mWait', 'mDone', 'mFail'].forEach(id => { $(id).textContent = '–'; });
     $('tasks').replaceChildren(); $('feed').replaceChildren();
   }
-  function setDemo(on) {
+  async function setDemo(on) {
+    let recorded;
+    if (on) {
+      $('demoToggle').disabled = true;
+      try { const response = await fetch($('demoToggle').dataset.source); if (!response.ok) throw new Error('demo'); recorded = await response.json(); }
+      catch (_) { $('notice').textContent = 'No se pudo abrir la demo. Probá de nuevo.'; return; }
+      finally { $('demoToggle').disabled = false; }
+    }
     clearTimeout(timer); run++; loading = false;
-    demo = on ? window.createOfficeDemo() : null;
+    demo = on ? window.createOfficeDemo(recorded) : null;
     clear();
     document.body.classList.toggle('is-demo', on);
     $('demoBanner').hidden = !on; $('newTaskOpen').hidden = !on; $('loadError').hidden = true; $('notice').textContent = '';
@@ -893,7 +932,7 @@
       if (!next) throw new Error('office');
       updatedAt = new Date().toISOString(); version = next.version;
       $('loadError').hidden = true; status('live'); $('newTaskOpen').hidden = false;
-      if (!askedSkills) { askedSkills = true; loadSkills(); }
+      if (!askedSkills) { askedSkills = true; loadSkills(); call('/office/operations').then(found => { tools = found.tools; }).catch(() => {}); }
       if (!next.unchanged) apply(next);
       $('notice').textContent = data.truncated ? 'Tenés muchas tareas abiertas: se dibujan las 40 más recientes. Los totales las cuentan todas.' : '';
     } catch (_) {
