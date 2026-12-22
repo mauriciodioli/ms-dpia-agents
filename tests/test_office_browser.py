@@ -2,6 +2,7 @@
 
 Usa Chromium con las respuestas del servidor controladas. Sin Chromium instalado, se omite.
 """
+import json
 import os
 import shutil
 from threading import Thread
@@ -37,6 +38,19 @@ WATCH = """() => {
 
 
 NEW = '00000009-0000-4000-8000-000000000000'
+
+
+# Centro del muñeco que se sigue: cuerpo dorado con una cara encima (el cartel «Workers» también es dorado).
+FIGURE = """() => {
+  const canvas = document.querySelector('#officeCanvas'), box = canvas.getBoundingClientRect();
+  const {width, height} = canvas, data = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+  const is = (x, y, [r, g, b]) => { const i = 4 * (y * width + x); return Math.abs(data[i] - r) + Math.abs(data[i + 1] - g) + Math.abs(data[i + 2] - b) < 12; };
+  for (let y = 60; y < height - 8; y++) for (let x = 8; x < width - 8; x++) {
+    if (![-4, 0, 4].every(dx => is(x + dx, y, [255, 187, 41]) && is(x + dx, y + 4, [255, 187, 41]))) continue;
+    for (let up = 4; up < 40; up++) if (is(x, y - up, [241, 199, 166])) return [box.x + (x + 2) * box.width / width, box.y + (y + 6) * box.height / height];
+  }
+  return null;
+}"""
 
 
 def job(number, label, route, state='RUNNING'):
@@ -221,10 +235,76 @@ class OfficeMovement(unittest.TestCase):
             self.assertIn('Prueba ' + operation, self.page.locator('#tasks button').first.inner_text())
             self.assertEqual(self.page.locator('#tasks button[aria-pressed=true]').count(), 1)
         self.page.locator('#followText', has_text='Va a').wait_for(timeout=20000)
+        self.page.click('#followPause')
+        still = self.page.inner_text('#feed') + self.page.inner_text('#tasks')
+        self.page.wait_for_timeout(5000)
+        self.assertEqual(self.page.inner_text('#feed') + self.page.inner_text('#tasks'), still)  # La demo entera espera.
         self.page.click('#followStop')
         self.assertTrue(self.page.locator('#follow').is_hidden())
         self.assertEqual(self.page.locator('#tasks button[aria-pressed=true]').count(), 0)
         self.assertEqual((len(self.requests), self.posts), (asked, []))
+        self.assertEqual(self.errors, [])
+
+    def test_pausing_stops_everything_and_allows_checking_step_by_step(self):
+        self.open(job(1, 'Examinar', BASE))
+        self.page.locator('#tasks button', has_text='Examinar').click()
+        self.update(job(1, 'Examinar', BASE + [('taskbox', 'Recibe el resultado'), ('manager', 'Resultado aceptado')]))
+        self.page.locator('#followText', has_text='Va a TaskBox').wait_for(timeout=15000)
+        self.page.mouse.click(*self.page.evaluate(FIGURE))  # Se toca el muñeco sobre el dibujo.
+        self.assertEqual(self.page.inner_text('#followPause'), 'Continuar')
+        note = self.page.inner_text('#followNote')
+        self.assertIn('paso 8 de 9', note)
+        self.assertIn('Agents sigue trabajando', note)
+        self.page.wait_for_timeout(4000)
+        self.assertEqual(self.page.inner_text('#followText'), 'Va a TaskBox')  # No se movió.
+        self.page.mouse.click(*self.page.evaluate(FIGURE))  # Tocarlo otra vez lo deja seguir.
+        self.assertEqual(self.page.inner_text('#followPause'), 'Pausar')
+        self.page.click('#followPause')
+        self.page.click('#followNext')
+        self.assertEqual(self.page.inner_text('#followText'), 'En TaskBox: Recibe el resultado')
+        self.page.click('#followNext')
+        self.assertEqual(self.page.inner_text('#followText'), 'En Manager: Resultado aceptado')
+        self.assertTrue(self.page.locator('#followNext').is_disabled())
+        for _ in range(8):
+            self.page.click('#followPrev')
+        self.assertEqual(self.page.inner_text('#followText'), 'En Recepción: Pedido recibido')
+        self.assertTrue(self.page.locator('#followPrev').is_disabled())
+        self.page.click('#followPause')
+        for _ in range(60):  # Sigue desde ahí, paso por paso.
+            if self.seen('Examinar')[-3:] == ['Recepción', 'Va a Dispatcher', 'Dispatcher']:
+                break
+            self.page.wait_for_timeout(200)
+        else:
+            self.fail(self.seen('Examinar'))
+        self.assertTrue(self.page.locator('#followNote').is_hidden())
+        self.assertEqual(self.errors, [])
+
+    def test_a_route_can_be_copied_as_json_and_the_selection_survives_updates(self):
+        failed = BASE[:-1] + [('busca', 'Paso 1 de 1'), ('incidencias', 'Tarea fallida')]
+        first, second = job(1, 'Primera', failed, 'FAILED'), job(2, 'Segunda', BASE)
+        first['stops'][-1].update(result='error', reason='JOB_DEADLINE_EXCEEDED')
+        # El portapapeles de prueba: se guarda lo que la página quiso copiar.
+        self.page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copiado = text; }}})")
+        self.open(first, second)
+        self.page.locator('#tasks button', has_text='Segunda').click()
+        self.page.click('#followCopy')
+        data = json.loads(self.page.evaluate('window.copiado'))
+        self.assertEqual((data['modo'], [t['id'] for t in data['tareas']]), ('en_vivo', [second['id']]))
+        self.assertEqual(len(data['tareas'][0]['recorrido']), len(BASE))
+        self.assertEqual(self.page.inner_text('#followCopy'), 'Copiado')
+        self.page.click('#followRoute')
+        self.assertIn('Segunda', self.page.locator('.pc-view details').first.inner_text())  # La que se sigue va primera.
+        self.page.locator('.pc-view .copy', has_text='Copiar todas (2)').click()
+        data = json.loads(self.page.evaluate('window.copiado'))
+        self.assertEqual((data['sala'], len(data['tareas'])), ('recepcion', 2))
+        broken = next(t for t in data['tareas'] if t['estado'] == 'FAILED')
+        self.assertEqual(broken['recorrido'][-1]['motivo'], 'JOB_DEADLINE_EXCEEDED')
+        # Lo que se está seleccionando no se borra cuando llegan datos nuevos.
+        self.page.evaluate("getSelection().selectAllChildren(document.querySelector('.pc-view details[open] ol'))")
+        self.update(first, second, job(3, 'Tercera', BASE))
+        self.page.locator('#tasks button', has_text='Tercera').wait_for(state='attached')
+        self.assertIn('Recepción: Pedido recibido', self.page.evaluate('getSelection().toString()'))
+        self.page.evaluate('getSelection().removeAllRanges()')
         self.assertEqual(self.errors, [])
 
 

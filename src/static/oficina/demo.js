@@ -30,6 +30,9 @@ window.createOfficeDemo = () => {
   const EVERY = 16, KEEP = 90;
   // Arranca con trabajo en marcha.
   const began = Date.now() - 70000, mine = [];
+  // En pausa el tiempo de la demo no corre.
+  let stopped = 0, skipped = 0;
+  const time = () => (stopped || Date.now()) - skipped;
 
   function build([label, plan, skill], id, at, now) {
     const stops = [];
@@ -46,10 +49,12 @@ window.createOfficeDemo = () => {
 
   return { launch({ operation, label, skill }) {
     const id = 'd' + String(mine.length + 1).padStart(3, '0') + '-demo';
-    mine.push([[label, FLOWS[operation](skill), skill], id, Date.now()]);
+    mine.push([[label, FLOWS[operation](skill), skill], id, time()]);
     return id;
+  }, pause(on) {
+    if (on) stopped = stopped || Date.now(); else if (stopped) { skipped += Date.now() - stopped; stopped = 0; }
   }, snapshot() {
-    const now = Date.now(), count = Math.floor((now - began) / (EVERY * 1000)) + 1;
+    const now = time(), count = Math.floor((now - began) / (EVERY * 1000)) + 1;
     const all = [...Array.from({ length: count }, (_, n) => build(MODELS[n % MODELS.length], String(n + 1).padStart(4, '0') + '-demo', began + n * EVERY * 1000, now)),
       ...mine.map(([model, id, at]) => build(model, id, at, now))], open = all.filter(job => !job.ended);
     const waiting = open.filter(job => job.stops[job.stops.length - 1].room === 'cola').length;
