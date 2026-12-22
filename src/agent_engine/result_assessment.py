@@ -21,7 +21,13 @@ REASONS = {'BUSINESS_CONTENT_PREPARED':'El borrador cumple el formato de prepara
            'SEARCH_NO_MATCH':'La búsqueda terminó sin coincidencias para los criterios solicitados.',
            'RESULT_OBJECTIVE_NOT_SATISFIED':'Los resultados no satisfacen los criterios de la solicitud.',
            'BUSINESS_RELATIONSHIPS_PERSISTED':'Las relaciones de productos, insumos y proveedores quedaron registradas en Business y se verificaron leyéndolas de nuevo.',
-           'BUSINESS_BUDGET_PERSISTED':'El presupuesto comercial quedó guardado en Business y se verificó leyéndolo de nuevo.'}
+           'BUSINESS_BUDGET_PERSISTED':'El presupuesto comercial quedó guardado en Business y se verificó leyéndolo de nuevo.',
+           'BUSINESS_CATALOG_PREPARED':'El borrador del catálogo cumple el formato y queda pendiente de revisión.',
+           'BUSINESS_CATALOG_IMAGES_READY':'Cada elemento del catálogo tiene su imagen.',
+           'BUSINESS_CATALOG_PERSISTED':'El catálogo quedó guardado en el micrositio con todos sus elementos.'}
+# The Manager only accepts these after checking the outcome itself, so no human review is pending.
+CHECKED = frozenset({'BUSINESS_RELATIONSHIPS_PERSISTED', 'BUSINESS_BUDGET_PERSISTED',
+                     'BUSINESS_CATALOG_IMAGES_READY', 'BUSINESS_CATALOG_PERSISTED'})
 ERRORS = {'DISPATCH_DEADLINE_EXCEEDED':'El trabajo no pudo iniciarse antes de su fecha u hora límite.',
           'JOB_DEADLINE_EXCEEDED':'La ejecución superó su fecha u hora límite.',
           'TASK_ATTEMPT_BUDGET_EXCEEDED':'Se agotó el límite de intentos permitido para completar la tarea.'}
@@ -38,8 +44,7 @@ def classification(job, payload):
     explanation = semantic.get('reason') if reason.startswith('MANAGER_SEMANTIC_') else None
     if reason == 'PARTIAL_JOB_RESULTS': category = 'PARTIAL'
     elif reason == 'SEARCH_NO_MATCH': category = 'NO_MATCH'
-    elif reason in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','VIDEO_COMPLETED','SCRIPT_ADJUSTED',
-                    'BUSINESS_RELATIONSHIPS_PERSISTED','BUSINESS_BUDGET_PERSISTED'):
+    elif reason in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','VIDEO_COMPLETED','SCRIPT_ADJUSTED') or reason in CHECKED:
         category = 'SATISFIED'
     elif reason == 'MANAGER_SEMANTIC_REJECT':
         category = 'INSUFFICIENT_EVIDENCE' if semantic.get('missing_information') else 'DIVERGENT'
@@ -54,10 +59,10 @@ def classification(job, payload):
 
 
 def _corrected(assessment):
-    """Operation 13 results stored before BUSINESS_RELATIONSHIPS_PERSISTED had its own category."""
-    if assessment.get('reason_code')=='BUSINESS_RELATIONSHIPS_PERSISTED' and assessment.get('result_classification')!='SATISFIED':
+    """Results stored before their checked reason had its own category."""
+    if assessment.get('reason_code') in CHECKED and assessment.get('result_classification')!='SATISFIED':
         return {**assessment,'result_classification':'SATISFIED','review_required':False,
-                'classification_reason':REASONS['BUSINESS_RELATIONSHIPS_PERSISTED']}
+                'classification_reason':REASONS[assessment['reason_code']]}
     return assessment
 
 
