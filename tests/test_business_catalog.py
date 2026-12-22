@@ -354,8 +354,10 @@ def test_persist_catalog_rejects_a_mismatched_b2b_response():
             raise AssertionError('persist accepted a mismatched response')
 
 
+# The parts of a business are already delivered by the Dispatcher when B2B asks for the next stage.
+@pytest.mark.parametrize('part_state', ['REVIEWING', 'DELIVERED'])
 @pytest.mark.parametrize('product_count', [2, 4])
-def test_catalog_chain_end_to_end_offline(product_count):
+def test_catalog_chain_end_to_end_offline(product_count, part_state):
     database = create_engine('sqlite://')
     now = now_utc().replace(microsecond=0)
     owner = 42
@@ -413,7 +415,7 @@ def test_catalog_chain_end_to_end_offline(product_count):
             definition={**definition, 'business_content_parent': schedule_id, 'business_operation_id': operation}))
         conn.execute(insert(m.jobs).values(id=child_job, owner_id=owner, agent_id=agent_id,
             schedule_id=child_schedule, idempotency_key=f'child-{operation}-{child_job[:8]}', request_hash='b' * 64,
-            correlation_id=str(uuid4()), state='REVIEWING', priority=0, revision=1, agent_revision=1,
+            correlation_id=str(uuid4()), state=part_state, priority=0, revision=1, agent_revision=1,
             request_snapshot=definition['request'], configuration_snapshot={
                 'manager_latest_decision': decision, 'manager_decisions': {child_task: decision}},
             created_at=now, updated_at=now))

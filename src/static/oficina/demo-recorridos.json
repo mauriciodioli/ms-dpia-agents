@@ -2040,13 +2040,9 @@
   {
    "operacion": "imagen",
    "resultado": "bien",
-   "estado": "REVIEWING",
+   "estado": "DELIVERED",
    "skill": null,
-   "espera": {
-    "text": "Es una parte del armado de un negocio: lo usa DPIA B2B y no se entrega por separado.",
-    "title": "Resultado listo para el negocio",
-    "who": "b2b"
-   },
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -2190,8 +2186,22 @@
     },
     {
      "sala": "revision",
-     "texto": "Resultado listo para el negocio",
-     "resultado": "waiting",
+     "texto": "Comprueba si se puede entregar",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Entregada a DPIA B2B",
+     "resultado": "done",
      "motivo": null,
      "herramienta": null
     }
@@ -2449,13 +2459,9 @@
   {
    "operacion": "publicacion",
    "resultado": "bien",
-   "estado": "REVIEWING",
+   "estado": "DELIVERED",
    "skill": null,
-   "espera": {
-    "text": "Es una parte del armado de un negocio: lo usa DPIA B2B y no se entrega por separado.",
-    "title": "Resultado listo para el negocio",
-    "who": "b2b"
-   },
+   "espera": null,
    "recorrido": [
     {
      "sala": "recepcion",
@@ -2529,8 +2535,22 @@
     },
     {
      "sala": "revision",
-     "texto": "Resultado listo para el negocio",
-     "resultado": "waiting",
+     "texto": "Comprueba si se puede entregar",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "dispatcher",
+     "texto": "Autorizó la entrega directa",
+     "resultado": "done",
+     "motivo": null,
+     "herramienta": null
+    },
+    {
+     "sala": "entregas",
+     "texto": "Entregada a DPIA B2B",
+     "resultado": "done",
      "motivo": null,
      "herramienta": null
     }

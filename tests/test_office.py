@@ -11,7 +11,7 @@ from flask import Flask
 from sqlalchemy import event, func, select, text, update
 
 from agent_engine import init_app, models as m, office
-from agent_engine.auth import now_utc
+from agent_engine.auth import Principal, SCOPES, now_utc
 from agent_engine import integration_models
 from agent_engine.demo_handler import demo_handlers
 from agent_engine.dispatcher import Dispatcher
@@ -270,6 +270,8 @@ class Endpoint(unittest.TestCase):
     # --- Después de la revisión, con el Reviewer y el Dispatcher reales ---
     def reviewed(self, evidence='UNVERIFIED', assessment=None, tool='dpia.amazon.search', **job):
         """Un trabajo terminado, tal como lo deja el Manager al pasar a revisión."""
+        # MySQL redondea la hora de entrega hasta un segundo adelante: acá ya se cumplió.
+        job.setdefault('deliver_not_before', None)
         job_id = self.submit()
         payload = {'schema_version': 'agents.result.v1', 'summary': 'x', 'findings': [], 'sources': [], 'warnings': [], 'items': []}
         with self.engine.begin() as conn:
@@ -350,13 +352,61 @@ class Endpoint(unittest.TestCase):
         shown = next(x for x in self.look()['jobs'] if x['id'] == other)
         self.assertEqual((rooms(shown['stops'])[-2:], shown['stops'][-1]['reason']), (['revision', 'incidencias'], 'NO_SIRVE'))
 
-    def test_business_parts_and_tasks_without_automatic_delivery_say_so(self):
-        business = self.reviewed(tool='dpia.business.image', snapshot={'business_operation_id': 35})
+    def part(self, decision='ACCEPT', **options):
+        snapshot = {'business_operation_id': 35, 'manager_latest_decision': {'decision': decision, 'reason': 'X'}}
+        return self.reviewed(tool='dpia.business.image', snapshot=snapshot, **options)
+
+    def test_the_dispatcher_delivers_the_parts_of_a_business_to_b2b(self):
+        # Un borrador que figura para revisar también se entrega: se revisa en B2B.
+        job = self.part(assessment={'review_required': True, 'classification_reason': 'Borrador'})
+        shown, _ = self.now()
+        self.assertEqual((shown['state'], shown['hold']['who']), ('REVIEWING', 'dispatcher'))
+        with patch('agent_engine.product_reconciliation.service.reconcile_delivered') as news:
+            self.tick()
+            news.assert_not_called()  # No es una novedad de productos.
+        shown, totals = self.now()
+        self.assertEqual((shown['state'], shown['hold'], totals['reviewing'], totals['delivered']), ('DELIVERED', None, 0, 1))
+        self.assertEqual([(s['room'], s['text']) for s in shown['stops'][-3:]], [('revision', 'Comprueba si se puede entregar'),
+            ('dispatcher', 'Autorizó la entrega directa'), ('entregas', 'Entregada a DPIA B2B')])
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(m.deliveries.c.state).where(m.deliveries.c.job_id == job)).scalars().all(), ['DELIVERED'])
+        self.tick()  # Otra vuelta no la entrega dos veces.
+        with patch('agent_engine.repository.now_utc', lambda: now_utc() + timedelta(seconds=5)):
+            self.assertEqual(self.client.get(f'/api/agents/v1/jobs/{job}/result').status_code, 200)
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(func.count()).select_from(m.deliveries)).scalar(), 1)
+
+    def test_a_delivered_budget_keeps_its_readable_result(self):
+        from agent_engine.repository import ReadRepository
+        from agent_engine.result_channels import project
+        job = self.reviewed(tool='mcp.budget', snapshot={'business_operation_id': 18, 'business_budget': {'verified': {'publication_id': 1521, 'productos': 2, 'moneda': 'MXN'}},
+                                                         'manager_latest_decision': {'decision': 'ACCEPT', 'reason': 'BUSINESS_BUDGET_PERSISTED'}})
+        self.tick()
+        with self.engine.connect() as conn, patch('agent_engine.repository.now_utc', lambda: now_utc() + timedelta(seconds=5)):
+            repo = ReadRepository(conn, Principal(99, 'SESSION', '99', SCOPES, True, frozenset()))
+            shown = project(conn, repo, repo.job(job))
+        self.assertEqual((shown['job_status'], shown['delivery_kind']), ('DELIVERED', 'INFORMATIONAL'))
+        self.assertIn('Presupuesto guardado en Business para la publicación 1521', shown['result']['summary'])
+
+    def test_a_business_part_that_was_not_accepted_or_is_damaged_is_not_delivered(self):
+        refused, damaged, rejected, good = self.part('REJECT'), self.part(), self.part(), self.part()
+        with self.engine.begin() as conn:
+            conn.execute(update(m.tasks).where(m.tasks.c.job_id == damaged).values(output={'roto': True}))
+            row = conn.execute(select(m.jobs.c.configuration_snapshot).where(m.jobs.c.id == damaged)).scalar_one()
+            conn.execute(update(m.jobs).where(m.jobs.c.id == damaged).values(configuration_snapshot={**row, 'canonical_result_version': 1}))
+            row = conn.execute(select(m.jobs.c.configuration_snapshot).where(m.jobs.c.id == rejected)).scalar_one()
+            result = row['result_assessment']['result_id']
+            conn.execute(update(m.jobs).where(m.jobs.c.id == rejected).values(configuration_snapshot={**row, 'result_reviews': {
+                result: {'result_id': result, 'decision': 'REJECTED', 'reason': '', 'reviewed_at': '2026-12-22T10:00:00Z', 'reviewed_by': '99'}}}))
+        self.tick()
+        states = {x['id']: x['state'] for x in self.look()['jobs']}
+        self.assertEqual([states[x] for x in (refused, damaged, rejected, good)], ['REVIEWING', 'REVIEWING', 'REVIEWING', 'DELIVERED'])
+
+    def test_tasks_without_automatic_delivery_say_so(self):
         manual = self.reviewed(tool='openai.analysis')
         later = self.reviewed(deliver_not_before=now_utc() + timedelta(hours=1))
         self.tick()
         held = {x['id']: (x['state'], x['hold']['who'], x['hold']['title']) for x in self.look()['jobs']}
-        self.assertEqual(held[business][1:], ('b2b', 'Resultado listo para el negocio'))
         self.assertEqual(held[manual], ('REVIEWING', 'nobody', 'Terminó, sin entrega automática'))
         self.assertEqual(held[later], ('REVIEWING', 'dispatcher', 'Espera la entrega'))
 

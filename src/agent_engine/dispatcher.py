@@ -140,7 +140,8 @@ class Dispatcher:
             expected_revision=row['revision'], target=target,
             actor_id=principal.actor_id if principal else 'dispatcher',
             actor_type=principal.kind if principal else 'SYSTEM', reason_code=reason, now=self.now)
-        if target == 'DELIVERED':
+        # The parts of a business are not product offers for the owner's news list.
+        if target == 'DELIVERED' and (row.get('configuration_snapshot') or {}).get('business_operation_id') is None:
             from .product_reconciliation.service import reconcile_delivered
             reconcile_delivered(self.conn,row['owner_id'],row['agent_id'],row['id'])
         return revision
@@ -570,6 +571,7 @@ class Dispatcher:
                 or_(
                     (m.jobs.c.schedule_id.is_not(None) & m.jobs.c.legacy_task_id.is_not(None)),
                     m.jobs.c.configuration_snapshot['canonical_result_version'].as_integer()==1,
+                    m.jobs.c.configuration_snapshot['business_operation_id'].as_integer().is_not(None),
                     select(m.tasks.c.id).where(m.tasks.c.owner_id == m.jobs.c.owner_id,
                         m.tasks.c.job_id == m.jobs.c.id, or_(m.tasks.c.tool_id == 'dpia.amazon.search', m.tasks.c.tool_id.like('mcp.%'))).exists()))
             .order_by(m.jobs.c.priority.desc(), m.jobs.c.id).limit(limit)
