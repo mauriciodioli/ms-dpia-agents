@@ -1,7 +1,8 @@
-"""Oficina de Agents: por qué salas pasó cada tarea del usuario. Solo lectura.
+"""Oficina de Agents: por qué salas pasó cada tarea del usuario y cómo iniciar una nueva.
 
-Todo sale de los registros que el motor ya guarda (ae_events, ae_attempts, ae_tasks,
-ae_workers). No se escribe nada y no se muestra nada que no esté registrado.
+El recorrido sale de los registros que el motor ya guarda (ae_events, ae_attempts, ae_tasks,
+ae_usage, ae_workers): no se muestra nada que no esté registrado. Iniciar una tarea usa los
+mismos caminos que ya existen en Agents, con sus permisos, límites y control de duplicados.
 """
 from collections import defaultdict
 from datetime import timedelta
@@ -15,8 +16,8 @@ from sqlalchemy import func, select
 
 from utils.db_session import get_db_session
 from . import models as m
-from .api import api, arguments
-from .auth import authenticate, now_utc
+from .api import api, arguments, json_body
+from .auth import authenticate, now_utc, require_session_write
 from .contracts import API_VERSION, iso
 from .errors import EngineError
 from .repository import ReadRepository
@@ -44,11 +45,15 @@ def worker_room(tool_id):
     return CAPABILITY_ROOM.get(TOOL_CAPABILITY.get(tool_id), 'busca')
 
 
-def build_stops(job, events, tasks, attempts):
+def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reasoning=False):
     """Reconstruye el recorrido en orden.
 
     Las fechas se guardan en segundos, unas truncadas y otras redondeadas, así que no
     alcanzan para ordenar: cada intento se ubica después del evento que lo puso en la cola.
+
+    Orden del motor: Dispatcher.submit -> ExecutionManager.prepare -> Planner (solo si el
+    pedido no traía pasos) -> Dispatcher guarda -> cola -> TaskBox asigna -> worker ->
+    TaskBox recibe -> ExecutionManager.advance -> más pasos, o Dispatcher.complete_result.
     """
     steps = {task['id']: task for task in tasks}
     pending = sorted(attempts, key=lambda a: (a['started_at'], steps[a['task_id']]['position'], a['number']))
@@ -66,9 +71,11 @@ def build_stops(job, events, tasks, attempts):
         attempt = pending.pop(0)
         task = steps[attempt['task_id']]
         result = {'RUNNING': 'active', 'COMPLETED': 'done', 'DEFERRED': 'waiting'}.get(attempt['state'], 'error')
-        add(worker_room(task['tool_id']), attempt['started_at'],
-            f"Paso {task['position'] + 1} de {len(steps)}", result, attempt['error_code'])
+        number = f"paso {task['position'] + 1} de {len(steps)}"
+        add('taskbox', attempt['started_at'], f'Autoriza y asigna el {number}')
+        add(worker_room(task['tool_id']), attempt['started_at'], number.capitalize(), result, attempt['error_code'])
         if attempt['state'] == 'COMPLETED':
+            add('taskbox', attempt['finished_at'] or attempt['started_at'], f'Recibe el resultado del {number}')
             add('manager', attempt['finished_at'] or attempt['started_at'], 'Evalúa el resultado del paso')
 
     def queue(at, text):
@@ -85,11 +92,17 @@ def build_stops(job, events, tasks, attempts):
             place()
         if kind == 'CREATED':
             add('recepcion', at, 'Llegó la hora programada' if job['schedule_id'] else 'Pedido recibido')
-            add('planner', at, 'Plan listo: 1 paso' if len(steps) == 1 else f'Plan listo: {len(steps)} pasos')
+            add('dispatcher', at, 'Recibió y validó el pedido')
+            add('manager', at, 'Preparó la ejecución')
+            if planned:
+                total = '1 paso' if len(steps) == 1 else f'{len(steps)} pasos'
+                add('planner', at, f'Armó un plan de {total}' + (f' con la skill {skill}' if skill else ''))
+                add('manager', at, 'Recibió el plan')
+            add('dispatcher', at, 'Validó y guardó la tarea')
         elif kind == 'SCHEDULED':
             add('dispatcher', at, 'Espera su hora de inicio')
         elif kind == 'QUEUED':
-            add('dispatcher', at, 'Tarea autorizada')
+            add('dispatcher', at, 'Autorizó y encoló la tarea')
             queue(at, 'Espera un worker libre')
         elif kind == 'MANAGER_CONTINUE':
             add('manager', at, 'Paso aceptado, sigue el próximo')
@@ -101,12 +114,14 @@ def build_stops(job, events, tasks, attempts):
         elif kind == 'REVIEWING':
             add('manager', at, 'El resultado necesita revisión' if reason == 'MANAGER_RESULT_REQUIRES_REVIEW'
                 else 'Resultado aceptado')
+            add('dispatcher', at, 'Guardó el resultado final')
             add('revision', at, 'Se revisa el resultado')
         elif kind == 'APPROVED':
             add('revision', at, 'Resultado aprobado')
         elif kind == 'CORRECTION_REQUIRED':
             add('revision', at, 'Necesita una corrección', 'error', reason)
         elif kind == 'READY_FOR_DELIVERY':
+            add('dispatcher', at, 'Autorizó la entrega')
             add('entregas', at, 'Lista para entregar')
         elif kind == 'DELIVERED':
             add('entregas', at, 'Tarea entregada')
@@ -121,6 +136,8 @@ def build_stops(job, events, tasks, attempts):
 
     if stops and job['state'] not in TERMINAL and stops[-1]['result'] == 'done':
         last = stops[-1]
+        if reasoning and last['room'] == 'manager':
+            last['text'] = 'Evalúa el resultado con IA'
         waiting = last['room'] in ('dispatcher', 'cola', 'entregas') or job['state'] == 'APPROVED'
         last['result'] = 'waiting' if waiting else 'active'
     return stops
@@ -137,7 +154,9 @@ def snapshot(session, principal, now):
     repo, since = ReadRepository(session, principal), now - timedelta(hours=24)
     columns = [m.jobs.c[name] for name in ('id', 'agent_id', 'schedule_id', 'legacy_task_id', 'state', 'created_at')]
     columns += [m.jobs.c.request_snapshot['objective'].as_string().label('objective'),
-                m.jobs.c.request_snapshot['instructions'].as_string().label('instructions')]
+                m.jobs.c.request_snapshot['instructions'].as_string().label('instructions'),
+                m.jobs.c.configuration_snapshot['planning_skill']['id'].as_string().label('skill'),
+                m.jobs.c.configuration_snapshot['manager_pending']['task_id'].as_string().label('reasoning')]
     active = session.execute(select(*columns).where(repo.job_filter(), m.jobs.c.state.not_in(TERMINAL))
         .order_by(m.jobs.c.created_at.desc(), m.jobs.c.id).limit(ACTIVE_LIMIT)).mappings().all()
     finished = session.execute(select(*columns).where(repo.job_filter(), m.jobs.c.state.in_(TERMINAL),
@@ -153,6 +172,7 @@ def snapshot(session, principal, now):
     ids = [row['id'] for row in rows]
 
     events, tasks, attempts, names = defaultdict(list), defaultdict(list), defaultdict(list), {}
+    planned = set()
     if ids:
         owner = principal.owner_id
         for row in session.execute(select(m.events.c.job_id, m.events.c.sequence, m.events.c.type,
@@ -167,6 +187,10 @@ def snapshot(session, principal, now):
                 .join(m.tasks, (m.tasks.c.id == m.attempts.c.task_id) & (m.tasks.c.owner_id == m.attempts.c.owner_id))
                 .where(m.attempts.c.owner_id == owner, m.tasks.c.job_id.in_(ids))).mappings():
             attempts[row['job_id']].append(row)
+        # El Planner deja su consumo registrado en el mismo instante en que se guarda la tarea.
+        planned = set(session.execute(select(m.usage.c.job_id).join(m.jobs, (m.jobs.c.id == m.usage.c.job_id)
+            & (m.jobs.c.owner_id == m.usage.c.owner_id)).where(m.usage.c.owner_id == owner, m.usage.c.job_id.in_(ids),
+            m.usage.c.created_at <= m.jobs.c.created_at)).scalars())
         legacy = {row['legacy_task_id'] for row in rows if row['legacy_task_id'] is not None}
         if legacy:
             from services.agent_configuration import agentes, tareas
@@ -186,8 +210,10 @@ def snapshot(session, principal, now):
 
     return {
         'jobs': [{'id': row['id'], 'agent_id': row['agent_id'], 'state': row['state'],
-                  'label': job_label(row, names),
-                  'stops': build_stops(row, events[row['id']], tasks[row['id']], attempts[row['id']])} for row in rows],
+                  'label': job_label(row, names), 'schedule_id': row['schedule_id'], 'skill': row['skill'],
+                  'stops': build_stops(row, events[row['id']], tasks[row['id']], attempts[row['id']],
+                                       planned=row['id'] in planned, skill=row['skill'],
+                                       reasoning=row['reasoning'] is not None)} for row in rows],
         'totals': {'active': sum(open_counts.values()) - open_counts.get('QUEUED', 0) - open_counts.get('SCHEDULED', 0),
                    'waiting': open_counts.get('QUEUED', 0) + open_counts.get('SCHEDULED', 0),
                    'delivered': done_counts.get('DELIVERED', 0),
@@ -199,6 +225,14 @@ def snapshot(session, principal, now):
     }
 
 
+def office_user(session, scope):
+    principal = authenticate(session)
+    if principal.kind != 'SESSION':
+        raise EngineError('session_required', 403)
+    principal.require(scope)
+    return principal
+
+
 @api.get('/office')
 def office_snapshot():
     """La página pregunta cada pocos segundos: se comparte la respuesta por usuario y,
@@ -206,10 +240,7 @@ def office_snapshot():
     arguments({'version'})
     with get_db_session() as session:
         # El permiso se comprueba en cada pedido; solo se comparten los datos.
-        principal = authenticate(session)
-        if principal.kind != 'SESSION':
-            raise EngineError('session_required', 403)
-        principal.require('jobs:read')
+        principal = office_user(session, 'jobs:read')
         key = (id(current_app._get_current_object()), principal.owner_id)
         with _cache_lock:
             cached = _cache.get(key)
@@ -225,3 +256,62 @@ def office_snapshot():
     if request.args.get('version') == version:
         return jsonify(api_version=API_VERSION, version=version, unchanged=True)
     return jsonify(api_version=API_VERSION, version=version, unchanged=False, **data)
+
+
+@api.get('/office/operations')
+def office_operations():
+    """Qué puede iniciar el usuario desde la oficina. No llama a ningún proveedor."""
+    from services.agent_configuration import agentes, tareas
+    from .integrations import BY_PROVIDER, active_reasoning_provider
+    from .owner_identity import owner_email
+    from .pause_control import pause_state
+    from .provider_access import can_use
+    arguments()
+    with get_db_session() as session:
+        principal = office_user(session, 'jobs:create')
+        repo, agents, videos = ReadRepository(session, principal), [], []
+        reasoner = BY_PROVIDER[active_reasoning_provider(session.connection())]
+        rows = session.execute(select(m.agents).where(repo.agent_filter(), m.agents.c.configuration_state == 'ENABLED')
+            .order_by(m.agents.c.updated_at.desc(), m.agents.c.id).limit(20)).mappings().all()
+        usable = [row for row in rows if not any(pause_state(session, row).values())]
+        for row in usable:
+            name = row['name']
+            if row['legacy_agent_id'] is not None:
+                try:
+                    name = owner_email(session, row['owner_id'])
+                except EngineError:
+                    pass  # Sin correo válido alcanza con el nombre guardado.
+            agents.append({'id': row['id'], 'name': name, 'limits': row['limits'],
+                           'scraping': can_use(session, row, 'dpia-scraper'), 'planning': can_use(session, row, reasoner)})
+        linked = [row['legacy_agent_id'] for row in usable if row['legacy_agent_id'] is not None]
+        if linked:
+            for task in session.execute(select(tareas.c.id, tareas.c.nombre).join(agentes, agentes.c.id == tareas.c.agente_id)
+                    .where(agentes.c.usuario_id == principal.owner_id, tareas.c.agente_id.in_(linked),
+                           tareas.c.tipo == 'VIDEO_GENERAR', tareas.c.habilitada.is_(True),
+                           tareas.c.parametros['_deleted_at'].as_string().is_(None))
+                    .order_by(tareas.c.id.desc()).limit(50)).mappings():
+                videos.append({'id': task['id'], 'name': task['nombre'] or 'Video sin nombre'})
+    schema = default_registry().tools['dpia.amazon.search'].input_schema['properties']
+    return jsonify(api_version=API_VERSION, agents=agents, videos=videos, countries=schema['country']['enum'])
+
+
+@api.post('/office/videos/<int:task_id>/run')
+def office_run_video(task_id):
+    """Ejecuta ahora un video ya configurado, con las mismas reglas que usa DPIA B2B."""
+    from services.agent_configuration import agentes, tareas
+    from .immediate_tasks import schedule_now
+    arguments()
+    body = json_body()
+    if set(body) != {'request_id'}:
+        raise EngineError('invalid_contract')
+    with get_db_session() as session:
+        principal = office_user(session, 'jobs:create')
+        require_session_write(principal, 'manage-agents')
+        principal.require('rest:write')
+        source = session.execute(select(tareas.c.agente_id).join(agentes, agentes.c.id == tareas.c.agente_id).where(
+            tareas.c.id == task_id, agentes.c.usuario_id == principal.owner_id)).scalar()
+        if source is None:
+            raise EngineError('task_not_found', 404)
+        result = schedule_now(session.connection(), {'operation': 'run_existing_task_now', 'owner_id': principal.owner_id,
+            'source_agent_id': source, 'task_id': task_id, 'request_id': body['request_id']})
+    return jsonify(api_version=API_VERSION, schedule_id=result['schedule']['id'], replayed=result['replayed']), 202

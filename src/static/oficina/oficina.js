@@ -14,20 +14,22 @@
     y: unit / 2 * (gx * Math.sin(angle) + gy * Math.cos(angle)) - z
   } : ({ x: (gx - gy) * TW / 2, y: (gx + gy) * TH / 2 - z });
   // `role` solo elige la decoración que ya existe en la escena de B2B.
+  // Los tres últimos datos: columna, fila y sector. El recorrido es el del motor, ver docs/oficina.md.
   const ROOMS = [
-    ['recepcion', 'Recepción', 'recepcion', '#8b7bb8', 'Recibe los pedidos y las tareas programadas.'],
-    ['planner', 'Planner', 'auditoria', '#d99a1c', 'Divide el pedido en pasos y elige qué herramienta usa cada uno.'],
-    ['dispatcher', 'Dispatcher', 'recepcion', '#5c3fb8', 'Comprueba permisos y límites, y autoriza la tarea.'],
-    ['cola', 'Cola', 'soporte', '#6b7a90', 'Guarda los pasos listos hasta que un worker esté libre.'],
-    ['busca', 'Búsqueda', 'soporte', '#2f94b5', 'Worker de búsqueda, análisis y conexiones MCP.'],
-    ['imagen', 'Imagen', 'diseno', '#d1406a', 'Worker que genera imágenes.'],
-    ['video', 'Video', 'diseno', '#c8562c', 'Worker que produce videos.'],
-    ['publica', 'Publicación', 'marketing', '#8a45c9', 'Worker que prepara y publica en B2B.'],
-    ['manager', 'Manager', 'gerencia', '#4a3ea8', 'Evalúa cada paso: sigue con el próximo, da por bueno el resultado o lo rechaza.'],
-    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo.'],
-    ['entregas', 'Entregas', 'recepcion', '#239a63', 'Reúne los resultados listos.'],
-    ['incidencias', 'Incidencias', 'soporte', '#b3384f', 'Reúne las tareas fallidas, con su motivo.'],
-  ].map(([key, name, role, color, desc]) => ({ key, name, role, color, label: name, desc, skills: [] }));
+    ['recepcion', 'Recepción', 'recepcion', '#8b7bb8', 'Recibe los pedidos y las tareas programadas. Desde acá se inicia una tarea nueva.', 0, 0],
+    ['dispatcher', 'Dispatcher', 'recepcion', '#5c3fb8', 'Recibe y valida cada pedido, guarda la tarea, la encola, registra el resultado final y autoriza la entrega.', 1, 0],
+    ['manager', 'Manager', 'gerencia', '#4a3ea8', 'Prepara la ejecución y evalúa cada paso: sigue con el próximo, da por bueno el resultado o lo rechaza. A veces usa IA para decidir.', 2, 0],
+    ['planner', 'Planner', 'auditoria', '#d99a1c', 'Arma los pasos cuando el pedido no los trae. Puede guiarse con una skill.', 3, 0],
+    ['cola', 'Cola', 'soporte', '#6b7a90', 'Guarda los pasos listos hasta que un worker esté libre.', 0, 1],
+    ['taskbox', 'TaskBox', 'soporte', '#3f7f6b', 'Puerta de los workers: comprueba permisos, asigna cada paso y recibe el resultado.', 1, 1],
+    ['busca', 'Búsqueda y scraping', 'soporte', '#2f94b5', 'Worker de scraping, búsqueda, análisis y conexiones MCP.', 0, 2, 'workers'],
+    ['imagen', 'Imagen', 'diseno', '#d1406a', 'Worker que genera imágenes.', 1, 2, 'workers'],
+    ['video', 'Video', 'diseno', '#c8562c', 'Worker que produce videos.', 2, 2, 'workers'],
+    ['publica', 'Publicación', 'marketing', '#8a45c9', 'Worker que prepara y publica en B2B.', 3, 2, 'workers'],
+    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo.', 2, 1],
+    ['entregas', 'Entregas', 'recepcion', '#239a63', 'Reúne los resultados listos.', 3, 1],
+    ['incidencias', 'Incidencias', 'soporte', '#b3384f', 'Reúne las tareas fallidas, con su motivo.', 4, 1],
+  ].map(([key, name, role, color, desc, c, r, zone]) => ({ key, name, role, color, label: name, desc, c, r, zone, skills: [] }));
   const byKey = Object.fromEntries(ROOMS.map(r => [r.key, r]));
   const state = { mode: 'agents', office: { rooms: ROOMS }, selected: null, focusIndex: 0, active: {}, layout: [], unread: {},
     view: { scale: 1, ox: 0, oy: 0 }, hoverChat: null, hoverBoard: null, keyNav: false };
@@ -55,7 +57,7 @@
     if (!state.layout.length) return;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const box of state.layout) {
-      for (const [gx, gy, z] of [[box.x0, box.y0, use3D ? 116 : WALL + 30], [box.x1, box.y0, use3D ? 110 : WALL], [box.x0, box.y1, use3D ? 110 : WALL], [box.x1, box.y1, -34]]) {
+      for (const [gx, gy, z] of [[box.x0, box.y0, use3D ? 116 : WALL + 30], [box.x1, box.y0, use3D ? 110 : WALL], [box.x0, box.y1, use3D ? 110 : WALL], [box.x1, box.y1, box.room.zone ? -58 : -34]]) {
         const p = iso(gx, gy, z);
         minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
       }
@@ -117,6 +119,7 @@
     return { x: base.x, y: base.y - 48 + bob };
   }
   function paintSign(name) {
+    if (name === byKey.busca.name) name = 'Scraping'; // El nombre completo no se lee en el cartel.
     const board = document.createElement('canvas');
     board.width = 768;
     board.height = 192;
@@ -411,7 +414,7 @@
   function computeLayout() {
     narrow = canvas.getBoundingClientRect().width < 600;
     state.layout = ROOMS.map((room, i) => {
-      const c = narrow ? Math.ceil(i / 2) : i % 4, r = narrow ? Math.floor(i / 2) : Math.floor(i / 4), x0 = c * (ROOM + GAP), y0 = r * (ROOM + GAP);
+      const c = narrow ? Math.ceil(i / 2) : room.c, r = narrow ? Math.floor(i / 2) : room.r, x0 = c * (ROOM + GAP), y0 = r * (ROOM + GAP);
       return { room, c, r, x0, y0, x1: x0 + ROOM, y1: y0 + ROOM };
     }).sort((a, b) => (a.c + a.r) - (b.c + b.r) || a.c - b.c);
     fit();
@@ -430,6 +433,8 @@
   const LANE = { waiting: 0, active: 1, error: 2, done: 3 };
   const WORKERS = ['busca', 'imagen', 'video', 'publica'];
   const tasks = new Map(), marks = new Map(), flash = {};
+  const launched = new Set();
+  let sending = false;
   let boards = {}, data = null, version = '', updatedAt = null, timer = null, loading = false, signedOut = false;
   // Con la demo abierta no se consulta a Agents. `run` descarta la respuesta que llegue de un modo anterior.
   let demo = null, run = 0;
@@ -451,7 +456,9 @@
       const task = tasks.get(job.id);
       if (task) { Object.assign(task, { label: job.label, state: job.state, stops: job.stops, i: Math.min(task.i, job.stops.length - 1) }); continue; }
       tasks.set(job.id, { id: job.id, agent: job.agent_id, label: job.label, state: job.state, stops: job.stops,
-        i: job.stops.length - 1, since: now, courier: null });
+        skill: job.skill,
+        // Solo la que se inició en esta página se sigue desde Recepción: acaba de ocurrir.
+        i: !reduceMotion.matches && (launched.delete(job.id) || launched.delete(job.schedule_id)) ? 0 : job.stops.length - 1, since: now, courier: null });
     }
     for (const id of tasks.keys()) if (!seen.has(id)) tasks.delete(id);
     refresh();
@@ -493,9 +500,11 @@
       if (working) active[room.key] = { text: working, until: Infinity };
       else if (f && f.until > now) active[room.key] = { text: f.text, until: Infinity };
     }
+    // El pedido está viajando: el Dispatcher, el Manager y el Planner lo preparan antes de guardarlo.
+    if (sending) active.dispatcher = { text: 'Preparando el pedido', until: Infinity };
     state.active = active;
   }
-  const BUBBLE = { recepcion: 'Recibiendo', planner: 'Planificando', manager: 'Evaluando', revision: 'Revisando' };
+  const BUBBLE = { recepcion: 'Recibiendo', dispatcher: 'Validando', planner: 'Planificando', manager: 'Evaluando', taskbox: 'Asignando', revision: 'Revisando' };
   function rebuild() {
     boards = Object.fromEntries(ROOMS.map(r => [r.key, { marks: [], here: [], tasks: [], working: '' }]));
     const used = new Set();
@@ -539,6 +548,18 @@
     if (key === 'cola') return here.length ? here.length + ' en cola' : '';
     return here.length > 2 ? here.length + ' tareas' : here.map(x => short(x.id)).join(' ');
   }
+  // Borde y cartel del sector de workers. Va por el frente, donde ninguna sala lo tapa.
+  function drawZone() {
+    if (narrow) return;
+    const rooms = state.layout.filter(b => b.room.zone === 'workers'), x0 = Math.min(...rooms.map(b => b.x0)) - .3, x1 = Math.max(...rooms.map(b => b.x1)) + .3;
+    const y0 = rooms[0].y0, y1 = rooms[0].y1 + .35, points = [iso(x0, y1), iso(x1, y1), iso(x1, y0)], middle = iso((x0 + x1) / 2, y1);
+    ctx.save(); ctx.strokeStyle = '#ffbb29'; ctx.lineWidth = 3; ctx.setLineDash([10, 7]); ctx.beginPath();
+    points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke(); ctx.restore();
+    ctx.font = '800 15px Inter, "Segoe UI", Arial, sans-serif';
+    const width = ctx.measureText('Workers').width + 26;
+    roundRect(middle.x - width / 2, middle.y + 8, width, 28, 14); ctx.fillStyle = '#ffbb29'; ctx.fill();
+    ctx.fillStyle = '#17132e'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('Workers', middle.x, middle.y + 22);
+  }
   function drawLabel(b, t) {
     miniChat(b, b.room.color, t);
     if (b.bubble) bubble(b.bubble.x, b.bubble.y, b.bubble.text, b.bubble.color, (use3D ? iso(b.x0 + 1.37, b.y0 + .25) : iso(b.x0 + .45, b.y0)).x);
@@ -577,6 +598,7 @@
         wallBoard3D(b);
       }
     } else for (const b of state.layout) drawRoom(b, t);
+    drawZone();
     drawCouriers(t);
     for (const b of state.layout) drawLabel(b, t);
   }
@@ -622,6 +644,7 @@
     const i = state.layout.findIndex(b => b.room.key === key); if (i >= 0) state.focusIndex = i;
     $('roomDetail').hidden = !key; if (!key) return;
     $('roomName').textContent = byKey[key].name; $('roomDot').style.background = byKey[key].color; $('roomRole').textContent = byKey[key].desc;
+    $('roomNew').hidden = !['recepcion', 'dispatcher'].includes(key);
   }
   const pc = { key: null, view: 'board', open: new Set() };
   function openPc(key, view) {
@@ -651,15 +674,51 @@
       d.append(el('summary', null, short(x.id) + ' · ' + x.label + ' · ' + (finished(x) ? { DELIVERED: 'Entregada', FAILED: 'Con error', CANCELLED: 'Cancelada' }[x.state] : where(x))), ol, a);
       return d;
     });
-    const upcoming = pc.key !== 'recepcion' || !data?.upcoming.length ? [] : [el('h3', null, 'Próximas programadas'),
-      ...data.upcoming.map(u => el('p', null, new Date(u.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + u.label))];
-    $('pcView').replaceChildren(...upcoming, el('h3', null, 'Tareas que pasaron por acá'), ...(nodes.length ? nodes : [el('p', null, 'Ninguna tarea en curso ni de las últimas 24 horas pasó por esta sala.')]));
+    const extra = [];
+    if (pc.key === 'recepcion' && data?.upcoming.length) extra.push(el('h3', null, 'Próximas programadas'),
+      ...data.upcoming.map(u => el('p', null, new Date(u.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + u.label)));
+    if (pc.key === 'planner') {
+      const list = demo ? DEMO_SKILLS : skills;
+      extra.push(el('h3', null, 'Skills disponibles'), ...(list === null ? [el('p', null, 'No se pudieron leer las skills.')] : list.map(s => {
+        const p = el('p', null, s.text ? ': ' + s.text : ''); p.prepend(el('b', null, s.name)); return p;
+      })));
+      if (!demo) { const a = el('a', null, 'Administrar mis skills'); a.href = '/skills'; extra.push(a); }
+    }
+    $('pcView').replaceChildren(...extra, el('h3', null, 'Tareas que pasaron por acá'), ...(nodes.length ? nodes : [el('p', null, 'Ninguna tarea en curso ni de las últimas 24 horas pasó por esta sala.')]));
     if (focused) $('pcView').querySelector('[data-id="' + focused + '"] summary')?.focus({ preventScroll: true });
   }
   document.querySelectorAll('.pc-apps button').forEach(b => { b.onclick = () => { pc.view = b.dataset.view; renderPc(); }; });
   $('pcClose').onclick = () => $('pcModal').close();
   $('openPc').onclick = () => openPc(state.selected);
   $('closeRoom').onclick = () => select(null);
+
+  // ---- Skills y tareas nuevas ----
+  const BUILTIN = { 'commercial-search': 'compara ofertas de productos y proveedores, con precios y enlaces.', 'business-creation': 'arma un plan de negocio, con costos, permisos y lanzamiento.' };
+  const DEMO_SKILLS = Object.entries(BUILTIN).map(([slug, text]) => ({ slug, name: slug, text }));
+  const API = '/api/agents/v1';
+  let skills = [], askedSkills = false;
+  async function call(path, options = {}) {
+    const response = await fetch(API + path, { credentials: 'same-origin', cache: 'no-store', ...options,
+      headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json', 'X-DPIA-Action': 'manage-agents' } : {}), ...options.headers } });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(new Error(body.error || 'http_' + response.status), { status: response.status });
+    return body;
+  }
+  async function loadSkills() {
+    try {
+      const found = await call('/skills');
+      skills = [...found.builtin.map(s => ({ slug: s.slug, name: s.slug, text: BUILTIN[s.slug] || '' })),
+        ...found.items.filter(s => s.enabled).map(s => ({ slug: s.slug, name: s.name, text: s.description || '' }))];
+    } catch (_) { skills = null; }
+  }
+  const newTask = window.createNewTask({
+    demo: () => !!demo, call,
+    skills: async () => { if (demo) return DEMO_SKILLS; await loadSkills(); return skills || []; },
+    launchDemo: choice => { launched.add(demo.launch(choice)); clearTimeout(timer); demoTick(); select('recepcion'); },
+    sending: on => { sending = on; },
+    sent: id => { if (id) launched.add(id); select('recepcion'); poll(); },
+  });
+  $('newTaskOpen').onclick = $('roomNew').onclick = () => newTask.open();
 
   // ---- Consulta ----
   function status(kind) {
@@ -679,9 +738,9 @@
     demo = on ? window.createOfficeDemo() : null;
     clear();
     document.body.classList.toggle('is-demo', on);
-    $('demoBanner').hidden = !on; $('loadError').hidden = true; $('notice').textContent = '';
+    $('demoBanner').hidden = !on; $('newTaskOpen').hidden = !on; $('loadError').hidden = true; $('notice').textContent = '';
     $('demoToggle').textContent = on ? 'Salir de la demo' : 'Ver demo'; $('demoToggle').setAttribute('aria-pressed', on);
-    status(on ? 'demo' : 'wait');
+    status(on ? 'demo' : 'wait'); launched.clear();
     if (on) demoTick(); else poll();
   }
   function demoTick() {
@@ -691,6 +750,7 @@
   }
   $('demoToggle').onclick = () => setDemo(!demo);
   function fail(login) {
+    $('newTaskOpen').hidden = login;
     status(login ? 'login' : 'error');
     if (login) clear();
     // Un corte pasajero no borra lo último que se vio, pero se avisa que quedó viejo.
@@ -713,7 +773,8 @@
       signedOut = response.status === 401;
       if (!next) throw new Error('office');
       updatedAt = new Date().toISOString(); version = next.version;
-      $('loadError').hidden = true; status('live');
+      $('loadError').hidden = true; status('live'); $('newTaskOpen').hidden = false;
+      if (!askedSkills) { askedSkills = true; loadSkills(); }
       if (!next.unchanged) apply(next);
       $('notice').textContent = data.truncated ? 'Tenés muchas tareas abiertas: se dibujan las 40 más recientes. Los totales las cuentan todas.' : '';
     } catch (_) {

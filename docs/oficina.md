@@ -7,11 +7,12 @@ Muestra en vivo por qué salas pasa cada tarea del usuario. Usa el dibujo de la 
 | Sala | Registro del motor |
 |---|---|
 | Recepción | evento `CREATED` y programaciones activas |
-| Planner | evento `CREATED`: aparece como “plan listo” |
-| Dispatcher | eventos `SCHEDULED` y `QUEUED` |
+| Dispatcher | `CREATED` (recibe, valida y guarda), `SCHEDULED`, `QUEUED`, `REVIEWING` (guarda el resultado), `READY_FOR_DELIVERY` (autoriza la entrega) |
+| Manager | `CREATED` (`prepare`), intento completado, `MANAGER_CONTINUE` y `REVIEWING` (`advance`). “Evalúa con IA” si hay `manager_pending` |
+| Planner | consumo en `ae_usage` registrado al crear la tarea: solo aparece si se lo llamó y su consumo quedó guardado |
 | Cola | `QUEUED`, `MANAGER_CONTINUE`, `TASK_RETRY_SCHEDULED`, `TASK_RECOVERED`, `TASK_INTEGRATION_DEFERRED` |
-| Búsqueda, Imagen, Video, Publicación | intentos de `ae_attempts`, según la capacidad de la herramienta |
-| Manager | intento completado, `MANAGER_CONTINUE` y `REVIEWING` |
+| TaskBox | inicio y fin de cada intento de `ae_attempts` |
+| Workers: Búsqueda y scraping, Imagen, Video, Publicación | intentos de `ae_attempts`, según la capacidad de la herramienta |
 | Revisión | `REVIEWING`, `APPROVED`, `CORRECTION_REQUIRED` |
 | Entregas | `READY_FOR_DELIVERY`, `DELIVERED` |
 | Incidencias | `FAILED`, `CANCELLED`, `TASK_UNCERTAIN` |
@@ -22,7 +23,7 @@ Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso e
 
 `GET /api/agents/v1/office?version=<última>` solo acepta sesión de usuario, y devuelve las tareas de ese usuario: hasta 40 abiertas y 30 terminadas en las últimas 24 horas. Los totales las cuentan todas.
 
-- Solo lee, mediante `get_db_session()`. No cambia tablas ni el motor.
+- Solo lee, mediante `get_db_session()`.
 - La página consulta cada 5 segundos, y no lo hace si la pestaña está oculta. Los datos se comparten 4 segundos por usuario.
 - Si nada cambió desde `version`, responde `unchanged: true` sin repetir los datos.
 - Estas consultas no se guardan en la tabla de actividad.
@@ -31,8 +32,24 @@ Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso e
 
 - Una tarea que se ve por primera vez aparece en su última sala registrada, sin repetir su recorrido. Lo anterior queda en la computadora de la sala, con su horario.
 - Los pasos que llegan después se animan en orden, uno por uno.
+- La tarea que se inicia desde esta página es la excepción: se la sigue desde Recepción, porque acaba de ocurrir.
 
-El recorrido se reconstruye con eventos e intentos, así que algunas paradas son inferidas: “Planner” sale del mismo evento que “Recepción”, “Cola” del evento que habilita cada paso, y “Manager” del momento en que un intento se completa. Ninguna se agrega sin un registro que la respalde.
+El recorrido se reconstruye con eventos e intentos, así que algunas paradas son inferidas: todo lo anterior a la cola sale de `CREATED`, porque el motor lo hace en una sola transacción. Ninguna se agrega sin un registro que la respalde.
+
+## Iniciar una tarea
+
+“Nueva tarea” pide la operación, los datos y una confirmación. La operación se elige en Recepción: una vez que el Dispatcher guardó la tarea, sus pasos no cambian.
+
+| Operación | Cómo se crea |
+|---|---|
+| Scraping de productos | `POST /agents/<id>/requests` con el paso `dpia.amazon.search`, sin Planner |
+| Búsqueda y análisis | `POST /agents/<id>/requests` con el objetivo y, si se elige, una skill |
+| Video | `POST /office/videos/<tarea>/run`, que usa `schedule_now` con las mismas reglas que DPIA B2B |
+| Imagen y Publicación | solo en la demo: hoy el motor las admite dentro del armado de un negocio |
+
+Reintentar un pedido que falló usa la misma clave y no lo duplica. `GET /office/operations` informa agentes y videos disponibles, sin llamar a proveedores.
+
+Las skills del usuario y las de Agents se ven en la computadora del Planner.
 
 ## Demo
 
@@ -40,7 +57,8 @@ El botón **Ver demo** muestra tareas de ejemplo, con el cartel “Demostración
 
 ## Límites
 
-- El Planner trabaja antes de que la tarea exista en la base: no se ve mientras planifica, y si falla ahí no queda ninguna tarea para mostrar.
+- El Dispatcher, el Manager y el Planner preparan el pedido antes de que la tarea exista en la base. Ese tramo no se ve en vivo, y si falla ahí no queda ninguna tarea para mostrar.
+- Una tarea sin programación aprobada en Revisión queda en `READY_FOR_DELIVERY`: no hay código que la pase a `DELIVERED`.
 - El worker comercial y la bandeja de entrada (`agent-inbox`) no tienen sala porque el despliegue no los levanta.
 
 ## Pruebas

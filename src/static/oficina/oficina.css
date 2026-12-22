@@ -281,3 +281,24 @@ body{padding-bottom:0}
 .pc-view a{color:var(--violet);font-weight:600}
 .pc-taskbar{display:flex;gap:14px;align-items:center;padding:6px 14px;background:#17132e;color:#bdb5e0;font-size:12px}
 .pc-taskbar time{margin-left:auto;font-variant-numeric:tabular-nums}
+
+/* Nueva tarea */
+.of-new{border:0;border-radius:24px;padding:12px 20px;min-height:46px;font-weight:800;background:linear-gradient(135deg,#623cf2,#8a45c9);color:#fff}
+.of-new:disabled{opacity:.6;cursor:default}
+.of-panel>.of-new:not([hidden]){display:block;width:100%;margin-top:14px}
+.of-panel>.of-room{margin-top:14px}
+.new-task{border:0;border-radius:20px;padding:24px;width:min(560px,94vw);max-height:90dvh;overflow:auto;color:var(--ink);background:var(--mist)}
+.new-task::backdrop{background:#0b0818cc}
+.new-task h2{margin:0 0 14px;font-size:22px}
+.new-op{display:grid;grid-template-columns:20px minmax(0,1fr);gap:4px 12px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px;cursor:pointer}
+.new-op:has(input:checked){outline:2px solid var(--violet)}
+.new-op:has(input:disabled){background:#eeebf6;color:var(--muted);cursor:default}
+.new-op input{width:18px;height:18px;margin:0;accent-color:var(--violet)}
+.new-op small{grid-column:2;color:var(--muted);font-size:13px}
+.new-field{display:block;font-weight:600;font-size:14px;margin-bottom:14px}
+.new-field :is(input,select,textarea){display:block;width:100%;margin-top:6px;padding:10px 12px;border:1px solid #cfc7ea;border-radius:10px;background:#fff;color:var(--ink);font:inherit;font-weight:400;font-size:16px;min-height:44px}
+.new-sum{margin:0 0 14px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 16px}
+.new-sum dt{font-size:12px;color:var(--muted)}.new-sum dd{margin:0 0 8px;font-weight:600;overflow-wrap:anywhere}
+.new-warn{background:#fff7e0;border:1px solid #f5d98a;border-radius:12px;padding:10px 14px;margin:0;font-size:14px}
+.new-error{color:#b42318;font-weight:600;min-height:1.4em;margin:12px 0 0;font-size:14px}
+.new-acts{display:flex;justify-content:flex-end;gap:10px;margin-top:12px;flex-wrap:wrap}

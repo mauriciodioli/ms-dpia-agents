@@ -6,9 +6,10 @@
 <meta name="theme-color" content="#17132e">
 <title>Oficina · DPIA Agents</title>
 <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='images/LOGOS IA/favicon.ico') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=1">
-<script src="{{ url_for('static', filename='oficina/demo.js') }}?v=1" defer></script>
-<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=2" defer></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='oficina/oficina.css') }}?v=2">
+<script src="{{ url_for('static', filename='oficina/demo.js') }}?v=2" defer></script>
+<script src="{{ url_for('static', filename='oficina/nueva-tarea.js') }}?v=1" defer></script>
+<script src="{{ url_for('static', filename='oficina/oficina.js') }}?v=3" defer></script>
 </head>
 <body>
 <header class="of-top">
@@ -50,10 +51,12 @@
       </div>
     </div>
     <p id="notice" class="of-notice" role="status"></p>
+    <button id="newTaskOpen" type="button" class="of-new" hidden>Nueva tarea</button>
     <div id="roomDetail" class="of-room" hidden>
       <div class="of-room-head"><span id="roomDot" class="of-dot"></span><h3 id="roomName"></h3><button id="closeRoom" type="button" class="of-ghost" aria-label="Cerrar detalle">×</button></div>
       <p id="roomRole" class="of-muted"></p>
       <button id="openPc" type="button" class="of-open-pc">Abrir la computadora</button>
+      <button id="roomNew" type="button" class="of-open-pc" hidden>Iniciar una tarea nueva</button>
     </div>
     <h3 class="of-feed-title">Dónde está cada tarea</h3>
     <ul id="tasks" class="task-list"></ul>
@@ -62,6 +65,12 @@
   </aside>
 </main>
 <dialog id="sellerEdit"></dialog>
+<dialog id="newTask" class="new-task" aria-labelledby="newTaskTitle"><form id="newTaskForm" novalidate>
+  <h2 id="newTaskTitle">Nueva tarea</h2>
+  <div id="newTaskBody"></div>
+  <p id="newTaskError" class="new-error" role="alert"></p>
+  <div class="new-acts"><button id="newTaskBack" type="button" class="of-ghost">Cancelar</button><button id="newTaskNext" type="submit" class="of-new">Continuar</button></div>
+</form></dialog>
 <dialog id="pcModal" class="pc" aria-labelledby="pcTitle"><div class="pc-monitor"><div class="pc-screen">
   <header class="pc-top"><span class="pc-lights" aria-hidden="true"><i></i><i></i><i></i></span><div class="pc-name"><h2 id="pcTitle"></h2><small id="pcSub"></small></div><span id="pcStatus" class="pc-status"></span><button id="pcClose" type="button" class="pc-close" aria-label="Cerrar computadora">×</button></header>
   <div class="pc-body"><nav class="pc-apps" role="tablist" aria-label="Aplicaciones"><button type="button" role="tab" data-view="board">Tareas</button><button type="button" role="tab" data-view="info">Qué hace</button></nav><section id="pcView" class="pc-view" role="tabpanel"></section></div>
