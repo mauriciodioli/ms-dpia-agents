@@ -12,6 +12,10 @@ def project(conn,repo,job):
     if job['state']=='FAILED':return data
     if job['state']=='DELIVERED':
         delivered=repo.result(job['id'])
+        snapshot=job['configuration_snapshot']
+        if snapshot.get('business_budget') or snapshot.get('business_relationships'):
+            # Keep the readable summary of what was verified, not the last raw tool answer.
+            delivered={**delivered,'result':data['result']}
         return {**data,**delivered}
     stored=job['configuration_snapshot'].get('result_assessment',{})
     video=(data.get('result') or {}).get('video') or {}

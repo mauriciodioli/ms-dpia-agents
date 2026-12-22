@@ -181,7 +181,7 @@ def build_stops(job, events, tasks, attempts, *, planned=False, skill=None, reas
                 add('dispatcher', at, 'Autorizó la entrega directa')
             else:
                 add('dispatcher', at, 'Confirmó la entrega')
-            add('entregas', at, 'Tarea entregada')
+            add('entregas', at, 'Entregada a DPIA B2B' if job.get('business') is not None else 'Tarea entregada')
         elif kind == 'FAILED':
             if stops and stops[-1]['room'] == 'manager':
                 add('manager', at, 'No se pudo continuar', 'error', reason)
@@ -234,7 +234,10 @@ def explain_hold(session, job, now):
         return hold('nobody', 'Rechazaste el resultado', 'No se entrega ni se repite sola. Si la necesitás, iniciá la tarea de nuevo.')
     snapshot = job['configuration_snapshot']
     if snapshot.get('business_operation_id') is not None:
-        return hold('b2b', 'Resultado listo para el negocio', 'Es una parte del armado de un negocio: lo usa DPIA B2B y no se entrega por separado.')
+        if not later and eligible_result(session, job) is not None:
+            return hold('dispatcher', 'Espera la entrega', 'El Dispatcher se la entrega a DPIA B2B en su próxima vuelta.')
+        return hold('b2b', 'Resultado guardado para DPIA B2B', 'El Dispatcher la entrega cuando llega su hora.' if later
+                    else 'B2B ya puede usarlo, pero el resultado guardado no pasó la comprobación para entregarlo.')
     if job['state'] == 'APPROVED':
         if not human_review_allows_delivery(job):
             return hold('person', 'Espera tu revisión', why)
@@ -290,6 +293,7 @@ def snapshot(session, principal, now):
                 m.jobs.c.request_snapshot['instructions'].as_string().label('instructions'),
                 m.jobs.c.configuration_snapshot['planning_skill']['id'].as_string().label('skill'),
                 m.jobs.c.configuration_snapshot['manager_pending']['task_id'].as_string().label('reasoning'),
+                m.jobs.c.configuration_snapshot['business_operation_id'].as_integer().label('business'),
                 m.jobs.c.configuration_snapshot['result_reviews'].label('reviews')]
     active = session.execute(select(*columns).where(repo.job_filter(), m.jobs.c.state.not_in(TERMINAL))
         .order_by(m.jobs.c.created_at.desc(), m.jobs.c.id).limit(ACTIVE_LIMIT)).mappings().all()

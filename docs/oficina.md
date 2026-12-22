@@ -29,7 +29,7 @@ Las fechas se guardan en segundos, unas truncadas y otras redondeadas. Por eso e
 | Aprobación con evidencia `VERIFIED` | Reviewer, y después el Dispatcher | Revisión → Dispatcher → Entregas → Dispatcher → Entregas |
 | Corrección (`CORRECTION_REQUIRED`) | Reviewer; no vuelve sola a la cola | queda en Revisión |
 | Rechazo del Reviewer | Reviewer | Revisión → Incidencias |
-| Parte de un negocio (imágenes, publicación, contenido) | DPIA B2B usa el resultado guardado | queda en Revisión |
+| Parte de un negocio que el Manager aceptó | Dispatcher, a DPIA B2B que la pidió | Revisión → Dispatcher → Entregas |
 
 `REVIEWING` no significa que alguien esté trabajando: el resultado ya está guardado. `hold` dice qué espera cada tarea (`title`, `text`) y quién tiene que actuar (`who`: `person`, `dispatcher`, `b2b` o `nobody`). `explain_hold` se lo pregunta a las reglas del motor (`eligible_result`, `inspect`), solo en lectura. “En revisión” se cuenta aparte de “En curso”.
 

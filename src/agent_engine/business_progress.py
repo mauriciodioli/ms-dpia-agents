@@ -369,9 +369,14 @@ def _project(conn, schedule):
         # La operación 11 solo está completa cuando el catálogo está
         # persistido con sus imágenes definitivas; el análisis aceptado
         # de la primera etapa no basta para darla por completada.
-        if key in (str(RELATIONSHIPS), str(BUDGET)) or (key == '11' and not entry.get('catalog_persisted')):
+        if key in (str(RELATIONSHIPS), str(BUDGET)):
             continue
-        if (entry.get('state') in ('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY')
+        if key == '11' and not entry.get('catalog_persisted'):
+            # Una etapa entregada no es el catálogo terminado: B2B la sigue viendo igual que antes.
+            if entry.get('state') == 'DELIVERED':
+                entry['state'] = 'REVIEWING'
+            continue
+        if (entry.get('state') in ('REVIEWING', 'APPROVED', 'READY_FOR_DELIVERY', 'DELIVERED')
                 and entry.get('text') and assessment.get('manager_decision') == 'ACCEPT'
                 and assessment.get('review_status') != 'REJECTED'):
             entry['state'] = 'COMPLETED'

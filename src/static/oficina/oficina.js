@@ -26,7 +26,7 @@
     ['imagen', 'Imagen', 'diseno', '#d1406a', 'Worker que genera imágenes.', 1, 2, 'workers'],
     ['video', 'Video', 'diseno', '#c8562c', 'Worker que produce videos.', 2, 2, 'workers'],
     ['publica', 'Publicación', 'marketing', '#8a45c9', 'Worker que prepara y publica en B2B.', 3, 2, 'workers'],
-    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo. Si no necesita aprobación, el Dispatcher lo entrega directo. Lo que el Manager no da por bueno espera a una persona. Las partes de un negocio quedan guardadas acá y las usa DPIA B2B.', 2, 1],
+    ['revision', 'Revisión', 'auditoria', '#1f8f8a', 'Controla el resultado antes de entregarlo. Si no necesita aprobación, el Dispatcher lo entrega directo. Lo que el Manager no da por bueno espera a una persona. Las partes de un negocio también las entrega el Dispatcher, a DPIA B2B.', 2, 1],
     ['entregas', 'Entregas', 'recepcion', '#239a63', 'Reúne los resultados listos.', 3, 1],
     ['incidencias', 'Incidencias', 'soporte', '#b3384f', 'Reúne las tareas fallidas, con su motivo.', 4, 1],
   ].map(([key, name, role, color, desc, c, r, zone]) => ({ key, name, role, color, label: name, desc, c, r, zone, skills: [] }));
