@@ -64,8 +64,10 @@
     }
     const pad = 24 * dpr;
     const inset = use3D ? 38 * dpr : 0;
-    const scale = zoom * Math.min((canvas.width - pad * 2) / (maxX - minX), (canvas.height - pad * 2 - inset) / (maxY - minY), 1.6 * dpr);
-    state.view = { scale, ox: (canvas.width - (maxX - minX) * scale) / 2 - minX * scale, oy: (canvas.height + inset - (maxY - minY) * scale) / 2 - minY * scale };
+    // Lugar para la barra de la tarea que se sigue, así no tapa salas.
+    const foot = $('follow').offsetHeight * dpr;
+    const scale = zoom * Math.min((canvas.width - pad * 2) / (maxX - minX), (canvas.height - pad * 2 - inset - foot) / (maxY - minY), 1.6 * dpr);
+    state.view = { scale, ox: (canvas.width - (maxX - minX) * scale) / 2 - minX * scale, oy: (canvas.height + inset - foot - (maxY - minY) * scale) / 2 - minY * scale };
     const focus = state.layout.find(b => b.room.key === state.selected);
     if (zoom > 1 && focus) {
       const center = iso(focus.x0 + ROOM/2, focus.y0 + ROOM/2, 36);
@@ -434,6 +436,7 @@
   const WORKERS = ['busca', 'imagen', 'video', 'publica'];
   const tasks = new Map(), marks = new Map(), flash = {};
   const launched = new Set();
+  let followed = null; // Tarea que se sigue: se destaca y el resto se atenúa.
   let sending = false;
   let boards = {}, data = null, version = '', updatedAt = null, timer = null, loading = false, signedOut = false;
   // Con la demo abierta no se consulta a Agents. `run` descarta la respuesta que llegue de un modo anterior.
@@ -455,10 +458,12 @@
       seen.add(job.id);
       const task = tasks.get(job.id);
       if (task) { Object.assign(task, { label: job.label, state: job.state, stops: job.stops, i: Math.min(task.i, job.stops.length - 1) }); continue; }
+      const mine = launched.delete(job.id) || launched.delete(job.schedule_id);
+      if (mine) followed = job.id;
       tasks.set(job.id, { id: job.id, agent: job.agent_id, label: job.label, state: job.state, stops: job.stops,
         skill: job.skill,
         // Solo la que se inició en esta página se sigue desde Recepción: acaba de ocurrir.
-        i: !reduceMotion.matches && (launched.delete(job.id) || launched.delete(job.schedule_id)) ? 0 : job.stops.length - 1, since: now, courier: null });
+        i: mine && !reduceMotion.matches ? 0 : job.stops.length - 1, since: now, courier: null });
     }
     for (const id of tasks.keys()) if (!seen.has(id)) tasks.delete(id);
     refresh();
@@ -528,16 +533,42 @@
   }
   const boardEntries = room => boards[room.key]?.marks || [];
 
-  function drawCouriers(t) {
+  function drawCourier(task, t, now) {
+    const c = task.courier, [gx, gy] = along(c.path, Math.min(1, (now - c.start) / c.dur)), base = iso(gx, gy), mine = task.id === followed;
+    task.spot = base;
+    ctx.save();
+    if (mine) {
+      // Camino que le falta, y el muñeco más grande que los demás.
+      ctx.strokeStyle = '#ffbb29'; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.setLineDash([1, 10]); ctx.beginPath();
+      for (let k = 0; k <= 40; k++) { const p = (now - c.start) / c.dur; const [x, y] = along(c.path, Math.min(1, p + (1 - p) * k / 40)), q = iso(x, y); k ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); }
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#ffbb29aa'; ctx.beginPath(); ctx.ellipse(base.x, base.y, 27, 13, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.translate(base.x, base.y); ctx.scale(1.7, 1.7); ctx.translate(-base.x, -base.y);
+    } else if (followed) ctx.globalAlpha = .4;
+    const head = person(gx, gy, mine ? '#ffbb29' : c.color, t, true);
+    roundRect(head.x - 16, head.y - 18, 32, 14, 3);
+    ctx.fillStyle = mine ? '#17132e' : '#ffffff'; ctx.fill(); ctx.strokeStyle = mine ? '#ffbb29' : c.color; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = mine ? '#ffffff' : '#17132e'; ctx.font = '800 9px Inter, "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(short(task.id), head.x, head.y - 10.5);
+    ctx.restore();
+  }
+  // Primero los demás: la tarea que se sigue queda siempre por delante.
+  function drawCouriers(t, mine) {
     const now = performance.now();
-    for (const task of tasks.values()) {
-      const c = task.courier; if (!c) continue;
-      const [gx, gy] = along(c.path, Math.min(1, (now - c.start) / c.dur)), head = person(gx, gy, c.color, t, true);
-      roundRect(head.x - 16, head.y - 18, 32, 14, 3);
-      ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.strokeStyle = c.color; ctx.lineWidth = 2; ctx.stroke();
-      ctx.fillStyle = '#17132e'; ctx.font = '800 9px Inter, "Segoe UI", Arial, sans-serif';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(short(task.id), head.x, head.y - 10.5);
-    }
+    for (const task of tasks.values()) if (task.courier && (task.id === followed) === mine) drawCourier(task, t, now);
+  }
+  // Dentro de una sala no hay muñeco: se marca la sala entera.
+  function drawFollowedRoom(t) {
+    const task = tasks.get(followed); if (!task || task.courier) return;
+    const b = boxOf(stopOf(task).room), top = b.chatAnchor, lift = reduceMotion.matches ? 0 : Math.sin(t / 260) * 3;
+    ctx.strokeStyle = '#ffbb29'; ctx.lineWidth = 5; ctx.beginPath();
+    [iso(b.x0, b.y0), iso(b.x1, b.y0), iso(b.x1, b.y1), iso(b.x0, b.y1)].forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.closePath(); ctx.stroke();
+    const text = short(task.id) + ' está acá', x = top.x - 45, y = top.y + 24 + lift;
+    ctx.font = '800 14px Inter, "Segoe UI", Arial, sans-serif';
+    const width = ctx.measureText(text).width + 24;
+    roundRect(x - width / 2, y, width, 28, 14); ctx.fillStyle = '#ffbb29'; ctx.fill();
+    ctx.fillStyle = '#17132e'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + 14.5);
   }
   function counter(key) {
     if (!data) return '';
@@ -599,8 +630,10 @@
       }
     } else for (const b of state.layout) drawRoom(b, t);
     drawZone();
-    drawCouriers(t);
+    drawCouriers(t, false);
     for (const b of state.layout) drawLabel(b, t);
+    drawFollowedRoom(t);
+    drawCouriers(t, true);
   }
   function loop(t) {
     // Con movimiento reducido alcanza con un cuadro por segundo.
@@ -617,7 +650,9 @@
     if (!data) return;
     $('mRun').textContent = data.totals.active; $('mWait').textContent = data.totals.waiting;
     $('mDone').textContent = data.totals.delivered; $('mFail').textContent = data.totals.failed;
-    const open = [...tasks.values()].filter(x => !finished(x)).reverse(), list = $('tasks');
+    if (followed && !tasks.has(followed)) followed = null;
+    renderFollow();
+    const open = [...tasks.values()].filter(x => !finished(x)).reverse().sort((a, b) => (b.id === followed) - (a.id === followed)), list = $('tasks');
     if (!open.length) list.replaceChildren(el('li', 'empty', 'No hay tareas en curso. Cuando llegue una, vas a ver cómo recorre las salas.'));
     else {
       list.querySelector('.empty')?.remove();
@@ -627,7 +662,8 @@
         if (!li) { li = el('li'); const b = el('button'); b.type = 'button'; b.append(el('b'), el('span'), el('em')); li.append(b); list.append(li); }
         const b = li.firstChild; b.style.setProperty('--tone', byKey[stopOf(x).room].color);
         [short(x.id), x.label, where(x)].forEach((text, k) => { if (b.children[k].textContent !== text) b.children[k].textContent = text; });
-        b.onclick = () => select(stopOf(x).room);
+        b.setAttribute('aria-pressed', x.id === followed); b.title = x.id === followed ? 'Dejar de seguir' : 'Seguir esta tarea';
+        b.onclick = () => follow(x.id === followed ? null : x.id);
       });
     }
     const feed = [...tasks.values()].flatMap(x => x.stops.slice(0, x.i + (x.courier ? 0 : 1)).map((stop, n) => ({ stop, n, task: x })))
@@ -638,6 +674,19 @@
       li.append(dot, div, el('time', null, clockTime(stop.at))); return li;
     }) : [el('li', 'empty', 'Todavía no hay actividad en las últimas 24 horas.')]));
     if ($('pcModal').open) renderPc();
+  }
+  function follow(id) { followed = id; if (id) select(null); refresh(); }
+  function renderFollow() {
+    const task = tasks.get(followed), bar = $('follow');
+    const hidden = !task || walking;
+    if (bar.hidden !== hidden) { bar.hidden = hidden; requestAnimationFrame(fit); }
+    $('officeHint').hidden = !!task || walking;
+    if (!task) return;
+    const stop = stopOf(task), done = finished(task);
+    $('followName').textContent = short(task.id) + ' · ' + task.label;
+    const text = done ? { DELIVERED: 'Entregada', FAILED: 'Terminó con error', CANCELLED: 'Cancelada' }[task.state] + (stop.reason ? '. ' + reasonText(stop.reason) : '')
+      : task.courier ? 'Va a ' + byKey[stop.room].name : 'En ' + byKey[stop.room].name + ': ' + stop.text;
+    if ($('followText').textContent !== text) $('followText').textContent = text;
   }
   function select(key) {
     state.selected = key;
@@ -691,6 +740,8 @@
   $('pcClose').onclick = () => $('pcModal').close();
   $('openPc').onclick = () => openPc(state.selected);
   $('closeRoom').onclick = () => select(null);
+  $('followStop').onclick = () => follow(null);
+  $('followRoute').onclick = () => { const task = tasks.get(followed); if (task) { pc.open.add(task.id); openPc(task.stops[0].room); } };
 
   // ---- Skills y tareas nuevas ----
   const BUILTIN = { 'commercial-search': 'compara ofertas de productos y proveedores, con precios y enlaces.', 'business-creation': 'arma un plan de negocio, con costos, permisos y lanzamiento.' };
@@ -714,9 +765,9 @@
   const newTask = window.createNewTask({
     demo: () => !!demo, call,
     skills: async () => { if (demo) return DEMO_SKILLS; await loadSkills(); return skills || []; },
-    launchDemo: choice => { launched.add(demo.launch(choice)); clearTimeout(timer); demoTick(); select('recepcion'); },
+    launchDemo: choice => { launched.add(demo.launch(choice)); clearTimeout(timer); demoTick(); },
     sending: on => { sending = on; },
-    sent: id => { if (id) launched.add(id); select('recepcion'); poll(); },
+    sent: id => { if (id) launched.add(id); poll(); },
   });
   $('newTaskOpen').onclick = $('roomNew').onclick = () => newTask.open();
 
@@ -727,9 +778,9 @@
   }
   // Vacía la oficina: al cerrar la sesión o al cambiar entre demo y en vivo no queda nada del estado anterior.
   function clear() {
-    data = null; version = ''; tasks.clear(); marks.clear(); pc.open.clear();
+    data = null; version = ''; followed = null; tasks.clear(); marks.clear(); pc.open.clear();
     for (const key of Object.keys(flash)) delete flash[key];
-    $('pcModal').close(); select(null); rebuild();
+    $('pcModal').close(); select(null); rebuild(); renderFollow();
     ['mRun', 'mWait', 'mDone', 'mFail'].forEach(id => { $(id).textContent = '–'; });
     $('tasks').replaceChildren(); $('feed').replaceChildren();
   }
@@ -789,7 +840,13 @@
   document.addEventListener('visibilitychange', () => { if (demo) return; if (document.hidden) clearTimeout(timer); else poll(); });
 
   canvas.addEventListener('pointerdown', () => { state.keyNav = false; });
+  function courierAt(clientX, clientY) {
+    const p = toWorld(clientX, clientY);
+    return [...tasks.values()].find(x => x.courier && x.spot && Math.abs(p.sx - x.spot.x) < 20 && p.sy < x.spot.y + 10 && p.sy > x.spot.y - 70);
+  }
   canvas.addEventListener('click', e => {
+    const walker = courierAt(e.clientX, e.clientY);
+    if (walker) { follow(walker.id); return; }
     const b = boardAt(e.clientX, e.clientY) || chatAt(e.clientX, e.clientY);
     if (b) { select(b.room.key); openPc(b.room.key); return; }
     const room = roomAt(e.clientX, e.clientY); select(room ? room.room.key : null);
@@ -797,7 +854,7 @@
   canvas.addEventListener('mousemove', e => {
     const chat = chatAt(e.clientX, e.clientY), board = chat ? null : boardAt(e.clientX, e.clientY);
     state.hoverChat = chat?.room.key || null; state.hoverBoard = board?.room.key || null;
-    canvas.style.cursor = chat || board || roomAt(e.clientX, e.clientY) ? 'pointer' : 'default';
+    canvas.style.cursor = courierAt(e.clientX, e.clientY) || chat || board || roomAt(e.clientX, e.clientY) ? 'pointer' : 'default';
   });
   canvas.addEventListener('keydown', e => {
     const n = state.layout.length, d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
@@ -810,6 +867,7 @@
     walking = on; if (on && !use3D) toggleScene(true);
     $('sceneTools').hidden = on; $('walkPanel').hidden = !on; $('officeHint').hidden = on; canvas.inert = on;
     walk.reset(); if (on) { select(null); walk.sync(ROOMS); $('walkPanel').focus({ preventScroll: true }); }
+    renderFollow();
   }
   import('./escena.js').then(async ({ createOffice }) => {
     scene = createOffice(canvas, paintSign);

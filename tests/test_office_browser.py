@@ -113,8 +113,8 @@ class OfficeMovement(unittest.TestCase):
         self.assertEqual(self.seen('Ya estaba'), [WORKER])
         # Lo anterior no se pierde: está en la computadora de la sala, con su horario.
         self.page.locator('#tasks button', has_text='Apareció después').click()
-        self.page.click('#openPc')
-        self.page.click('.pc-view summary')
+        self.assertIn('Apareció después', self.page.inner_text('#follow'))
+        self.page.click('#followRoute')
         self.assertEqual(self.page.locator('.pc-view details[open] li').count(), 8)
         self.assertEqual(self.errors, [])
 
@@ -142,8 +142,7 @@ class OfficeMovement(unittest.TestCase):
         self.page.wait_for_timeout(6000)
         self.assertEqual(len(self.requests), asked)  # La demo no consulta a Agents.
         self.page.locator('#tasks button').first.click()
-        self.page.click('#openPc')
-        self.page.click('.pc-view summary')
+        self.page.click('#followRoute')
         self.assertEqual(self.page.locator('.pc-view a:visible').count(), 0)
         self.page.click('#pcClose')
         self.page.click('#demoToggle')
@@ -157,6 +156,8 @@ class OfficeMovement(unittest.TestCase):
     def test_a_task_started_here_asks_first_and_is_followed_from_reception(self):
         self.open()
         self.choose('scraping')
+        self.assertIn('Scraping', self.page.inner_text('#newTaskTitle'))
+        self.assertIn('Harina', self.page.get_attribute('#newTask input', 'placeholder'))
         self.page.click('#newTaskNext')
         self.assertIn('Completá', self.page.inner_text('#newTaskError'))
         self.page.fill('#newTask input', 'Harina 000')
@@ -215,6 +216,14 @@ class OfficeMovement(unittest.TestCase):
             self.page.click('#newTaskNext')
             self.page.locator('#tasks button', has_text='Prueba ' + operation).wait_for()
             self.assertEqual(self.seen('Prueba ' + operation)[0], 'Recepción')
+            # La que se acaba de iniciar queda seguida y primera en la lista.
+            self.assertIn('Prueba ' + operation, self.page.inner_text('#followName'))
+            self.assertIn('Prueba ' + operation, self.page.locator('#tasks button').first.inner_text())
+            self.assertEqual(self.page.locator('#tasks button[aria-pressed=true]').count(), 1)
+        self.page.locator('#followText', has_text='Va a').wait_for(timeout=20000)
+        self.page.click('#followStop')
+        self.assertTrue(self.page.locator('#follow').is_hidden())
+        self.assertEqual(self.page.locator('#tasks button[aria-pressed=true]').count(), 0)
         self.assertEqual((len(self.requests), self.posts), (asked, []))
         self.assertEqual(self.errors, [])
 

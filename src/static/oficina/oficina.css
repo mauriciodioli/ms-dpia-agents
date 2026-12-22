@@ -302,3 +302,11 @@ body{padding-bottom:0}
 .new-warn{background:#fff7e0;border:1px solid #f5d98a;border-radius:12px;padding:10px 14px;margin:0;font-size:14px}
 .new-error{color:#b42318;font-weight:600;min-height:1.4em;margin:12px 0 0;font-size:14px}
 .new-acts{display:flex;justify-content:flex-end;gap:10px;margin-top:12px;flex-wrap:wrap}
+
+/* Tarea que se sigue */
+.of-follow:not([hidden]){position:absolute;z-index:3;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:calc(100% - 24px);background:#17132e;color:#fff;border:2px solid var(--gold);border-radius:18px;padding:10px 14px}
+.of-follow div{display:grid;margin-right:6px}.of-follow strong{font-size:14px;overflow-wrap:anywhere}.of-follow span{color:var(--gold);font-weight:700;font-size:16px}
+.of-follow button{border:1px solid #ffffff55;background:transparent;color:#fff;border-radius:14px;padding:8px 12px;min-height:40px;font-size:13px;flex:none}
+.task-list button[aria-pressed=true]{outline:3px solid var(--gold);outline-offset:-1px;background:#fff7e0}
+.new-help{margin:-6px 0 14px;color:var(--muted);font-size:14px}
+@media(max-width:560px){.of-follow:not([hidden]){flex-wrap:wrap;width:calc(100% - 16px);bottom:8px}.of-follow div{width:100%}}

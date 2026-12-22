@@ -18,6 +18,13 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
     insufficient_quota: 'Se agotó el saldo o la cuota del proveedor.', task_not_found: 'La tarea ya no existe o está deshabilitada.', authentication_required: 'Tu sesión terminó. Volvé a iniciar sesión.',
     engine_storage_unavailable: 'El almacenamiento no está disponible. Probá en unos momentos.', skills_disabled: 'Las skills están deshabilitadas.',
   };
+  // Pregunta y ejemplo de cada operación.
+  const ASK = {
+    scraping: ['¿Qué producto buscás?', 'Harina 000 de 25 kg'], busqueda: ['¿Qué querés averiguar?', 'Compará proveedores de harina en Guadalajara'],
+    video: ['¿De qué trata el video?', 'Presentación del local, 30 segundos'], imagen: ['¿Qué debe mostrar la imagen?', 'Empanadas recién horneadas sobre una mesa'],
+    publicacion: ['¿Qué querés publicar?', 'El menú de empanadas con sus precios'],
+  };
+  const nameOf = operation => OPERATIONS.find(o => o[0] === operation)[1];
   let step, choice, options, library, busy = false, attempt = null;
 
   const field = (label, input) => { const l = el('label', 'new-field', label); l.append(input); return l; };
@@ -35,6 +42,9 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
     step = name; $('newTaskError').textContent = '';
     back.textContent = name === 'choose' ? 'Cancelar' : 'Volver';
     next.textContent = name === 'confirm' ? (demo() ? 'Iniciar en la demo' : 'Confirmar y ejecutar') : 'Continuar';
+    $('newTaskTitle').textContent = 'Nueva tarea' + (name === 'choose' ? '' : ' · ' + nameOf(choice.operation));
+    $('newTaskHelp').hidden = !(demo() && name === 'details');
+    $('newTaskHelp').textContent = 'Es una demostración: escribí lo que quieras. No se envía ni se publica nada.';
     ({ choose, details, confirm })[name]();
   }
   function choose() {
@@ -52,9 +62,9 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
     if (op === 'video' && live) inputs.video = select(options.videos.map(v => [v.id, v.name]));
     else {
       inputs.text = el(op === 'busqueda' ? 'textarea' : 'input');
-      inputs.text.maxLength = op === 'busqueda' ? 4000 : op === 'scraping' ? 500 : 150; inputs.text.value = choice.text || '';
+      inputs.text.maxLength = op === 'busqueda' ? 4000 : op === 'scraping' ? 500 : 150; inputs.text.value = choice.text || ''; inputs.text.placeholder = 'Ej.: ' + ASK[op][1];
     }
-    const nodes = [field({ scraping: 'Qué producto buscar', busqueda: 'Objetivo', video: 'Video' }[op] || 'Qué querés crear', inputs.video || inputs.text)];
+    const nodes = [field(inputs.video ? 'Elegí el video' : ASK[op][0], inputs.video || inputs.text)];
     if (op === 'scraping') { inputs.country = select((options?.countries || ['Argentina']).map(c => [c, c])); if (choice.country) inputs.country.value = choice.country; nodes.push(field('País', inputs.country)); }
     if (op === 'busqueda') {
       inputs.skill = select([['', 'Sin skills'], ['auto', 'Que el Planner elija'], ...library.map(s => [s.slug, s.name])]);
@@ -70,7 +80,7 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
     return true;
   }
   function confirm() {
-    const list = el('dl', 'new-sum'), rows = [['Operación', OPERATIONS.find(o => o[0] === choice.operation)[1]], ['Qué', choice.text || choice.videoName]];
+    const list = el('dl', 'new-sum'), rows = [['Operación', nameOf(choice.operation)], ['Qué', choice.text || choice.videoName]];
     if (choice.country) rows.push(['País', choice.country]);
     if (choice.operation === 'busqueda') rows.push(['Skill', choice.skillName]);
     if (choice.agentName) rows.push(['Agente', choice.agentName]);
@@ -117,6 +127,7 @@ window.createNewTask = ({ demo, call, skills, launchDemo, sending, sent }) => {
   return { async open() {
     if (dialog.open) return;
     choice = {}; step = 'choose'; back.textContent = 'Cancelar'; next.textContent = 'Continuar'; next.disabled = true;
+    $('newTaskTitle').textContent = 'Nueva tarea'; $('newTaskHelp').hidden = true;
     $('newTaskError').textContent = ''; body.replaceChildren(el('p', null, 'Leyendo tus conexiones…'));
     dialog.showModal();
     try {
