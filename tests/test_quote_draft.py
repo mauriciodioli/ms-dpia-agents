@@ -200,6 +200,15 @@ def test_worker_receives_the_skill_and_the_plan(services):
     assert 'Prepare the draft of a quote' in prompt and 'avisar la gaseosa' in prompt
 
 
+def test_missing_products_keep_their_unit():
+    from agent_engine import quote_draft, skills
+    skill = skills.REGISTRY['customer-quote']
+    assert skill.version == '2' and 'Describe each missing product' in quote_draft.prompt({}, skill.instructions)
+    draft = quote_draft.clean({'items': [], 'preguntas': [], 'mensaje': 'Falta uno.', 'faltantes': [
+        {'nombre': 'Gaseosa cola 2,25 L (botella)', 'cantidad': 10}]}, {'catalogo': []})
+    assert draft['faltantes'] == [{'nombre': 'Gaseosa cola 2,25 L (botella)', 'cantidad': '10'}]
+
+
 def test_a_silent_provider_also_closes_the_draft(services):
     client, engine = services
     draft_id = post(client, order()).json['draft_id']

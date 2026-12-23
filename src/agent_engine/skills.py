@@ -35,7 +35,7 @@ REGISTRY = MappingProxyType({
         'Return relevant source links and avoid invented offers.'
     ),
     'customer-quote': Skill(
-        'customer-quote', '1',
+        'customer-quote', '2',
         'Prepare the draft of a quote that a small merchant gives to a customer. '
         'Read the request, which may be a pasted chat message, and tell apart what is asked from greetings and small talk. '
         'Work out quantities from the context when they are clear, such as the number of guests; otherwise ask. '
@@ -45,6 +45,11 @@ REGISTRY = MappingProxyType({
         'the catalog prices. '
         'On a correction change only what was asked and keep the rest of the draft. '
         'List what the merchant does not sell instead of replacing it by something similar. '
+        'Describe each missing product so that it can be looked up with a supplier: one entry per product, with its usual '
+        'name, the brand, size or type only if the request says it, and the unit it is counted in between brackets, such as '
+        '"Gaseosa cola 2,25 L (botella)" or "Vasos descartables (paquete de 50)". Its quantity counts that unit. '
+        'Never guess a brand, a size or how many come in a package. When the quantity or the unit of a missing product '
+        'is not clear, list it with quantity 1 and ask. '
         'Ask few questions, only when the answer changes products or quantities. Be brief and practical.',
         reserved=True),
 })
