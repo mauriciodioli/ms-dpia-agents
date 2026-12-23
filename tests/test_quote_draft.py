@@ -17,11 +17,12 @@ from agent_engine.dispatcher import Dispatcher
 from agent_engine.integration_models import integrations
 from agent_engine.outbox import OutboxPublisher
 from agent_engine.provider_handlers import provider_handlers
-from agent_engine.pwa_activation import PATH
+from agent_engine.pwa_activation import PATH, QUOTES_PATH
 from agent_engine.task_box import TaskBox
 from agent_engine.worker import Worker
 
 SECRET = 'test-secret-' * 4
+BUSINESS = 'business-key-' * 4
 CATALOG = [{'ref': 'p4', 'nombre': 'Docena de empanadas de carne', 'precio': '180.00'},
            {'ref': 'p5', 'nombre': 'Docena de empanadas de pollo', 'precio': '170.00'},
            {'ref': 'r40', 'nombre': 'Hielo', 'precio': None}]
@@ -49,17 +50,17 @@ def services():
         conn.execute(insert(integrations).values(id='codex', enabled=True, revision=1, diagnostic={},
             config=dict(model='gpt-6.2-sol', timeout_seconds=30, max_output_tokens=2000), updated_at=now))
     app = Flask(__name__)
-    app.config.update(PWA_ACTIVATION_SECRET=SECRET, DPIA_CODEX_ENABLED=True)
+    app.config.update(PWA_ACTIVATION_SECRET=SECRET, BUSINESS_AGENTS_SECRET=BUSINESS, DPIA_CODEX_ENABLED=True)
     app.extensions['agent_engine_engine'] = engine
     init_app(app)
     with app.app_context():  # As the Dispatcher command runs.
         yield app.test_client(), engine
 
 
-def post(client, body, secret=SECRET):
+def post(client, body, secret=SECRET, path=PATH):
     raw, stamp = json.dumps(body).encode(), str(int(time.time()))
-    sign = hmac.new(secret.encode(), stamp.encode() + b'\n' + PATH.encode() + b'\n' + raw, hashlib.sha256).hexdigest()
-    return client.post(PATH, data=raw, content_type='application/json',
+    sign = hmac.new(secret.encode(), stamp.encode() + b'\n' + path.encode() + b'\n' + raw, hashlib.sha256).hexdigest()
+    return client.post(path, data=raw, content_type='application/json',
                        headers={'X-DPIA-Timestamp': stamp, 'X-DPIA-Signature': sign})
 
 
@@ -121,6 +122,21 @@ def test_request_is_signed_owned_and_idempotent(services):
     assert post(client, lookup(draft_id, owner_id=2, publicacion_id=8)).status_code == 404
     with engine.connect() as conn:
         assert len(conn.execute(select(models.schedules)).all()) == 1
+
+
+def test_business_channel_has_its_own_key_and_only_quotes(services):
+    client, engine = services
+    body, channel = order(), dict(secret=BUSINESS, path=QUOTES_PATH)
+    assert post(client, body, path=QUOTES_PATH).status_code == 401  # The B2B key does not open it...
+    assert post(client, body, secret=BUSINESS).status_code == 401   # ...nor the Business key the B2B channel.
+    assert post(client, {'operation': 'billing_policy', 'owner_id': 1}, **channel).status_code == 400
+    assert post(client, order(publicacion_id=8), **channel).status_code == 403
+    draft_id = post(client, body, **channel).json['draft_id']
+    assert post(client, lookup(draft_id), **channel).json == {'estado': 'en_curso'}
+    _, state, _, _ = run(engine, DRAFT)
+    assert state == 'COMPLETED' and post(client, lookup(draft_id), **channel).json['estado'] == 'listo'
+    client.application.config['BUSINESS_AGENTS_SECRET'] = ''
+    assert post(client, body, secret='', path=QUOTES_PATH).status_code == 401
 
 
 def test_draft_goes_through_the_dispatcher_and_back(services):

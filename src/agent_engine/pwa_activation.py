@@ -16,11 +16,12 @@ from .tools import default_registry
 from . import models as m
 
 PATH = '/api/agents/v1/internal/pwa-activations'
+QUOTES_PATH = '/api/agents/v1/internal/business-quotes'
 
 
-def verify_hmac(path):
+def verify_hmac(path, setting='PWA_ACTIVATION_SECRET'):
     # Separate, narrowly scoped credential. Cookies and API-client tokens cannot impersonate owners.
-    key = current_app.config.get('PWA_ACTIVATION_SECRET', '')
+    key = current_app.config.get(setting, '')
     stamp = request.headers.get('X-DPIA-Timestamp', '')
     raw = request.get_data(cache=True) if (request.content_length or 0) <= 65536 else b''
     try:
@@ -32,6 +33,26 @@ def verify_hmac(path):
         raise EngineError('invalid_service_credentials', 401)
 
 
+def _quote_draft(body):
+    from . import quote_draft
+    run = quote_draft.register if body['operation'] == 'quote_draft' else quote_draft.status
+    with get_db_session(engine()) as db_session:
+        return run(db_session.connection(), body), 200
+
+
+@api.post('/internal/business-quotes')
+def business_quotes():
+    """DPIA Business: only customer quote drafts, with its own credential."""
+    if len(current_app.config.get('BUSINESS_AGENTS_SECRET', '')) < 32:
+        raise EngineError('invalid_service_credentials', 401)
+    verify_hmac(QUOTES_PATH, 'BUSINESS_AGENTS_SECRET')
+    arguments()
+    body = json_body()
+    if body.get('operation') not in ('quote_draft', 'quote_draft_status'):
+        raise EngineError('invalid_contract')
+    return _quote_draft(body)
+
+
 @api.post('/internal/pwa-activations')
 def activate_pwa():
     verify_hmac(PATH)
@@ -41,11 +62,7 @@ def activate_pwa():
         from .business_progress import business_progress
         return business_progress(body), 200
     if body.get('operation') in ('quote_draft', 'quote_draft_status'):
-        from . import quote_draft
-        run = quote_draft.register if body['operation'] == 'quote_draft' else quote_draft.status
-        with get_db_session(engine()) as db_session:
-            conn = db_session.connection()
-            return run(conn, body), 200
+        return _quote_draft(body)
     if body.get('operation') == 'billing_policy':
         if set(body) != {'operation','owner_id'} or type(body['owner_id']) is not int or body['owner_id'] < 1:
             raise EngineError('invalid_contract')
