@@ -10,6 +10,8 @@ class Skill:
     id: str
     version: str
     instructions: str
+    # Reserved for the operation that names it: the Planner never offers it for other requests.
+    reserved: bool = False
 
 
 REGISTRY = MappingProxyType({
@@ -32,6 +34,19 @@ REGISTRY = MappingProxyType({
         'Clearly distinguish missing information from verified facts. '
         'Return relevant source links and avoid invented offers.'
     ),
+    'customer-quote': Skill(
+        'customer-quote', '1',
+        'Prepare the draft of a quote that a small merchant gives to a customer. '
+        'Read the request, which may be a pasted chat message, and tell apart what is asked from greetings and small talk. '
+        'Work out quantities from the context when they are clear, such as the number of guests; otherwise ask. '
+        'Quantities use the unit that the product name sells, such as a dozen or a box of six; when units do not divide '
+        'evenly round up and say so. '
+        'When several catalog products fit, prefer the closest name; if the merchant asks for a cheaper or better one, compare '
+        'the catalog prices. '
+        'On a correction change only what was asked and keep the rest of the draft. '
+        'List what the merchant does not sell instead of replacing it by something similar. '
+        'Ask few questions, only when the answer changes products or quantities. Be brief and practical.',
+        reserved=True),
 })
 
 
@@ -60,7 +75,7 @@ def planning_catalog(conn, owner_id):
     if os.getenv('DPIA_SKILLS_ENABLED', 'true').lower() != 'true':
         return {}
     from sqlalchemy import inspect
-    skills = dict(REGISTRY)
+    skills = {key: skill for key, skill in REGISTRY.items() if not skill.reserved}
     inspector = inspect(conn)
     if inspector.has_table('ae_skills') and inspector.has_table('ae_skill_versions'):
         from .skill_repository import SkillRepository

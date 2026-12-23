@@ -27,6 +27,14 @@
   },
   {
    "enabled": true,
+   "id": "dpia.quote.draft",
+   "name": "Borrador de presupuesto",
+   "operation": null,
+   "room": "busca",
+   "text": "Elige productos y cantidades del catálogo para un cliente. Lo solicita DPIA B2B."
+  },
+  {
+   "enabled": true,
    "id": "dpia.business.image",
    "name": "Generación de imagen",
    "operation": "imagen",

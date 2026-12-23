@@ -23,6 +23,8 @@ from .streams import RedisStreams
 PATH = '/api/internal/bot421/video/adjust-script'
 TOOL = 'dpia.script.adjust'
 OPERATION = 'bot421_script_adjustment'
+KIND = 'BOT421_SERVICE'
+ACCEPTED, REJECTED = 'SCRIPT_ADJUSTED', 'SCRIPT_ADJUSTMENT_INVALID'
 SUBJECT = {'usuario_id', 'publicacion_id', 'session_ref', 'jwt_exp'}
 TERMINAL = ('DELIVERED', 'FAILED', 'CANCELLED')
 SCOPES = frozenset({'jobs:create', 'jobs:read', 'results:read'})
@@ -102,8 +104,15 @@ def output_valid(text, seconds):
     return isinstance(text, str) and bool(text.strip()) and len(text) <= 20000 and len(text.split()) <= 4 * seconds
 
 
+def result_valid(output, parameters):
+    return output_valid(output.get('summary'), parameters['duration_seconds'])
+
+
 def adjust_principal(owner, agent_id):
-    return Principal(owner, 'BOT421_SERVICE', 'bot421-video', SCOPES, False, frozenset({agent_id}))
+    return Principal(owner, KIND, 'bot421-video', SCOPES, False, frozenset({agent_id}))
+
+
+service_principal = adjust_principal
 
 
 def schedule_job(conn, schedule):

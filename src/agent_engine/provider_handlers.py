@@ -146,7 +146,8 @@ class ProviderHandlers:
             secret = None if provider == 'codex' else self.service.decrypt(row)
             return row, secret, remaining, {
                 'agent_instructions': job['configuration_snapshot'].get('instructions', ''),
-                'request_instructions': job['request_snapshot'].get('instructions', '')}, provider
+                'request_instructions': job['request_snapshot'].get('instructions', ''),
+                'skill': (job['configuration_snapshot'].get('planning_skill') or {}).get('instructions', '')}, provider
 
     def record_usage(self, context, provider, reference, *, input_tokens=None, output_tokens=None,
                       verified=True, evidence_source='PROVIDER_RESPONSE'):
@@ -190,6 +191,31 @@ class ProviderHandlers:
             raise EngineError('provider_invalid_response', 502)
         return dict(schema_version='agents.result.v1', summary=text.strip(),
                     findings=[], sources=[], warnings=[])
+
+    def draft_quote(self, context, parameters):
+        from . import quote_draft
+        from .codex_transport import CodexBridgeHTTP
+        if not quote_draft.input_valid(parameters):
+            raise EngineError('invalid_direct_operation_input', 422)
+        row, _, budget, instructions, provider = self.prepare(context, 'codex')
+        if provider != 'codex':
+            raise EngineError('provider_not_authorized', 403)
+        if budget <= 0:
+            raise EngineError('output_token_budget_exceeded', 409)
+        prompt = quote_draft.prompt(parameters, instructions['skill'])
+        context.mark_submitting(row['revision'])
+        parsed = CodexBridgeHTTP(self.service.config).request(prompt=prompt, objective='Quote draft',
+            model=row['config']['model'], timeout=row['config']['timeout_seconds'], text_only=True)['output']
+        reference = 'codex_' + uuid4().hex[:24]
+        context.mark_submitted(reference)
+        draft = quote_draft.clean(parsed, parameters)
+        self.record_usage(context, 'openai.codex', reference,
+            input_tokens=max(len(prompt.encode()) // 4, 1),
+            output_tokens=max(len(json.dumps(parsed, ensure_ascii=False).encode()) // 4, 1),
+            verified=False, evidence_source='CODEX_ESTIMATED')
+        if draft is None:
+            raise EngineError('provider_invalid_response', 502)
+        return quote_draft.output(draft)
 
     def scraper(self, context, parameters):
         row, secret, _, _, _ = self.prepare(context, 'dpia-scraper')
@@ -327,6 +353,8 @@ def provider_handlers(engine, config, *, http=None):
     registry.register('openai.analysis', Handler(implementations.analysis, RESULT))
     from .script_adjustment import TOOL
     registry.register(TOOL, Handler(implementations.adjust_script, RESULT))
+    from .quote_draft import TOOL as QUOTE
+    registry.register(QUOTE, Handler(implementations.draft_quote, RESULT))
     from .mcp_runtime import MCPHandler
     registry.mcp_handler=Handler(MCPHandler(engine,config),RESULT,requires_provider_grant=False)
     return registry

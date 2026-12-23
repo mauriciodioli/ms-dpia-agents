@@ -172,16 +172,17 @@ class TaskBox:
             if check_integration:
                 require_enabled(conn, 'openai.codex')
             return self.registry.tools[IMAGE]
-        from .script_adjustment import OPERATION, TOOL as ADJUST, authorize_subject, enabled
-        if task['tool_id'] == ADJUST:
+        from .direct_operations import by_tool, same_request
+        direct = by_tool(task['tool_id'])
+        if direct:
             schedule = conn.execute(select(m.schedules.c.definition).where(
                 m.schedules.c.owner_id == job['owner_id'], m.schedules.c.agent_id == job['agent_id'],
                 m.schedules.c.id == job['schedule_id'])).scalar()
-            if (not enabled() or not schedule or schedule.get('operation') != OPERATION
-                    or authorize_subject(conn, schedule['subject'], self.now()) != job['owner_id']
+            if (not direct.enabled() or not schedule or schedule.get('operation') != direct.OPERATION
+                    or direct.authorize_subject(conn, schedule['subject'], self.now()) != job['owner_id']
                     or job['configuration_snapshot'].get('reasoning_provider') != 'openai.codex'
-                    or job['configuration_snapshot'].get('capabilities') != [ADJUST]
-                    or task['input_snapshot'].get('parameters') != schedule['parameters']):
+                    or job['configuration_snapshot'].get('capabilities') != [direct.TOOL]
+                    or not same_request(direct, task['input_snapshot'].get('parameters'), schedule['parameters'])):
                 raise EngineError('tool_not_authorized', 403)
             from .provider_access import revoked
             from .integrations import require_enabled
@@ -189,7 +190,7 @@ class TaskBox:
                 raise EngineError('provider_access_revoked', 403)
             if check_integration:
                 require_enabled(conn, 'openai.codex')
-            return self.registry.tools[ADJUST]
+            return self.registry.tools[direct.TOOL]
         from .video_plan import TOOLS,SCRIPT,authorize
         if task['tool_id'] in TOOLS:
             if task['tool_id'] not in job['configuration_snapshot'].get('capabilities',[]):raise EngineError('tool_authorization_revoked',403)
@@ -495,6 +496,11 @@ class TaskBox:
         if error_code == 'insufficient_quota':
             # Explicit provider rejection: do not automatically submit again.
             self._fail(conn, job, error_code)
+            return
+        from .quote_draft import TOOL as QUOTE
+        if uncertain and task['tool_id'] == QUOTE:
+            # A draft only reads text and changes nothing outside: close it so the merchant can ask again.
+            self._fail(conn, job, error_code or 'PROVIDER_CONFIRMATION_REQUIRED')
             return
         if uncertain and task['tool_id']=='dpia.video.script' and task['provider_job_id'] and error_code in ('VIDEO_SCRIPT_INVALID_RESPONSE','VIDEO_SCRIPT_INVALID_REFERENCE','VIDEO_SCRIPT_DURATION_EXCEEDED','VIDEO_SCRIPT_SOURCE_LIMIT','invalid_token_usage','invalid_task_output','invalid_contract'):
             self._fail(conn,job,error_code);return

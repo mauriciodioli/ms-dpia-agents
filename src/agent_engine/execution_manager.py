@@ -100,12 +100,12 @@ class ExecutionManager:
             if isinstance(summary, str) and summary.strip():
                 return 'ACCEPT', 'BUSINESS_DRAFT_PREPARED'
             return 'REJECT', 'BUSINESS_CONTENT_INVALID'
-        from .script_adjustment import TOOL, output_valid
-        if task['tool_id'] == TOOL:
-            params = task['input_snapshot']['parameters']
-            if not following and output_valid(output.get('summary'), params['duration_seconds']):
-                return 'ACCEPT', 'SCRIPT_ADJUSTED'
-            return 'REJECT', 'SCRIPT_ADJUSTMENT_INVALID'
+        from .direct_operations import by_tool
+        direct = by_tool(task['tool_id'])
+        if direct:
+            if not following and direct.result_valid(output, task['input_snapshot']['parameters']):
+                return 'ACCEPT', direct.ACCEPTED
+            return 'REJECT', direct.REJECTED
         from .video_plan import SCRIPT,PRODUCE
         if task['tool_id']==SCRIPT:
             from .video_worker import prior_script
@@ -283,7 +283,7 @@ class ExecutionManager:
             .values(configuration_snapshot=snapshot))
         box._retry_or_block(conn, job, task, error_code=error_code)
 
-    def _plan(self, agent, body, *, permitted_tools=None, reasoning_provider=None):
+    def _plan(self, agent, body, *, permitted_tools=None, reasoning_provider=None, direct=None):
         from .provider_access import ensure_access
         # The engine is resolved once by Dispatcher.submit() (same open
         # connection/transaction it later snapshots into the job's
@@ -302,6 +302,7 @@ class ExecutionManager:
         planner.reasoning_provider = reasoning_provider
         planner.native_business = getattr(self.resolved_skill, 'id', None) == 'business-creation'
         planner.business_author = self.business_author
+        planner.direct = direct
         planner.business_operation = self.business_operation
         from .skills import planning_catalog, planning_instructions
         planner.task_instructions = planning_instructions(body, self.resolved_skill)
@@ -323,7 +324,7 @@ class ExecutionManager:
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 
     def prepare(self, agent, body, job_id=None, *, automatic=False, reasoning_provider=None,
-                script_adjustment=None, business_images=None, business_publication=None,
+                direct=None, business_images=None, business_publication=None,
                 business_catalog_images=None, business_catalog_persist=None):
         if business_catalog_persist is not None:
             from .catalog import plan_business_catalog
@@ -336,8 +337,16 @@ class ExecutionManager:
             return Planner.plan_business_publication(body, business_publication)
         if business_images is not None:
             return Planner.plan_business_images(body, business_images)
-        if script_adjustment is not None:
-            return Planner.plan_script_adjustment(body, script_adjustment['parameters'])
+        if direct is not None:
+            operation, parameters = direct
+            if not hasattr(operation, 'SKILL'):
+                return Planner.plan_direct(body, *direct)
+            if not operation.input_valid(parameters):
+                raise EngineError('invalid_direct_operation_input', 422)
+            from .skills import resolve
+            self.resolved_skill = resolve(body, self.conn, agent['owner_id'])
+            return self._plan({**agent, '_task_context': operation.planning_context(parameters)}, body,
+                              reasoning_provider=reasoning_provider, direct=direct)
         if body.get('skill') is True:
             from .skills import resolve
             self.resolved_skill = resolve(body, self.conn, agent['owner_id'])

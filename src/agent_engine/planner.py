@@ -33,6 +33,7 @@ class Planner:
         self.skill_catalog = {}
         self.business_author = None
         self.business_operation = None
+        self.direct = None  # (operation, registered input) of a planned direct operation.
 
     @property
     def engine_key(self):
@@ -84,11 +85,10 @@ class Planner:
                                     for index in range(len(VIEWS))]}
 
     @staticmethod
-    def plan_script_adjustment(body, parameters):
-        from .script_adjustment import TOOL, input_valid
-        if not input_valid(parameters):
-            raise EngineError('invalid_script_adjustment_input', 422)
-        return {**body, 'pipeline': [{'tool': TOOL, 'parameters': parameters}]}
+    def plan_direct(body, operation, parameters):
+        if not operation.input_valid(parameters):
+            raise EngineError('invalid_direct_operation_input', 422)
+        return {**body, 'pipeline': [{'tool': operation.TOOL, 'parameters': parameters}]}
 
     def plan(self, objective, agent, limits, job_id=None):
         if not isinstance(objective, str) or not 1 <= len(objective.strip()) <= 4000:
@@ -112,6 +112,8 @@ class Planner:
             tools = [tool for tool in tools if tool['kind'] == 'analysis']
         elif getattr(self, 'native_business', False):
             tools = [tool for tool in tools if tool['kind'] in ('web_search', 'web_fetch', 'analysis')]
+        if self.direct:
+            tools = [self.direct[0].planning_tool()]
         if not tools:
             raise EngineError('planner_no_available_tools', 409)
         config = self.service.row(self.conn, self.engine_key)
@@ -213,6 +215,9 @@ class Planner:
                 raise EngineError('planner_invalid_response', 502) from None
             if not isinstance(parameters, dict):
                 raise EngineError('planner_invalid_response', 502)
+            if self.direct:
+                validated.append({'tool': step['tool'], 'parameters': self.direct[0].planned(parameters, self.direct[1])})
+                continue
             if content_preparation:
                 from .business_progress import CONTENT, CONTENT_INSTRUCTIONS, FOLLOWUPS
                 parameters['instructions'] = (CONTENT_INSTRUCTIONS if self.business_operation in (None, CONTENT)
