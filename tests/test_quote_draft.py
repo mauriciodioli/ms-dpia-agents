@@ -49,10 +49,11 @@ def services():
         conn.execute(insert(integrations).values(id='codex', enabled=True, revision=1, diagnostic={},
             config=dict(model='gpt-6.2-sol', timeout_seconds=30, max_output_tokens=2000), updated_at=now))
     app = Flask(__name__)
-    app.config['PWA_ACTIVATION_SECRET'] = SECRET
+    app.config.update(PWA_ACTIVATION_SECRET=SECRET, DPIA_CODEX_ENABLED=True)
     app.extensions['agent_engine_engine'] = engine
     init_app(app)
-    return app.test_client(), engine
+    with app.app_context():  # As the Dispatcher command runs.
+        yield app.test_client(), engine
 
 
 def post(client, body, secret=SECRET):
@@ -71,10 +72,21 @@ def lookup(draft_id, **changes):
     return {'operation': 'quote_draft_status', 'owner_id': 1, 'publicacion_id': 7, 'draft_id': draft_id, **changes}
 
 
+PLAN = {'steps': [{'tool': quote_draft.TOOL, 'parameters_json': json.dumps({'enfoque': 'Buscar las empanadas y avisar la gaseosa.'})}]}
+
+
+def plan(engine, reply=PLAN):
+    """Dispatcher -> Manager -> Planner with the skill -> Dispatcher. Returns the prompt and the round report."""
+    with patch('agent_engine.codex_transport.CodexBridgeHTTP.request', return_value={'output': reply}) as bridge, engine.begin() as conn:
+        report = Dispatcher(conn, now=now_utc().replace(microsecond=0)).tick()
+    return bridge, report
+
+
 def run(engine, reply):
-    """One real round: Dispatcher -> outbox -> analysis worker -> Dispatcher."""
+    """One real round: Dispatcher and Planner -> outbox -> TaskBox and analysis worker -> Dispatcher."""
+    _, planned = plan(engine)
     with engine.begin() as conn:
-        job_id, = Dispatcher(conn, now=now_utc().replace(microsecond=0)).tick()['scheduled']
+        job_id, = planned['scheduled']
         assert conn.execute(select(models.tasks.c.tool_id).where(models.tasks.c.job_id == job_id)).scalar_one() == quote_draft.TOOL
     streams, box = Mock(), TaskBox(engine)
     streams.publish.return_value = '1-0'
@@ -130,7 +142,9 @@ def test_products_outside_the_catalog_are_never_delivered(services):
     draft_id = post(client, order()).json['draft_id']
     _, state, _, _ = run(engine, {**DRAFT, 'items': [{'ref': 'p99', 'cantidad': 1}]})
     assert state != 'COMPLETED'
-    assert 'borrador' not in post(client, lookup(draft_id)).json
+    # It closes at once, says why, and the merchant can ask again.
+    assert post(client, lookup(draft_id)).json == {'estado': 'fallido', 'motivo': 'respuesta_invalida'}
+    assert post(client, order()).status_code == 200
 
 
 @pytest.mark.parametrize('raw', [None, [], {}, {**DRAFT, 'total': 5}, {**DRAFT, 'mensaje': ''}, {**DRAFT, 'items': None},
@@ -138,3 +152,58 @@ def test_products_outside_the_catalog_are_never_delivered(services):
     {**DRAFT, 'items': [{'ref': 'p4', 'cantidad': 1}] * 2}, {**DRAFT, 'items': [{'ref': ['p4'], 'cantidad': 1}]}])
 def test_malformed_answers_are_rejected(raw):
     assert quote_draft.clean(raw, {'catalogo': CATALOG}) is None
+
+
+def test_planner_works_with_the_skill_and_cannot_rewrite_the_request(services):
+    client, engine = services
+    body = order()
+    post(client, body)
+    bridge, report = plan(engine)
+    job_id, = report['scheduled']
+    prompt = bridge.call_args.kwargs['prompt']
+    assert 'Prepare the draft of a quote' in prompt and '40 empanadas' in prompt and 'dpia.amazon.search' not in prompt
+    with engine.connect() as conn:
+        job = conn.execute(select(models.jobs).where(models.jobs.c.id == job_id)).mappings().one()
+        assert job['configuration_snapshot']['planning_skill']['id'] == 'customer-quote'
+        assert conn.execute(select(models.tasks.c.input_snapshot)).scalar_one()['parameters'] == {
+            'pedido': body['pedido'], 'catalogo': CATALOG, 'borrador': [], 'enfoque': 'Buscar las empanadas y avisar la gaseosa.'}
+        assert len(conn.execute(select(models.usage)).all()) == 1  # The planning call is recorded.
+        jobs = {'job': job, 'events': conn.execute(select(models.events)).mappings().all(),
+                'tasks': conn.execute(select(models.tasks)).mappings().all(), 'attempts': []}
+    from agent_engine.office import build_stops
+    rooms = [stop['room'] for stop in build_stops(**jobs, planned=True, skill='customer-quote')]
+    assert rooms == ['recepcion', 'dispatcher', 'manager', 'planner', 'manager', 'dispatcher', 'cola']
+
+
+@pytest.mark.parametrize('proposal', [{}, {'enfoque': ''}, {'enfoque': 'x', 'catalogo': []}, {'enfoque': 'x', 'pedido': 'otro'}])
+def test_a_plan_that_touches_the_request_is_discarded(services, proposal):
+    client, engine = services
+    draft_id = post(client, order()).json['draft_id']
+    _, report = plan(engine, {'steps': [{'tool': quote_draft.TOOL, 'parameters_json': json.dumps(proposal)}]})
+    assert report['scheduled'] == []
+    assert post(client, lookup(draft_id)).json == {'estado': 'fallido', 'motivo': 'planificacion'}
+    assert post(client, order()).status_code == 200
+
+
+def test_the_skill_is_reserved_for_quotes():
+    from agent_engine import skills
+    assert skills.REGISTRY['customer-quote'].reserved
+    with patch('agent_engine.skills.SkillRepository', create=True), create_engine('sqlite://').connect() as conn:
+        assert set(skills.planning_catalog(conn, 1)) == {'business-creation', 'commercial-search'}
+
+
+def test_worker_receives_the_skill_and_the_plan(services):
+    client, engine = services
+    post(client, order())
+    _, _, bridge, _ = run(engine, DRAFT)
+    prompt = bridge.call_args.kwargs['prompt']
+    assert 'Prepare the draft of a quote' in prompt and 'avisar la gaseosa' in prompt
+
+
+def test_a_silent_provider_also_closes_the_draft(services):
+    client, engine = services
+    draft_id = post(client, order()).json['draft_id']
+    from agent_engine.errors import EngineError
+    with patch('agent_engine.provider_handlers.uuid4', side_effect=EngineError('codex_bridge_disconnected', 503)):
+        run(engine, DRAFT)
+    assert post(client, lookup(draft_id)).json == {'estado': 'fallido', 'motivo': 'sin_respuesta'}

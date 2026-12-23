@@ -283,7 +283,7 @@ class ExecutionManager:
             .values(configuration_snapshot=snapshot))
         box._retry_or_block(conn, job, task, error_code=error_code)
 
-    def _plan(self, agent, body, *, permitted_tools=None, reasoning_provider=None):
+    def _plan(self, agent, body, *, permitted_tools=None, reasoning_provider=None, direct=None):
         from .provider_access import ensure_access
         # The engine is resolved once by Dispatcher.submit() (same open
         # connection/transaction it later snapshots into the job's
@@ -302,6 +302,7 @@ class ExecutionManager:
         planner.reasoning_provider = reasoning_provider
         planner.native_business = getattr(self.resolved_skill, 'id', None) == 'business-creation'
         planner.business_author = self.business_author
+        planner.direct = direct
         planner.business_operation = self.business_operation
         from .skills import planning_catalog, planning_instructions
         planner.task_instructions = planning_instructions(body, self.resolved_skill)
@@ -337,7 +338,15 @@ class ExecutionManager:
         if business_images is not None:
             return Planner.plan_business_images(body, business_images)
         if direct is not None:
-            return Planner.plan_direct(body, *direct)
+            operation, parameters = direct
+            if not hasattr(operation, 'SKILL'):
+                return Planner.plan_direct(body, *direct)
+            if not operation.input_valid(parameters):
+                raise EngineError('invalid_direct_operation_input', 422)
+            from .skills import resolve
+            self.resolved_skill = resolve(body, self.conn, agent['owner_id'])
+            return self._plan({**agent, '_task_context': operation.planning_context(parameters)}, body,
+                              reasoning_provider=reasoning_provider, direct=direct)
         if body.get('skill') is True:
             from .skills import resolve
             self.resolved_skill = resolve(body, self.conn, agent['owner_id'])

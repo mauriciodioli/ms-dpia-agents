@@ -1,8 +1,8 @@
-"""One-step operations requested by another DPIA service.
+"""Operations requested by another DPIA service, with their own tool and a registered input.
 
-The request itself fixes the tool and its input, so there is nothing to plan. Each module declares
-OPERATION, TOOL, KIND, ACCEPTED, REJECTED, enabled, authorize_subject, service_principal, input_valid
-and result_valid.
+Each module declares OPERATION, TOOL, KIND, ACCEPTED, REJECTED, enabled, authorize_subject,
+service_principal, input_valid and result_valid. One that also declares SKILL is planned: the Planner
+works with that skill and may only fill the PLANNED fields; the registered input is never rewritten.
 """
 
 
@@ -17,6 +17,13 @@ def by_tool(tool):
 
 def by_kind(kind):
     return next((item for item in operations() if item.KIND == kind), None)
+
+
+def same_request(operation, parameters, registered):
+    """The task still carries exactly what the service registered, apart from what the Planner added."""
+    planned = getattr(operation, 'PLANNED', ())
+    return isinstance(parameters, dict) and {
+        key: value for key, value in parameters.items() if key not in planned} == registered
 
 
 def accepted(job, tasks):

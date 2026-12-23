@@ -33,6 +33,7 @@ class Planner:
         self.skill_catalog = {}
         self.business_author = None
         self.business_operation = None
+        self.direct = None  # (operation, registered input) of a planned direct operation.
 
     @property
     def engine_key(self):
@@ -111,6 +112,8 @@ class Planner:
             tools = [tool for tool in tools if tool['kind'] == 'analysis']
         elif getattr(self, 'native_business', False):
             tools = [tool for tool in tools if tool['kind'] in ('web_search', 'web_fetch', 'analysis')]
+        if self.direct:
+            tools = [self.direct[0].planning_tool()]
         if not tools:
             raise EngineError('planner_no_available_tools', 409)
         config = self.service.row(self.conn, self.engine_key)
@@ -212,6 +215,9 @@ class Planner:
                 raise EngineError('planner_invalid_response', 502) from None
             if not isinstance(parameters, dict):
                 raise EngineError('planner_invalid_response', 502)
+            if self.direct:
+                validated.append({'tool': step['tool'], 'parameters': self.direct[0].planned(parameters, self.direct[1])})
+                continue
             if content_preparation:
                 from .business_progress import CONTENT, CONTENT_INSTRUCTIONS, FOLLOWUPS
                 parameters['instructions'] = (CONTENT_INSTRUCTIONS if self.business_operation in (None, CONTENT)

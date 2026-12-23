@@ -269,7 +269,8 @@ class Dispatcher:
         elif business_images is not None:
             effective_body = manager.prepare(agent, body, business_images=business_images)
         elif direct:
-            effective_body = manager.prepare(agent, body, direct=(direct, definition['parameters']))
+            effective_body = manager.prepare(agent, body, direct=(direct, definition['parameters']),
+                                             reasoning_provider=reasoning_provider)
         else:
             effective_body = manager.prepare(agent, body, job_id=job_id, automatic=automatic,
                                              reasoning_provider=reasoning_provider)
