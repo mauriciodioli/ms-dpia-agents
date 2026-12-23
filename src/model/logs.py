@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from flask import Blueprint, current_app, g, jsonify, request, session
 from sqlalchemy import Column, Integer, String, DateTime, Boolean, Text, insert
 from utils.db import db
+from utils.db_session import get_db_session
 
 logs = Blueprint('logs', __name__)
 
@@ -124,7 +125,8 @@ def write_log(values):
         return True
     try:
         # Independent transaction: never commits or rolls back business data.
-        with db.engine.begin() as conn:
+        with get_db_session() as db_session:
+            conn = db_session.connection()
             conn.execute(insert(Logs.__table__).values(**values))
         return True
     except Exception:

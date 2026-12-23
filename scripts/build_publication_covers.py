@@ -82,14 +82,14 @@ def atomic_text(path,content):
 def main():
     # Import config only during an explicit manual invocation, never during tests.
     from app import app
-    from utils.db import db
+    from utils.db_session import get_db_session
     target=ROOT/'src/static/images/publication-covers'
     manifest_path=target/'manifest.json'
     previous=json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    with app.app_context(), db.engine.connect() as connection:
+    with app.app_context(), get_db_session(read_only=True) as db_session:
+        connection=db_session.connection()
         connection.exec_driver_sql('START TRANSACTION READ ONLY')
-        try:snapshot=read_snapshot(connection)
-        finally:connection.rollback()
+        snapshot=read_snapshot(connection)
     resolved=resolve_snapshot(snapshot)
     loader=BucketImages(target)
     try:

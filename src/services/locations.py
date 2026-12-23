@@ -2,6 +2,7 @@
 from sqlalchemy import func
 import unicodedata
 from model.codigoPostal import CodigoPostal
+from utils.db_session import get_db_session
 
 
 def city_key(value):
@@ -11,10 +12,11 @@ def city_key(value):
 
 
 def cities_for_country(country):
-    rows = CodigoPostal.query.filter(
-        func.lower(func.trim(CodigoPostal.pais)) == country.strip().lower(),
-        CodigoPostal.ciudad.isnot(None),
-    ).order_by(CodigoPostal.ciudad, CodigoPostal.id).all()
+    with get_db_session() as session:
+        rows = session.query(CodigoPostal.id, CodigoPostal.ciudad).filter(
+            func.lower(func.trim(CodigoPostal.pais)) == country.strip().lower(),
+            CodigoPostal.ciudad.isnot(None),
+        ).order_by(CodigoPostal.ciudad, CodigoPostal.id).all()
     cities = {}
     for row in rows:
         name = row.ciudad.strip()

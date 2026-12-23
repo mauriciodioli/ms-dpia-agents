@@ -143,14 +143,11 @@ def get_decrypted_content(msg, session=None):
 
                 if session:
                     try:
-                        session.add(msg)
-                        session.flush()
+                        # Savepoint: si falla se deshace solo esto; confirma get_db_session().
+                        with session.begin_nested():
+                            session.add(msg)
                     except Exception as db_error:
                         print(f"[ENC] ⚠️ Mensaje {msg.id}: error guardando encriptación: {db_error}")
-                        try:
-                            session.rollback()
-                        except Exception:
-                            pass
 
                 return original_content
             except Exception as encrypt_error:

@@ -397,8 +397,11 @@ class AnalysisEngineSelectionTests(unittest.TestCase):
         from agent_engine.provider_handlers import ProviderHandlers
         handlers = ProviderHandlers(self.service)
         context = MagicMock()
-        handlers.record_usage(context, 'dpia.scraper', 'ref-1')
-        inserted = context.box.engine.begin.return_value.__enter__.return_value.execute.call_args[0][0]
+        with patch('agent_engine.provider_handlers.get_db_session') as opened:
+            handlers.record_usage(context, 'dpia.scraper', 'ref-1')
+        opened.assert_called_once_with(context.box.engine)
+        conn = opened.return_value.__enter__.return_value.connection.return_value
+        inserted = conn.execute.call_args[0][0]
         compiled = inserted.compile().params
         self.assertTrue(compiled['verified'])
         self.assertEqual(compiled['evidence_source'], 'PROVIDER_RESPONSE')

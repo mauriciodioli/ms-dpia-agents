@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from utils.db_session import get_db_session
 from . import models as m
 from .auth import now_utc
 
@@ -53,7 +54,8 @@ def record(conn, job, phase, **fields):
 def record_detached(engine, job, phase, **fields):
     """Insert in its own short transaction (used around external calls)."""
     try:
-        with engine.begin() as conn:
+        with get_db_session(engine) as db_session:
+            conn = db_session.connection()
             conn.execute(m.trace_log.insert().values(**_row(job, phase, **fields)))
     except Exception as error:
         LOG.warning('trace_log_skipped %s %s: %s', job.get('id'), phase, type(error).__name__)

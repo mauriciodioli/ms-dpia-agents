@@ -22,17 +22,10 @@ class JobSearchResult(db.Model):
     def __repr__(self):
         return f"JobSearchResult(id={self.id}, job_search_id={self.job_search_id}, job_offer_id={self.job_offer_id}, match_score={self.match_score}, rank={self.rank})"
 
-    @classmethod
-    def crear_tabla_job_search_result(cls):
-        from sqlalchemy import inspect
-        insp = inspect(db.engine)
-        if not insp.has_table("job_search_result"):
-            db.create_all()
 
 class JobSearchResultSchema(SQLAlchemyAutoSchema):
     class Meta:
         model = JobSearchResult
         load_instance = True
-        sqla_session = db.session
 
 job_search_result_schema = JobSearchResultSchema()

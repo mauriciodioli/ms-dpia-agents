@@ -1,6 +1,6 @@
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect, Column, Integer, String, ForeignKey
+from sqlalchemy import Column, Integer, String, ForeignKey
 from sqlalchemy.orm import relationship
 
 
@@ -30,12 +30,6 @@ class PublicacionCodigoPostal(db.Model):
         return f"PublicacionCodigoPostal(id={self.id},publicacion_id={self.publicacion_id}, codigoPostal_id={self.codigoPostal_id}, estado={self.estado})"
                                                                                   
     
-    @classmethod
-    def crear_tabla_publicacionCodigoPostal(self):
-        # Verificar si la tabla 'ambitos' existe antes de crearla
-        insp = inspect(db.engine)
-        if not insp.has_table("publicacionCodigoPostal"):
-            db.create_all()
 
 
 

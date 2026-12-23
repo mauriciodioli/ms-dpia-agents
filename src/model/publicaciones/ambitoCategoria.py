@@ -1,6 +1,6 @@
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect, Column, Integer, String, ForeignKey
+from sqlalchemy import Column, Integer, String, ForeignKey
 from sqlalchemy.orm import relationship
 
 
@@ -39,12 +39,6 @@ class AmbitoCategoria(db.Model):
     def __repr__(self):
         return f"AmbitoCategoria(id={self.id}, nombre={self.nombre}, descripcion={self.descripcion}, idioma={self.idioma},color={self.color}, valor={self.valor}, estado={self.estado} , categoria_general_id={self.categoria_general_id})"
     
-    @classmethod
-    def crear_tabla_ambitoCategoria(self):
-        # Verificar si la tabla 'ambitos' existe antes de crearla
-        insp = inspect(db.engine)
-        if not insp.has_table("ambitoCategoria"):
-            db.create_all()
 
 
 

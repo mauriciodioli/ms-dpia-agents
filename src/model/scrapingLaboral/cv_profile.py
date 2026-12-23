@@ -24,17 +24,10 @@ class CVProfile(db.Model):
     def __repr__(self):
         return f"CVProfile(id={self.id}, user_id={self.user_id}, created_at={self.created_at}, source_type={self.source_type})"
 
-    @classmethod
-    def crear_tabla_cv_profile(cls):
-        from sqlalchemy import inspect
-        insp = inspect(db.engine)
-        if not insp.has_table("cv_profile"):
-            db.create_all()
 
 class CVProfileSchema(SQLAlchemyAutoSchema):
     class Meta:
         model = CVProfile
         load_instance = True
-        sqla_session = db.session
 
 cv_profile_schema = CVProfileSchema()

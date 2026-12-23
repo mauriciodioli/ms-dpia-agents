@@ -1,6 +1,6 @@
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect, Column, Integer, String, ForeignKey
+from sqlalchemy import Column, Integer, String, ForeignKey
 from sqlalchemy.orm import relationship
 
 
@@ -31,12 +31,6 @@ class Ambito_usuario(db.Model):
         return f"Ambito_usuario(id={self.id},ambito_id={self.ambito_id},publicacion_id={self.publicacion_id}, user_id={self.user_id}, estado={self.estado})"
                                                                                   
     
-    @classmethod
-    def crear_tabla_ambito_usuario(self):
-        # Verificar si la tabla 'ambitos' existe antes de crearla
-        insp = inspect(db.engine)
-        if not insp.has_table("ambito_usuario"):
-            db.create_all()
 
 
 

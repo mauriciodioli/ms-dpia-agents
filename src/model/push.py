@@ -1,6 +1,5 @@
 from flask import Blueprint, request, jsonify
 from utils.db import db, ma
-from sqlalchemy import inspect
 from sqlalchemy.sql import func
 
 
@@ -20,11 +19,6 @@ class PushSubscription(db.Model):
     created_at = db.Column(db.DateTime, server_default=func.now(), nullable=False)
     updated_at = db.Column(db.DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
-    @classmethod
-    def crear_tabla_push_subscription(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table(cls.__tablename__):
-            db.create_all()
 
 
 class Meta(ma.Schema):

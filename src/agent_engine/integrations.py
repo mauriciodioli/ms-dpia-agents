@@ -10,6 +10,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import inspect, select, insert, update
 from sqlalchemy.exc import IntegrityError
+from utils.db_session import get_db_session
 from . import models as m
 from .auth import now_utc
 from .codex_transport import codex_bridge_enabled
@@ -197,7 +198,8 @@ class IntegrationService:
         return result
 
     def get(self, provider):
-        with self.engine.connect() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             return self.public(conn, provider, self.row(conn, provider))
 
     @staticmethod
@@ -226,7 +228,8 @@ class IntegrationService:
 
     def mutate(self, provider, expected, changes, actor, action, reason=None):
         try:
-            with self.engine.begin() as conn:
+            with get_db_session(self.engine) as db_session:
+                conn = db_session.connection()
                 self._apply(conn, provider, expected, changes, actor, action, reason)
                 return self.public(conn, provider, self.row(conn, provider))
         except IntegrityError:
@@ -238,7 +241,8 @@ class IntegrationService:
             raise EngineError('invalid_contract')
         config = self.valid_config(provider, body['config'])
         changes = dict(config=config, enabled=False, diagnostic={}, checked_at=None, last_success_at=None)
-        with self.engine.connect() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             row = self.row(conn, provider)
         secret = body.get('credential')
         if secret is not None:
@@ -258,7 +262,8 @@ class IntegrationService:
         expected = self.revision(body)
         if set(body) != {'expected_revision'}:
             raise EngineError('invalid_contract')
-        with self.engine.connect() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             row = self.row(conn, provider)
             if row['revision'] != expected:
                 raise EngineError('revision_conflict', 409)
@@ -282,7 +287,8 @@ class IntegrationService:
             changes['last_success_at'] = self.clock()
         error = diag['error']
         # Availability is rechecked after network I/O; CAS protects concurrent disable/save.
-        with self.engine.connect() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             ready = self.readiness(conn, provider, row)
         if enable:
             error = error or ('adapter_not_implemented' if not ready['adapter_implemented'] else
@@ -307,7 +313,8 @@ class IntegrationService:
         """
         counterpart = 'codex' if provider == 'openai' else 'openai'
         try:
-            with self.engine.begin() as conn:
+            with get_db_session(self.engine) as db_session:
+                conn = db_session.connection()
                 rows = {key: self.row(conn, key, lock=True) for key in sorted(ENGINE_PROVIDERS)}
                 if rows[counterpart]['enabled']:
                     self._apply(conn, counterpart, rows[counterpart]['revision'],

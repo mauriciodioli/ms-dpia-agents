@@ -1,6 +1,7 @@
 """Live, uncached MCP catalog and immutable per-job version evidence."""
 from contextlib import contextmanager
 from uuid import UUID
+from utils.db_session import get_db_session
 from .errors import EngineError
 from .mcp_repository import MCPRepository, tool_id
 from .mcp_service import schema_hash
@@ -37,7 +38,9 @@ class LiveRegistry:
     def tools(self):
         if self.conn is not None:rows=MCPRepository(self.conn).catalog(self.owner)
         else:
-            with self.engine.connect() as conn:rows=MCPRepository(conn).catalog(self.owner)
+            with get_db_session(self.engine) as db_session:
+                conn = db_session.connection()
+                rows=MCPRepository(conn).catalog(self.owner)
         result=dict(self.base.tools)
         for row in rows:
             identifier=tool_id(row['id'])

@@ -11,9 +11,9 @@ from model.codigoPostal import CodigoPostal
 from services.locations import postal_ids_for_city
 from services.dpia_client import DPIAClient, catalog_filters
 from services.query_preparation import PreparationError, COUNTRIES
-from utils.db import db
 from services.task_names import task_name
 from services.task_name_backfill import fill_missing_v1_names
+from utils.db_session import get_db_session
 
 # Independent metadata: importing these tables never creates them through db.create_all().
 metadata = MetaData()
@@ -93,7 +93,8 @@ def verify_catalog(config):
     """Use the existing read-only catalog contract and postal associations, never paid providers."""
     ids=postal_ids_for_city(config['country'],config['city'])
     if not ids:bad('Elegí ubicación, ámbitos y categorías disponibles.')
-    postal=db.session.get(CodigoPostal,ids[0])
+    with get_db_session() as db_session:
+        postal=db_session.query(CodigoPostal.ciudad).filter_by(id=ids[0]).one_or_none()
     params=catalog_filters(MultiDict({'idioma':config['language']}),'ambitos')
     client=DPIAClient(current_app.config.get('SCRAPEADOR_SERVICE_KEY',''),timeout=(3.05,10))
     def fetch(task):
@@ -116,10 +117,11 @@ def verify_catalog(config):
 
 
 class AgentConfigurationStore:
-    def _engine(self):
-        if db.engine.dialect.name!='mysql':
-            bad('El guardado del agente requiere MySQL.',503)
-        return db.engine
+    @staticmethod
+    def _mysql(db_session):
+        conn=db_session.connection()
+        if conn.dialect.name!='mysql':bad('El guardado del agente requiere MySQL.',503)
+        return conn
 
     @staticmethod
     def _user(conn,user_id,lock=False):
@@ -162,7 +164,8 @@ class AgentConfigurationStore:
         return {'id':row['id'],'revision':row['version_config'],'state':'inactive','configuration':config}
 
     def get(self,user_id):
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = self._mysql(db_session)
             # A common user lock serializes reads and writes, including first creation.
             self._user(conn,user_id,lock=True)
             row=self._existing(conn,user_id)
@@ -170,7 +173,8 @@ class AgentConfigurationStore:
 
     def save(self,user_id,config,expected_revision):
         now=datetime.now(timezone.utc).replace(tzinfo=None)
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = self._mysql(db_session)
             self._user(conn,user_id,lock=True)
             previous=self._existing(conn,user_id)
             if previous:

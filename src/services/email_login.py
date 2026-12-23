@@ -9,6 +9,7 @@ from time import perf_counter
 from email.message import EmailMessage
 from flask import current_app, jsonify, request, session
 from model.usuario import Usuario
+from utils.db_session import get_db_session
 
 EMAIL = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
 VERIFY = """
@@ -94,7 +95,8 @@ def start():
         current_app.logger.warning('Email login redis operation=%s duration_ms=%.3f',name,elapsed)
         return result
     try:
-        user=Usuario.query.filter_by(correo_electronico=email,activo=True).one_or_none()
+        with get_db_session() as db_session:
+            user=db_session.query(Usuario.id).filter_by(correo_electronico=email,activo=True).one_or_none()
         stage='configuration'
         redis,secret,host,sender=setup()
         stage='redis'
@@ -137,7 +139,8 @@ def verify():
         user_id=redis.hget(key,'user_id')
         if not user_id or redis.eval(VERIFY,1,key,digest(secret,challenge,code))!=1:
             return jsonify(error='Código inválido o vencido.'),401
-        user=Usuario.query.filter_by(id=int(user_id),activo=True).one_or_none()
+        with get_db_session() as db_session:
+            user=db_session.query(Usuario.id,Usuario.correo_electronico).filter_by(id=int(user_id),activo=True).one_or_none()
         if not user:return jsonify(error='Código inválido o vencido.'),401
         session.clear();session['user_id']=user.id;session['email']=user.correo_electronico
         return jsonify(email=user.correo_electronico,authenticated=True)

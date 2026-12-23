@@ -6,6 +6,7 @@ import re
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import or_, select, update
+from utils.db_session import get_db_session
 from . import models as m
 from .api import engine
 from .auth import Principal, SCOPES, active_user, now_utc
@@ -771,7 +772,8 @@ def business_progress(body):
             raise EngineError('invalid_contract') from None
     if type(owner) is not int or owner < 1 or set(body) != fields:
         raise EngineError('invalid_contract')
-    with engine().begin() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         if resume:
             # Lock before the first consistent read. A concurrent caller then
             # sees the ONCE registration committed by the owner of the lock.

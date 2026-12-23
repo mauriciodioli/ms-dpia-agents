@@ -1,5 +1,4 @@
 from datetime import datetime
-from sqlalchemy import inspect
 from utils.db import db
 
 class AvatarUsuario(db.Model):
@@ -24,8 +23,3 @@ class AvatarUsuario(db.Model):
     def __repr__(self):
         return f"<AvatarUsuario user_id={self.user_id}>"
 
-    @classmethod
-    def crear_tabla_avatar_usuario(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table(cls.__tablename__):
-            db.create_all()

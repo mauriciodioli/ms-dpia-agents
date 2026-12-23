@@ -42,17 +42,10 @@ class JobSearch(db.Model):
     def __repr__(self):
         return f"JobSearch(id={self.id}, user_id={self.user_id}, created_at={self.created_at}, status={self.status})"
 
-    @classmethod
-    def crear_tabla_job_search(cls):
-        from sqlalchemy import inspect
-        insp = inspect(db.engine)
-        if not insp.has_table("job_search"):
-            db.create_all()
 
 class JobSearchSchema(SQLAlchemyAutoSchema):
     class Meta:
         model = JobSearch
         load_instance = True
-        sqla_session = db.session
 
 job_search_schema = JobSearchSchema()

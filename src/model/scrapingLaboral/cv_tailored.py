@@ -24,17 +24,10 @@ class CVTailored(db.Model):
     def __repr__(self):
         return f"CVTailored(id={self.id}, job_offer_id={self.job_offer_id}, cv_profile_id={self.cv_profile_id}, created_at={self.created_at})"
 
-    @classmethod
-    def crear_tabla_cv_tailored(cls):
-        from sqlalchemy import inspect
-        insp = inspect(db.engine)
-        if not insp.has_table("cv_tailored"):
-            db.create_all()
 
 class CVTailoredSchema(SQLAlchemyAutoSchema):
     class Meta:
         model = CVTailored
         load_instance = True
-        sqla_session = db.session
 
 cv_tailored_schema = CVTailoredSchema()

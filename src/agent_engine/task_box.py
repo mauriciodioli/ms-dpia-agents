@@ -10,6 +10,7 @@ import re
 from uuid import uuid4
 from sqlalchemy import select, insert, update, func, and_
 from model.usuario import Usuario
+from utils.db_session import get_db_session
 from . import models as m
 from .auth import now_utc
 from .dispatcher import Dispatcher
@@ -70,14 +71,16 @@ class TaskBox:
         if not worker_id or len(worker_id) > 120 or not capabilities or not set(capabilities).issubset(
                 ({tool.capability for tool in self.registry.tools.values()} | {'mcp'})):
             raise EngineError('invalid_worker')
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             if conn.execute(select(m.workers.c.id).where(m.workers.c.id == worker_id).with_for_update()).first():
                 raise EngineError('worker_id_already_used', 409)
             conn.execute(insert(m.workers).values(id=worker_id, capabilities=sorted(set(capabilities)),
                 reported_state='AVAILABLE', heartbeat_at=self.now(), current_task_id=None))
 
     def idle(self, worker_id, task_id=None):
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             predicate = m.workers.c.current_task_id.is_(None) if task_id is None else m.workers.c.current_task_id == task_id
             conn.execute(update(m.workers).where(m.workers.c.id == worker_id, predicate)
                 .values(reported_state='AVAILABLE', heartbeat_at=self.now(), current_task_id=None))
@@ -323,7 +326,8 @@ class TaskBox:
                 job_reasoning_provider(job) if job else None)
             return decision, None
 
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             job = self._job(conn, message.owner_id, message.job_id)
             if job is None or job['state'] not in ('QUEUED', 'RUNNING'):
                 return outcome('ACK', 'job_not_runnable', job=job)
@@ -408,7 +412,8 @@ class TaskBox:
         return job, task
 
     def heartbeat(self, lease):
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             self._owned(conn, lease)
             conn.execute(update(m.tasks).where(m.tasks.c.owner_id == lease.owner_id, m.tasks.c.id == lease.task_id)
                 .values(lease_until=self.now()+timedelta(seconds=self.policy.lease_seconds)))
@@ -417,7 +422,8 @@ class TaskBox:
 
     def mark_submitting(self, lease, expected_integration_revision=None):
         """Persist BEFORE any externally billable action. Recovery then fails closed."""
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             job, task = self._owned(conn, lease)
             spec = self.authorized(conn, job, task, require_provider=lease.tool_id != 'dpia.test.echo')
             if task['tool_id']=='dpia.video.produce':
@@ -450,7 +456,8 @@ class TaskBox:
     def mark_submitted(self, lease, provider_job_id):
         if not isinstance(provider_job_id, str) or not 1 <= len(provider_job_id) <= 160:
             raise EngineError('invalid_provider_reference')
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             job, task = self._owned(conn, lease)
             if task['provider_submission_state'] != 'SUBMITTING':
                 raise EngineError('provider_submission_not_recorded', 409)
@@ -466,7 +473,8 @@ class TaskBox:
                 raise ValueError
         except (ValueError, TypeError):
             raise EngineError('invalid_task_output') from None
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             job, task = self._owned(conn, lease)
             try:
                 self.authorized(conn, job, task, require_provider=require_provider,
@@ -485,7 +493,8 @@ class TaskBox:
                     current_task_id=None, reported_state='AVAILABLE', heartbeat_at=self.now()))
         # Semantic provider I/O starts only AFTER raw output and intent commit.
         from .manager_reasoning import resume
-        with self.engine.connect() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             current = conn.execute(select(m.jobs.c.configuration_snapshot).where(
                 m.jobs.c.id==lease.job_id,m.jobs.c.owner_id==lease.owner_id)).scalar_one()
         if current.get('manager_pending'):
@@ -561,7 +570,8 @@ class TaskBox:
 
 
     def defer_integration(self, lease, reason_code='integration_disabled'):
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             job, task = self._owned(conn, lease)
             if task['provider_submission_state'] != 'NOT_SUBMITTED':
                 raise EngineError('provider_already_submitted', 409)
@@ -579,7 +589,8 @@ class TaskBox:
     def failed(self, lease, *, error_code=None):
         if error_code is not None and (not isinstance(error_code,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,79}',error_code)):
             error_code='HANDLER_FAILED'
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             job, task = self._owned(conn, lease)
             if error_code:
                 conn.execute(update(m.attempts).where(m.attempts.c.owner_id==lease.owner_id,m.attempts.c.id==lease.attempt_id).values(error_code=error_code))
@@ -590,7 +601,8 @@ class TaskBox:
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise EngineError('invalid_batch_size')
         count = 0
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             expired_task = select(m.tasks.c.id).where(m.tasks.c.owner_id == m.jobs.c.owner_id,
                 m.tasks.c.job_id == m.jobs.c.id, m.tasks.c.state == 'RUNNING',
                 m.tasks.c.lease_until <= self.now()).exists()

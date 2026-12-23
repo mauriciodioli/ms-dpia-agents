@@ -13,63 +13,63 @@ def body():
  return json_body()
 
 @api.route('/rest/providers',methods=['GET','POST'])
-@endpoint()
+@endpoint(release=True)
 def rest_providers(conn,principal,repo):
  arguments()
  if request.method=='GET':return service().listing(principal)
  write(principal);return {'provider':service().save(principal,body())},201
 
 @api.route('/rest/providers/<provider_id>',methods=['GET','PATCH'])
-@endpoint()
+@endpoint(release=True)
 def rest_provider(conn,principal,repo,provider_id):
  arguments();identifier(provider_id)
  if request.method=='GET':return {'provider':service().detail(principal,provider_id)}
  write(principal);return {'provider':service().save(principal,body(),provider_id)}
 
 @api.put('/rest/providers/<provider_id>/credential')
-@endpoint()
+@endpoint(release=True)
 def rest_credential(conn,principal,repo,provider_id):
  arguments();identifier(provider_id);write(principal)
  return {'provider':service().credential(principal,provider_id,body())}
 
 @api.patch('/rest/providers/<provider_id>/status')
-@endpoint()
+@endpoint(release=True)
 def rest_status(conn,principal,repo,provider_id):
  arguments();identifier(provider_id);write(principal)
  return {'provider':service().mutate(principal,provider_id,body())}
 
 @api.post('/rest/providers/<provider_id>/disconnect')
-@endpoint()
+@endpoint(release=True)
 def rest_disconnect(conn,principal,repo,provider_id):
  arguments();identifier(provider_id);write(principal)
  return {'provider':service().mutate(principal,provider_id,body(),disconnect=True)}
 
 @api.post('/rest/providers/<provider_id>/test')
-@endpoint()
+@endpoint(release=True)
 def rest_probe(conn,principal,repo,provider_id):
  arguments();identifier(provider_id);write(principal);command=body()
  if not isinstance(command,dict) or set(command)!={'expected_revision'} or type(command['expected_revision']) is not int:raise EngineError('invalid_contract')
  return service().read(principal,provider_id,probe=True,revision=command['expected_revision'])
 
 @api.get('/rest/providers/<provider_id>/operations')
-@endpoint()
+@endpoint(release=True)
 def rest_operations(conn,principal,repo,provider_id):
  arguments();return service().operations(principal,identifier(provider_id))
 
 @api.post('/rest/providers/<provider_id>/read/<operation>')
-@endpoint()
+@endpoint(release=True)
 def rest_read_operation(conn,principal,repo,provider_id,operation):
  arguments();identifier(provider_id);write(principal)
  if body()!={}:raise EngineError('invalid_contract')
  return service().read(principal,provider_id,operation)
 
 @api.post('/rest/providers/<provider_id>/prepare-video')
-@endpoint()
+@endpoint(release=True)
 def rest_prepare(conn,principal,repo,provider_id):
  arguments();write(principal);return service().prepare(principal,identifier(provider_id),body())
 
 @api.post('/rest/providers/<provider_id>/video-resources')
-@endpoint()
+@endpoint(release=True)
 def rest_video_resources(conn,principal,repo,provider_id):
  arguments();write(principal);command=body()
  if not isinstance(command,dict) or ('language' not in command or set(command)-{'language','avatar_id','voice_id'}):raise EngineError('invalid_contract',422)

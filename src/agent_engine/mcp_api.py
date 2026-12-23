@@ -14,7 +14,7 @@ def write(principal):
 
 
 @api.route('/mcp/servers',methods=['GET','POST'])
-@endpoint()
+@endpoint(release=True)
 def mcp_servers(conn,principal,repo):
     if request.method=='GET':
         arguments(('limit','after'));limit,after=page()
@@ -27,7 +27,7 @@ def mcp_servers(conn,principal,repo):
 
 
 @api.route('/mcp/servers/<server_id>',methods=['GET','PATCH','DELETE'])
-@endpoint()
+@endpoint(release=True)
 def mcp_server(conn,principal,repo,server_id):
     arguments();identifier(server_id)
     if request.method=='GET':return service().detail(principal,server_id)
@@ -38,21 +38,21 @@ def mcp_server(conn,principal,repo,server_id):
 
 @api.post('/mcp/servers/<server_id>/test')
 @api.post('/mcp/servers/<server_id>/discover')
-@endpoint()
+@endpoint(release=True)
 def mcp_probe(conn,principal,repo,server_id):
     arguments();identifier(server_id);write(principal)
     return service().probe(principal,server_id,json_body(),discover=request.path.endswith('/discover'))
 
 
 @api.patch('/mcp/servers/<server_id>/status')
-@endpoint()
+@endpoint(release=True)
 def mcp_status(conn,principal,repo,server_id):
     arguments();identifier(server_id);write(principal)
     return {'server':service().status(principal,server_id,json_body())}
 
 
 @api.get('/mcp/servers/<server_id>/tools')
-@endpoint()
+@endpoint(release=True)
 def mcp_tools(conn,principal,repo,server_id):
     arguments();identifier(server_id)
     detail=service().detail(principal,server_id)
@@ -60,21 +60,21 @@ def mcp_tools(conn,principal,repo,server_id):
 
 
 @api.patch('/mcp/servers/<server_id>/tools')
-@endpoint()
+@endpoint(release=True)
 def mcp_bulk_tools(conn, principal, repo, server_id):
     arguments();identifier(server_id);write(principal)
     return service().update_server_tools(principal, server_id, json_body())
 
 
 @api.patch('/mcp/tools/<tool_id>')
-@endpoint()
+@endpoint(release=True)
 def mcp_tool(conn,principal,repo,tool_id):
     arguments();identifier(tool_id);write(principal)
     return service().update_tool(principal,tool_id,json_body())
 
 
 @api.put('/mcp/tools/<tool_id>/grants/<agent_id>')
-@endpoint()
+@endpoint(release=True)
 def mcp_grant(conn,principal,repo,tool_id,agent_id):
     arguments();identifier(tool_id);identifier(agent_id);write(principal)
     return service().grant(principal,tool_id,agent_id,json_body())

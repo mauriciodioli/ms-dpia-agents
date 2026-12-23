@@ -40,17 +40,10 @@ class JobOffer(db.Model):
     def __repr__(self):
         return f"JobOffer(id={self.id}, source={self.source}, title={self.title}, company={self.company}, location={self.location})"
 
-    @classmethod
-    def crear_tabla_job_offer(cls):
-        from sqlalchemy import inspect
-        insp = inspect(db.engine)
-        if not insp.has_table("job_offer"):
-            db.create_all()
 
 class JobOfferSchema(SQLAlchemyAutoSchema):
     class Meta:
         model = JobOffer
         load_instance = True
-        sqla_session = db.session
 
 job_offer_schema = JobOfferSchema()

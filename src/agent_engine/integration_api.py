@@ -10,7 +10,7 @@ def service():
 
 
 @api.get('/integrations')
-@endpoint(admin_only=True)
+@endpoint(admin_only=True, release=True)
 def integration_list(conn, principal, repo):
     arguments()
     manager = service()
@@ -19,14 +19,14 @@ def integration_list(conn, principal, repo):
 
 @api.get('/integrations/<provider>')
 @api.get('/integrations/<provider>/health')
-@endpoint(admin_only=True)
+@endpoint(admin_only=True, release=True)
 def integration_status(conn, principal, repo, provider):
     arguments()
     return {'integration': service().get(provider)}
 
 
 @api.put('/integrations/<provider>')
-@endpoint(admin_only=True)
+@endpoint(admin_only=True, release=True)
 def integration_save(conn, principal, repo, provider):
     arguments()
     require_session_write(principal, 'manage-integrations')
@@ -35,7 +35,7 @@ def integration_save(conn, principal, repo, provider):
 
 @api.post('/integrations/<provider>/enable')
 @api.post('/integrations/<provider>/test')
-@endpoint(admin_only=True)
+@endpoint(admin_only=True, release=True)
 def integration_test(conn, principal, repo, provider):
     arguments()
     require_session_write(principal, 'manage-integrations')
@@ -45,7 +45,7 @@ def integration_test(conn, principal, repo, provider):
 
 
 @api.post('/integrations/<provider>/disable')
-@endpoint(admin_only=True)
+@endpoint(admin_only=True, release=True)
 def integration_disable(conn, principal, repo, provider):
     arguments()
     require_session_write(principal, 'manage-integrations')

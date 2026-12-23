@@ -5,7 +5,8 @@ from zoneinfo import ZoneInfo
 
 from flask import current_app
 from model.codigoPostal import CodigoPostal
-from model.usuario import Usuario
+from services.active_user import active_user
+from utils.db_session import get_db_session
 from services.dpia_client import DPIAClient, CatalogError
 from services.locations import postal_ids_for_city
 
@@ -37,12 +38,14 @@ def prepare_context(body, user_id):
     for key in ('codigo_postal_id', 'ambito_id', 'categoria_id'):
         if type(body.get(key)) is not int or not 0 < body[key] <= 2147483647:
             raise PreparationError('Elegí un ámbito y una categoría para continuar.')
-    user = Usuario.query.filter_by(id=user_id).one_or_none()
-    if user is None or not user.activo:
+    user = active_user(user_id)
+    if user is None:
         raise PreparationError('Iniciá sesión nuevamente.', 401)
     if body['codigo_postal_id'] not in postal_ids_for_city(body['pais'], body['ciudad']):
         raise PreparationError('El código postal no pertenece a la ciudad elegida.')
-    postal = CodigoPostal.query.filter_by(id=body['codigo_postal_id']).one()
+    with get_db_session() as db_session:
+        postal = db_session.query(CodigoPostal.id, CodigoPostal.codigoPostal, CodigoPostal.ciudad).filter_by(
+            id=body['codigo_postal_id']).one()
     params = {'idioma': 'in' if body['idioma'] == 'en' else body['idioma'],
               'codigo_postal_id': postal.id, 'ambito_id': body['ambito_id']}
     client = DPIAClient(current_app.config.get('SCRAPEADOR_SERVICE_KEY', ''), timeout=(3.05, 10))

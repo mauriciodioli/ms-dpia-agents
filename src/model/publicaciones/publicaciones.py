@@ -1,6 +1,5 @@
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect
 from sqlalchemy.orm import relationship
 from sqlalchemy import Column, Integer, String, ForeignKey
 from marshmallow_sqlalchemy import SQLAlchemyAutoSchema
@@ -78,17 +77,10 @@ class Publicacion(db.Model):
             f"pagoOnline={self.pagoOnline}, precio={self.precio}, moneda={self.moneda}"
         )
         
-    @classmethod
-    def crear_tabla_publicacion(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table("publicacion"):
-            db.create_all()
-            
 class MerShema(SQLAlchemyAutoSchema):
     class Meta:
         model = Publicacion  # Indica que este esquema está basado en el modelo Image
         load_instance = True  # Permite que las instancias de modelos se carguen directamente
-        sqla_session = db.session  # Si usas un `db.session` específico, configúralo aquí
 
 # Instancia del esquema
 mer_schema = MerShema()

@@ -1,5 +1,6 @@
 """HMAC history and user feedback. No jobs, quotas, providers or result copies."""
 from sqlalchemy import select, exists
+from utils.db_session import get_db_session
 from .api import api, engine, arguments, json_body, identifier
 from .auth import Principal, active_user
 from .repository import ReadRepository
@@ -41,7 +42,8 @@ def pwa_history():
     verify_hmac(PATH);arguments();body=json_body()
     if (set(body) not in ({'owner_id','offset'},{'owner_id','job_id'},{'owner_id','job_id','review'},{'owner_id','job_id','task_action'},{'owner_id','job_id','task_action','configuration'})
             or type(body.get('owner_id')) is not int or body['owner_id']<1):raise EngineError('invalid_contract')
-    with engine().begin() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         owner=body['owner_id'];active_user(conn,owner)
         principal=Principal(owner,'PWA_SERVICE','ms202611sb2b',frozenset({'agents:read','agents:write','jobs:read','results:read','results:review'}),True,frozenset())
         repo=ReadRepository(conn,principal)

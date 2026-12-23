@@ -5,6 +5,7 @@ from sqlalchemy import inspect, or_, select, update
 
 from services.agent_point_status import context, cost
 from services.scraping_quota import operaciones
+from utils.db_session import get_db_session
 from . import models as m
 from .errors import EngineError
 from .service_settlement import settle_units
@@ -105,7 +106,8 @@ def recover(conn, now, limit):
 def recover_isolated(engine, now, limit, logger):
     # Outbox publishing has already committed. Economic failures can only roll back this transaction.
     try:
-        with engine.begin() as conn:
+        with get_db_session(engine) as db_session:
+            conn = db_session.connection()
             return recover(conn, now, limit)
     except Exception as error:
         logger.error('Video economic recovery failed (%s)', type(error).__name__)

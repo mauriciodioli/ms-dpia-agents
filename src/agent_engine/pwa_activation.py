@@ -5,6 +5,7 @@ import json
 import time
 from flask import current_app, request
 from sqlalchemy import select, update, insert
+from utils.db_session import get_db_session
 from .api import api, engine, json_body, arguments
 from .auth import active_user, Principal
 from .contracts import AGENT_CREATE, SCHEDULE_CREATE, validate
@@ -42,14 +43,16 @@ def activate_pwa():
     if body.get('operation') in ('quote_draft', 'quote_draft_status'):
         from . import quote_draft
         run = quote_draft.register if body['operation'] == 'quote_draft' else quote_draft.status
-        with engine().begin() as conn:
+        with get_db_session(engine()) as db_session:
+            conn = db_session.connection()
             return run(conn, body), 200
     if body.get('operation') == 'billing_policy':
         if set(body) != {'operation','owner_id'} or type(body['owner_id']) is not int or body['owner_id'] < 1:
             raise EngineError('invalid_contract')
         from .video_cost_api import load
         from .video_costs import positive
-        with engine().connect() as conn:
+        with get_db_session(engine()) as db_session:
+            conn = db_session.connection()
             active_user(conn, body['owner_id'])
             policy = load(conn)
             rate = positive(policy['usd_per_credit'], 'VIDEO_COST_RATE_NOT_CONFIGURED')
@@ -58,7 +61,8 @@ def activate_pwa():
         return video_resources_catalog(body)
     if body.get('operation') in ('schedule_task_now','run_existing_task_now'):
         from .immediate_tasks import schedule_now
-        with engine().begin() as conn:
+        with get_db_session(engine()) as db_session:
+            conn = db_session.connection()
             return schedule_now(conn,body),200
     if body.get('operation') == 'task_sources':
         return task_sources_catalog(body)
@@ -80,7 +84,8 @@ def activate_pwa():
         raise EngineError('unsupported_pwa_preferences', 422)
     fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     owner = body['owner_id']
-    with engine().begin() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         # B2B holds the shared usuario row lock while awaiting this response.
         # Read ownership without reacquiring that lock across the HTTP boundary.
         # Existing agent locks and unique legacy_agent_id protect concurrent retries.
@@ -145,7 +150,8 @@ def video_resources_catalog(body):
     from .shared_video_provider import resolve
     from .rest_providers.api import service
     from .contracts import SCOPES
-    with engine().connect() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         owner=body['owner_id'];active_user(conn,owner)
         agent=conn.execute(select(m.agents).where(m.agents.c.owner_id==owner,
             m.agents.c.legacy_agent_id==body['source_agent_id'])).mappings().first()
@@ -182,7 +188,8 @@ def synchronize_task_schedule(body):
     if (set(body)!=({'operation','owner_id','source_agent_id','task_id','schedule'} if updating else {'operation','owner_id','source_agent_id','task_id'}) or
             any(type(body[key]) is not int or body[key]<1 for key in ('owner_id','source_agent_id','task_id'))):
         raise EngineError('invalid_contract')
-    with engine().begin() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         active_user(conn,body['owner_id'])
         principal=Principal(body['owner_id'],'PWA_SERVICE','ms202611sb2b',frozenset({'agents:read','agents:write','jobs:create','mcp:execute'}),True,frozenset())
         if updating:
@@ -206,7 +213,8 @@ def synchronize_task_schedule(body):
 def task_sources_catalog(body):
     if set(body) != {'operation', 'owner_id'} or type(body['owner_id']) is not int or body['owner_id'] < 1:
         raise EngineError('invalid_contract')
-    with engine().connect() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         active_user(conn, body['owner_id'])
         agent = conn.execute(select(m.agents).where(m.agents.c.owner_id == body['owner_id'],
             ~select(m.agent_deletions.c.agent_id).where(m.agent_deletions.c.agent_id == m.agents.c.id).exists())
@@ -229,7 +237,8 @@ def quote_video(body):
     from .video_estimates import validate_tariffs
     from .auth import now_utc
 
-    with engine().connect() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         provider = resolve(conn, body['owner_id'])
         policy = load(conn)
     now = now_utc()

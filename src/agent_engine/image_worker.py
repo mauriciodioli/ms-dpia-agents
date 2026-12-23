@@ -17,6 +17,7 @@ import requests
 from sqlalchemy import select
 from flask import current_app, has_app_context
 
+from utils.db_session import get_db_session
 from . import models as m
 from .catalog import CATALOG_CONTENT_TYPE
 from .codex_transport import CodexBridgeHTTP
@@ -105,7 +106,8 @@ def image_handlers(engine, config):
     bridge = CodexBridgeHTTP(config)
 
     def image(context, parameters):
-        with engine.connect() as conn:
+        with get_db_session(engine) as db_session:
+            conn = db_session.connection()
             job = conn.execute(select(m.jobs).where(m.jobs.c.id == context.lease.job_id,
                 m.jobs.c.owner_id == context.lease.owner_id)).mappings().one()
             parent = m.schedules.c.definition['business_content_parent'].as_string()
