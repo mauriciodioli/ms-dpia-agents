@@ -4,6 +4,7 @@ import click
 from flask import current_app
 from flask.cli import with_appcontext
 from sqlalchemy.exc import SQLAlchemyError
+from utils.db_session import get_db_session
 from .api import engine
 from .dispatcher import Dispatcher
 from .errors import EngineError
@@ -18,7 +19,8 @@ def dispatch_command(batch_size, watch, interval):
     """Advance due jobs and schedules using MySQL only. Does not apply migrations."""
     while True:
         try:
-            with engine().begin() as conn:
+            with get_db_session(engine()) as db_session:
+                conn = db_session.connection()
                 report = Dispatcher(conn).tick(batch_size)
         except SQLAlchemyError:
             raise click.ClickException('engine_storage_unavailable') from None
@@ -142,7 +144,8 @@ def inbox_command(watch, interval, batch_size):
     """Opt-in DB inbox polling. Requires manual migration 0003."""
     from .inbox import tick
     def cycle():
-        with engine().begin() as conn:
+        with get_db_session(engine()) as db_session:
+            conn = db_session.connection()
             return tick(conn, batch_size)
     _repeat_queue_operation(cycle, watch, interval)
 
@@ -153,7 +156,8 @@ def video_check_command():
     """Read-only verification of the real MySQL shared credit ledger; no DDL."""
     from .video_costs import validate_storage
     try:
-        with engine().connect() as conn:
+        with get_db_session(engine()) as db_session:
+            conn = db_session.connection()
             if conn.dialect.name!='mysql':raise EngineError('video_mysql_validation_required',503)
             validate_storage(conn)
     except (EngineError,SQLAlchemyError) as error:
@@ -198,6 +202,7 @@ def economic_diagnose_command():
     """List shared ledger reservations and their available evidence without writing."""
     import json
     from .video_settlement import diagnose
-    with engine().connect() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         for item in diagnose(conn):
             click.echo(json.dumps(item, sort_keys=True))

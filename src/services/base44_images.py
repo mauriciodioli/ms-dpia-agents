@@ -107,8 +107,7 @@ def remote_gallery(job,product_id):
 
 def process_image_task(app,task):
     """One durable claim; only an explicit button action authorizes resubmission."""
-    from model.usuario import Usuario
-    from utils.db import db
+    from services.active_user import active_user
     quota=app.extensions['scraping_quota'];op=task['operation_id'];uid=task['user_id'];index=task['product_index']
     stage=quota.image_task(op,uid,index,claim=True)
     if not stage:return
@@ -118,8 +117,7 @@ def process_image_task(app,task):
     def finish(changes):
         return save({**changes,'lease_until':0,'next_check_at':time.time()+10})
     try:
-        user=db.session.get(Usuario,uid)
-        if not user or not user.activo:
+        if not active_user(uid):
             finish({'status':'failed','images':[],'error':'La cuenta ya no está activa.'});return
         client=Base44Images(app.config)
         job=client.job(stage['trabajo_id'])

@@ -2,6 +2,7 @@
 from datetime import timedelta
 from sqlalchemy import select, update, and_
 from model.usuario import Usuario
+from utils.db_session import get_db_session
 from . import models as m
 from .errors import EngineError
 from .streams import TaskMessage
@@ -15,7 +16,8 @@ class OutboxPublisher:
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise EngineError('invalid_batch_size')
         report = {'published': 0, 'unconfirmed': 0, 'rejected': 0}
-        with self.box.engine.begin() as conn:
+        with get_db_session(self.box.engine) as db_session:
+            conn = db_session.connection()
             rows = conn.execute(select(m.outbox).join(m.jobs, and_(
                 m.jobs.c.owner_id == m.outbox.c.owner_id, m.jobs.c.id == m.outbox.c.job_id))
                 .join(m.tasks, and_(m.tasks.c.owner_id == m.outbox.c.owner_id, m.tasks.c.id == m.outbox.c.task_id))

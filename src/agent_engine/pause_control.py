@@ -2,6 +2,7 @@
 from dataclasses import replace
 from uuid import UUID
 from sqlalchemy import select, update
+from utils.db_session import get_db_session
 from . import models as m
 from .auth import now_utc, active_user, Principal
 from .errors import EngineError
@@ -92,7 +93,8 @@ def pwa_pause():
     if (set(body) != {'owner_id', 'source_agent_id', 'agent_id', 'command'} or
             any(type(body[k]) is not int or body[k]<1 for k in ('owner_id','source_agent_id'))):
         raise EngineError('invalid_contract')
-    with engine().begin() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         active_user(conn, body['owner_id'])
         principal=Principal(body['owner_id'],'PWA_SERVICE',str(body['owner_id']),frozenset({'agents:write'}),True,frozenset())
         row=locked_agent(conn,principal,identifier(body['agent_id']))

@@ -6,8 +6,8 @@ from uuid import UUID
 from sqlalchemy import Table, Column, MetaData, Integer, String, DateTime, select, update, func
 from werkzeug.exceptions import BadRequest, Conflict, NotFound, HTTPException, ServiceUnavailable
 from model.publicaciones.publicaciones import Publicacion
-from utils.db import db
 from services.scraping_quota import MySQLScrapingQuota, operaciones, used_points
+from utils.db_session import get_db_session
 
 class PaymentRequired(HTTPException):
     code = 402
@@ -33,17 +33,17 @@ def serialize(row):
 def summary(user_id):
     balance = MySQLScrapingQuota().credits(user_id)['available']
     now = utcnow()
-    rows = db.session.execute(select(promotions).where(promotions.c.usuario_id==user_id,
-        promotions.c.inicio_en<=now, promotions.c.fin_en>now)).mappings().all()
-    return {'saldo': balance or 0, 'costo': 5, 'dias': 5, 'promociones': [serialize(row) for row in rows]}
+    with get_db_session() as session:
+        rows = [serialize(row) for row in session.execute(select(promotions).where(promotions.c.usuario_id==user_id,
+            promotions.c.inicio_en<=now, promotions.c.fin_en>now)).mappings()]
+    return {'saldo': balance or 0, 'costo': 5, 'dias': 5, 'promociones': rows}
 
 
-def _engine():
-    if db.engine.dialect.name!='mysql':
+def _mysql(db_session):
+    conn = db_session.connection()
+    if conn.dialect.name != 'mysql':
         raise ServiceUnavailable('Las promociones requieren MySQL.')
-    return db.engine
-
-
+    return conn
 
 
 def activate(publication_id, user_id, operation_id):
@@ -51,7 +51,8 @@ def activate(publication_id, user_id, operation_id):
         operation_id = str(UUID(operation_id))
     except (ValueError, TypeError, AttributeError):
         raise BadRequest('Identificador de promoción inválido.') from None
-    with _engine().begin() as conn:
+    with get_db_session() as db_session:
+        conn = _mysql(db_session)
         total = MySQLScrapingQuota()._lock(conn, user_id)
         balance = max(0, total-used_points(conn, user_id))
         previous = conn.execute(select(promotions).where(promotions.c.promocion_id==operation_id)).mappings().first()

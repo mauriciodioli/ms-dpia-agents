@@ -3,6 +3,7 @@ import json
 import re
 from urllib.parse import urlsplit
 from sqlalchemy import select, update, insert
+from utils.db_session import get_db_session
 from . import models as m
 from .errors import EngineError
 from .rest_providers.models import providers
@@ -33,7 +34,8 @@ def inspect_video(engine, config, job_id, *, service=None, _internal=False):
         if str(UUID(job_id)) != job_id: raise ValueError()
     except (ValueError, TypeError, AttributeError):
         raise EngineError('invalid_job_id', 422) from None
-    with engine.connect() as conn:
+    with get_db_session(engine) as db_session:
+        conn = db_session.connection()
         job=conn.execute(select(m.jobs).where(m.jobs.c.id==job_id)).mappings().first()
         if not job: raise EngineError('job_not_found',404)
         from .auth import active_user
@@ -110,14 +112,16 @@ def recover_video(engine, config, job_id, *, service=None, apply=False, now=None
     from .configured_task_repository import ConfiguredTaskRepository
     from .tools import default_registry
     now=now or now_utc()
-    with engine.connect() as conn:
+    with get_db_session(engine) as db_session:
+        conn = db_session.connection()
         existing=conn.execute(select(m.jobs).where(m.jobs.c.id==job_id)).mappings().first()
         if existing and (existing['configuration_snapshot'] or {}).get('video_recovery',{}).get('completed'):
             return {'job_id':job_id,'state':existing['state'],'already_recovered':True,'mode':'apply' if apply else 'dry-run'}
     try:report,data=inspect_video(engine,config,job_id,service=service,_internal=True)
     except EngineError as error:
         if error.code!='video_reconciliation_not_eligible':raise
-        with engine.connect() as conn:
+        with get_db_session(engine) as db_session:
+            conn = db_session.connection()
             latest=conn.execute(select(m.jobs).where(m.jobs.c.id==job_id)).mappings().first()
             if latest and (latest['configuration_snapshot'] or {}).get('video_recovery',{}).get('completed'):
                 return {'job_id':job_id,'state':latest['state'],'already_recovered':True,'mode':'apply' if apply else 'dry-run'}
@@ -131,7 +135,8 @@ def recover_video(engine, config, job_id, *, service=None, apply=False, now=None
     video={'url':data['url'],'provider':'heygen','remote_id':task['provider_job_id'],'state':'COMPLETED',
         'script':data['script'],'cost':{**reservation,**duration_evidence,'actual_usd':None,'reconciliation':'PENDING'}}
     output=encoded_result(data['script'],video)
-    with engine.begin() as conn:
+    with get_db_session(engine) as db_session:
+        conn = db_session.connection()
         job=conn.execute(select(m.jobs).where(m.jobs.c.id==job_id,m.jobs.c.owner_id==old['owner_id']).with_for_update()).mappings().one()
         from .auth import active_user
         active_user(conn,job['owner_id'])

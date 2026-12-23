@@ -2,7 +2,6 @@ from flask import Blueprint
 from utils.db import db, ma
 from sqlalchemy import Column, Integer, String, ForeignKey
 from sqlalchemy.orm import relationship
-from sqlalchemy import inspect
 from marshmallow_sqlalchemy import SQLAlchemyAutoSchema
 
 
@@ -37,17 +36,11 @@ class Image(db.Model):
     def __repr__(self):
         return f"Imagen(id={self.id}, user_id={self.user_id}, title={self.title}, description={self.description}, filepath={self.filepath}, randomNumber={self.randomNumber}, colorDescription={self.colorDescription}, size={self.size}, mimetype={self.mimetype})"
 
-    @classmethod
-    def crear_tabla_image(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table("image"):
-            cls.__table__.create(db.engine)
 
 class MerShema(SQLAlchemyAutoSchema):
     class Meta:
         model = Image  # Indica que este esquema está basado en el modelo Image
         load_instance = True  # Permite que las instancias de modelos se carguen directamente
-        sqla_session = db.session  # Si usas un `db.session` específico, configúralo aquí
 
 # Instancia del esquema
 mer_schema = MerShema()

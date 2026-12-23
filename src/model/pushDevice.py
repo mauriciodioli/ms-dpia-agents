@@ -1,6 +1,5 @@
 from flask import Blueprint, request, jsonify
 from utils.db import db, ma
-from sqlalchemy import inspect
 from sqlalchemy.sql import func
 
 
@@ -21,11 +20,6 @@ class PushDevice(db.Model):
     last_seen = db.Column(db.DateTime, server_default=func.now(), onupdate=func.now())
 
 
-    @classmethod
-    def crear_tabla_push_device(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table(cls.__tablename__):
-            db.create_all()
 
 
 class MerShema(ma.Schema):

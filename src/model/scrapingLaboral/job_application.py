@@ -24,17 +24,10 @@ class JobApplication(db.Model):
     def __repr__(self):
         return f"JobApplication(id={self.id}, job_offer_id={self.job_offer_id}, user_id={self.user_id}, status={self.status})"
 
-    @classmethod
-    def crear_tabla_job_application(cls):
-        from sqlalchemy import inspect
-        insp = inspect(db.engine)
-        if not insp.has_table("job_application"):
-            db.create_all()
 
 class JobApplicationSchema(SQLAlchemyAutoSchema):
     class Meta:
         model = JobApplication
         load_instance = True
-        sqla_session = db.session
 
 job_application_schema = JobApplicationSchema()

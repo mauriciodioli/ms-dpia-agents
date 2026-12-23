@@ -2,6 +2,7 @@
 import json
 import time
 from uuid import uuid4
+from utils.db_session import get_db_session
 from .mcp_content import evidence_summary
 from .mcp_catalog import require_tool
 from .mcp_repository import MCPRepository
@@ -54,7 +55,8 @@ class MCPHandler:
 
     def __call__(self,context,parameters):
         lease=context.lease
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             job,task=context.box._owned(conn,lease)
             expected=job['configuration_snapshot'].get('mcp_tools',{}).get(lease.tool_id)
             if not expected:raise EngineError('mcp_catalog_changed',409)
@@ -77,7 +79,8 @@ class MCPHandler:
             nonlocal submitted
             # Linearization point shared with revocation; initialization cannot invoke tools.
             context.mark_submitting()
-            with self.engine.begin() as conn:
+            with get_db_session(self.engine) as db_session:
+                conn = db_session.connection()
                 context.box._owned(conn,lease)
                 require_tool(conn,lease.owner_id,job['agent_id'],lease.tool_id,expected)
                 MCPRepository(conn).insert(mm.executions,dict(id=execution_id,owner_id=lease.owner_id,
@@ -108,7 +111,8 @@ class MCPHandler:
                 except (TypeError,ValueError):received=summary
                 record_detached(self.engine,job,'RESPONSE',status='SUCCEEDED',detail={'respuesta':received,
                     'duracion_ms':int((time.monotonic()-started)*1000)},**trace)
-            with self.engine.begin() as conn:
+            with get_db_session(self.engine) as db_session:
+                conn = db_session.connection()
                 context.box._owned(conn,lease);repo=MCPRepository(conn)
                 repo.execution(execution_id,status='SUCCEEDED',duration_ms=int((time.monotonic()-started)*1000),finished_at=now_utc())
                 repo.insert(m.usage,dict(id=str(uuid4()),owner_id=lease.owner_id,job_id=lease.job_id,provider_id='mcp',
@@ -116,7 +120,8 @@ class MCPHandler:
             return output
         except Exception as exc:
             if submitted:
-                with self.engine.begin() as conn:
+                with get_db_session(self.engine) as db_session:
+                    conn = db_session.connection()
                     repo=MCPRepository(conn)
                     repo.execution(execution_id,status='TIMED_OUT' if isinstance(exc,EngineError) and exc.code=='mcp_timeout' else 'FAILED',
                         duration_ms=int((time.monotonic()-started)*1000),error_code=exc.code if isinstance(exc,EngineError) else 'mcp_execution_failed',finished_at=now_utc())

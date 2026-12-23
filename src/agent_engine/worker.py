@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from threading import Event, Thread
 from uuid import uuid4
 from jsonschema import Draft202012Validator
+from utils.db_session import get_db_session
 from .errors import EngineError
 from .streams import TaskMessage
 
@@ -90,7 +91,8 @@ class Worker:
         tool_id = None
         from sqlalchemy import select
         from .models import tasks
-        with self.box.engine.connect() as conn:
+        with get_db_session(self.box.engine) as db_session:
+            conn = db_session.connection()
             tool_id = conn.execute(select(tasks.c.tool_id).where(tasks.c.owner_id == message.owner_id,
                 tasks.c.id == message.task_id, tasks.c.job_id == message.job_id)).scalar_one_or_none()
         handler = self.handlers.handlers.get(tool_id)

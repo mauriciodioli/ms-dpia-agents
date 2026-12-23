@@ -1,11 +1,10 @@
 from flask import Blueprint, render_template, request, current_app, redirect, url_for, flash, jsonify
-from utils.db import db
+from services.active_user import active_user
 from utils.db_session import get_db_session
 from sqlalchemy import func
 from model.usuario import Usuario
 from sqlalchemy.exc import SQLAlchemyError
 from model.publicaciones.publicaciones import Publicacion
-from model.publicaciones.estado_publi_usu import Estado_publi_usu
 from model.publicaciones.publicacion_imagen_video import Public_imagen_video
 from model.usuarioRegion import UsuarioRegion
 from model.usuarioUbicacion import UsuarioUbicacion
@@ -19,9 +18,7 @@ from model.publicaciones.ambitoCategoriaRelation import AmbitoCategoriaRelation
 from model.categoriaCodigoPostal import CategoriaCodigoPostal
 from model.publicaciones.categoria_general import CategoriaGeneral, CategoriaTraduccion, normalizar_slug
 from model.image import Image
-from model.video import Video
 from model.codigoPostal import CodigoPostal
-from model.publicaciones.ambito_general import get_or_create_ambito
 from sqlalchemy import and_
 import os
 import random
@@ -143,452 +140,6 @@ def completar_publicaciones(data, *, solo_base_datos=True):
     return publicaciones_ids if solo_base_datos else publicaciones_completas
 
 
-def registrar_publicacion_ubicacion(publicacion_id, codigo_postal, user_id):
-    try:
-        if db.session.query(UsuarioPublicacionUbicacion).filter_by(id_publicacion=publicacion_id).first():
-            return True
-
-        region = db.session.query(UsuarioRegion).filter_by(user_id=user_id).first()
-        ubicacion = db.session.query(UsuarioUbicacion).filter_by(user_id=user_id).first()
-
-        new = UsuarioPublicacionUbicacion(
-            user_id=user_id,
-            id_region=region.id if region else None,
-            id_publicacion=publicacion_id,
-            id_ubicacion=ubicacion.id if ubicacion else 0,
-            codigoPostal=codigo_postal
-        )
-        db.session.add(new)
-        return True
-    except Exception as e:
-        print(f"❌ Error registrar_publicacion_ubicacion: {e}")
-        return False
-    
-    
-    
-    
-def registrar_categoria_publicacion(categoria_id, publicacion_id):
-    try:
-        new = CategoriaPublicacion(
-            categoria_id=categoria_id,
-            publicacion_id=publicacion_id,
-            estado='activo'
-        )
-        db.session.add(new)
-        return True
-    except Exception as e:
-        print(f"❌ Error registrar_categoria_publicacion: {e}")
-        return False
-def cargar_imagen(request, filename,url, id_publicacion, color_texto, titulo, mimetype, userid, index, size=0):
-    try:
-        existente = db.session.query(Image).filter_by(title=filename).first()
-        if existente:
-            registrar_media(publicacion_id=id_publicacion, imagen_id=existente.id, video_id=0, tipo='imagen', size=size)
-            return filename
-
-        nueva = Image(
-            user_id=userid,
-            title=filename,
-            description=titulo,
-            colorDescription=color_texto,
-            filepath=url,
-            randomNumber=random.randint(1, 1_000_000),
-            size=float(size),
-            mimetype=mimetype
-        )
-        db.session.add(nueva)
-        db.session.flush()
-        registrar_media(id_publicacion, nueva.id, 0, 'imagen', size)
-        return filename
-
-    except Exception as e:
-        print(f"❌ Error en cargar_imagen: {e}")
-        return None
-def registrar_media(publicacion_id, imagen_id, video_id, tipo='imagen', size=0):
-    try:
-        media = Public_imagen_video(
-            publicacion_id=publicacion_id,
-            imagen_id=imagen_id,
-            video_id=video_id,
-            fecha_creacion=datetime.now(),
-            media_type=tipo,
-            size=float(size)
-        )
-        db.session.add(media)
-    except Exception as e:
-        print(f"❌ Error en registrar_media: {e}")
-        
-        
-def machear_ambito_id(ambito_input, idioma='es'):
-    if not ambito_input:
-        return None
-
-    try:
-        ambito_id = int(ambito_input)  # Asegura que sea un entero
-    except ValueError:
-        print(f"❌ ID inválido para ámbito: '{ambito_input}'")
-        return None
-
-    ambito = (
-        db.session.query(Ambitos)
-        .filter(
-            Ambitos.id == ambito_id,
-            Ambitos.idioma == idioma
-        )
-        .first()
-    )
-
-    if ambito:
-        return ambito
-    else:
-        print(f"⚠️ No se encontró ámbito con ID {ambito_id} e idioma '{idioma}'")
-        return None
-
-def machear_ambito(ambito_input, idioma='es'):
-    if not ambito_input:
-        return None
-
-    ambito_normalizado = ambito_input.strip().lower()
-
-    ambito = (
-        db.session.query(Ambitos)
-        .filter(
-            func.lower(Ambitos.valor) == ambito_normalizado,
-            Ambitos.idioma == idioma
-        )
-        .first()
-    )
-
-    if ambito:
-        return ambito
-    else:
-        print(f"⚠️ No se encontró ámbito para la categoría: '{ambito_normalizado}'")
-        return None 
-    
-    
-def machear_ambitoCategoria(categoria, idioma='es', ambito_id=None):
-    if not categoria:
-        print("❌ Categoría vacía")
-        return None
-
-    categoria_normalizada = categoria.strip().lower()
-    print(f"🔍 Buscando categoría: '{categoria_normalizada}'")
-
-    try:
-        with db.session.no_autoflush:
-            ambito_categoria = db.session.query(AmbitoCategoria).filter_by(valor=categoria_normalizada,idioma=idioma).first()
-
-        if ambito_categoria:
-            categoria_id = ambito_categoria.id
-            print(f"✅ Categoría encontrada: ID {ambito_categoria.id}")         
-            # Crear categoría general y obtener ID
-        categoria_general_id = get_or_create_categoria(categoria, idioma)
-
-        # Crear color aleatorio
-        COLORES_DISPONIBLES = ["red", "green", "blue", "orange", "purple", "yellow", "cyan", "teal", "brown"]
-        color_aleatorio = random.choice(COLORES_DISPONIBLES)
-        
-        if not ambito_categoria:
-            # Crear nueva categoría específica
-            nueva_categoria = AmbitoCategoria(
-                nombre=categoria.strip().capitalize(),
-                descripcion=f"Categoría generada automáticamente para '{categoria}'",
-                idioma=idioma,
-                valor=categoria_normalizada,
-                estado="ACTIVO",
-                color=color_aleatorio,
-                categoria_general_id=categoria_general_id
-            )
-            db.session.add(nueva_categoria)
-            db.session.commit()
-            categoria_id = nueva_categoria.id
-    
-        return categoria_id
-
-    except SQLAlchemyError as e:
-        print(f"❌ Error creando categoría '{categoria}': {e}")
-        db.session.rollback()
-        return None
-    
-    
-    
- 
-def machear_ambitoCategoria_id(categoria, idioma='es'):
-    if not categoria:
-        print("❌ Categoría vacía")
-        return None
-
-    try:
-        cat_id = int(categoria)
-    except ValueError:
-        print(f"❌ ID de categoría inválido: '{categoria}'")
-        return None
-
-    try:
-        with db.session.no_autoflush:
-            ambito_categoria = (
-                db.session.query(AmbitoCategoria)
-                .filter_by(id=cat_id, idioma=idioma)
-                .first()
-            )
-
-        if ambito_categoria:
-            print(f"✅ Categoría encontrada: ID {ambito_categoria.id}")
-            return ambito_categoria.id
-
-        print("⚠️ No se encontró la categoría")
-        return None
-
-    except SQLAlchemyError as e:
-        print(f"❌ Error consultando categoría '{categoria}': {e}")
-        return None
- 
-    
-
-def machear_usuario(user_id):
-    try:
-        usuario = db.session.query(Usuario).filter(Usuario.id == int(user_id)).first()
-        if usuario:
-            return usuario.id
-        else:
-            print(f"⚠️ No se encontró usuario para el ID: '{user_id}'")
-            return None
-    except ValueError:
-        print(f"❌ user_id inválido: '{user_id}'")
-        return None
-def machear_imagen(imagen):
-    if not imagen:
-        return None
-
-    imagen_normalizada = imagen.strip().lower()
-
-    imagen = db.session.query(Image).filter(
-        (Image.url.ilike(f"%{imagen_normalizada}%")) |
-        (Image.producto.ilike(f"%{imagen_normalizada}%"))
-    ).first()
-
-    if imagen:
-        return imagen.id
-    else:
-        print(f"⚠️ No se encontró imagen para la URL: '{imagen}'")
-        return None
-def machear_video(video):
-    if not video:
-        return None
-
-    video_normalizado = video.strip().lower()
-
-    video = db.session.query(Video).filter(
-        (Video.url.ilike(f"%{video_normalizado}%")) |
-        (Video.producto.ilike(f"%{video_normalizado}%"))
-    ).first()
-
-    if video:
-        return video.id
-    else:
-        print(f"⚠️ No se encontró video para la URL: '{video}'")
-        return None
-def machear_ubicacion(user_id, codigoPostal):    
-    if not codigoPostal:
-        return None
-
-    try:
-        ubicacion = db.session.query(UsuarioUbicacion).filter_by( user_id=int(user_id),  codigoPostal=codigoPostal ).first()
-    except Exception as e:
-        print(f"❌ Error al machear ubicación: {e}")
-        return None
-
-    if ubicacion:
-        return ubicacion
-    else:
-        print(f"⚠️ No se encontró ubicación para el código postal: '{codigoPostal}'")
-        return None
-    
-    
-def machear_categoria_codigoPostal(categoria_id, codigo_postal_id):
-    """
-    Verifica si existe la relación categoria-codigo_postal.
-    Si no existe, la crea. Devuelve True si todo va bien, False si hay error.
-    """
-    if not codigo_postal_id:
-        return False
-
-    try:
-       
-
-        # Verificar si ya existe la relación
-        relacion = (
-            db.session.query(CategoriaCodigoPostal)
-            .filter_by(categoria_id=categoria_id, codigo_postal_id=int(codigo_postal_id))
-            .first()
-        )
-
-        if not relacion:
-            # Crear la relación
-            relacion = CategoriaCodigoPostal(categoria_id=categoria_id, codigo_postal_id=int(codigo_postal_id))
-            db.session.add(relacion)
-
-        db.session.commit()
-        return True
-
-    except Exception as e:
-        db.session.rollback()
-        print(f"❌ Error en machear_categoria_codigoPostal: {e}")
-        return False
-
-    
-def machear_publicacion(publicacion):
-    if not publicacion:
-        return None
-
-    publicacion_normalizada = publicacion.strip().lower()
-
-    publicacion = db.session.query(Publicacion).filter(
-        (Publicacion.titulo.ilike(f"%{publicacion_normalizada}%")) |
-        (Publicacion.descripcion.ilike(f"%{publicacion_normalizada}%"))
-    ).first()
-
-    if publicacion:
-        return publicacion.id
-    else:
-        print(f"⚠️ No se encontró publicación para el título: '{publicacion}'")
-        return None
-def machear_estado_publicacion(estado):
-    if not estado:
-        return None
-
-    estado_normalizado = estado.strip().lower()
-
-    estado_publicacion = db.session.query(Estado_publi_usu).filter(
-        (Estado_publi_usu.estado.ilike(f"%{estado_normalizado}%")) |
-        (Estado_publi_usu.descripcion.ilike(f"%{estado_normalizado}%"))
-    ).first()
-
-    if estado_publicacion:
-        return estado_publicacion.id
-    else:
-        print(f"⚠️ No se encontró estado de publicación para el estado: '{estado}'")
-        return None
-def machear_publicacion_ubicacion(publicacion_ubicacion):   
-    if not publicacion_ubicacion:
-        return None
-
-    publicacion_ubicacion_normalizada = publicacion_ubicacion.strip().lower()
-
-    publicacion_ubicacion = db.session.query(UsuarioPublicacionUbicacion).filter(
-        (UsuarioPublicacionUbicacion.codigoPostal.ilike(f"%{publicacion_ubicacion_normalizada}%")) |
-        (UsuarioPublicacionUbicacion.pais.ilike(f"%{publicacion_ubicacion_normalizada}%"))
-    ).first()
-
-    if publicacion_ubicacion:
-        return publicacion_ubicacion.id
-    else:
-        print(f"⚠️ No se encontró publicación de ubicación para el código postal: '{publicacion_ubicacion}'")
-        return None
-    
-
-
-
-
-
-
-
-def registrar_relacion_categoria_ambito(categoria_id, ambito_id):
-    try:
-        existe = db.session.query(AmbitoCategoriaRelation).filter_by(
-            ambito_id=ambito_id,
-            ambitoCategoria_id=categoria_id
-        ).first()
-        if not existe:
-            relacion = AmbitoCategoriaRelation(
-                ambito_id=ambito_id,
-                ambitoCategoria_id=categoria_id,
-                estado="ACTIVO"
-            )
-            db.session.add(relacion)
-    except Exception as e:
-        print(f"❌ Error al registrar relación categoría-ámbito: {e}")
-
-
-
-
-def registrar_codigo_postal(publicacion_id, codigo_postal_id):
-    try:
-        existe = db.session.query(PublicacionCodigoPostal).filter_by(
-            publicacion_id=publicacion_id,
-            codigoPostal_id=codigo_postal_id
-        ).first()
-        if not existe:
-            rel = PublicacionCodigoPostal(
-                publicacion_id=publicacion_id,
-                codigoPostal_id=codigo_postal_id,
-                estado="ACTIVO"
-            )
-            db.session.add(rel)
-    except Exception as e:
-        print(f"❌ Error en registrar_codigo_postal: {e}")
-
-    
-    
-    
-    
-def machear_codigo_postal_id(codigo_postal_texto,ciudad,pais, existe=False):
-    try:
-        
-        codigo = db.session.query(CodigoPostal).filter_by(codigoPostal=codigo_postal_texto).first()
-        if codigo:
-            return codigo.id
-        else:
-           if not existe:
-                rel = CodigoPostal(
-                    codigoPostal=codigo_postal_texto,
-                    ciudad=ciudad,
-                    pais=pais
-                   )
-                db.session.add(rel)
-                db.session.flush()
-                return rel.id
-
-    except Exception as e:
-        print(f"❌ Error en machear_codigo_postal_id: {e}")
-        return None
-
-
-def registrar_ambito_usuario(user_id, ambito_id, publicacion_id):
-    try:
-        existe = db.session.query(Ambito_usuario).filter_by(
-            user_id=user_id,
-            ambito_id=ambito_id,
-            publicacion_id=publicacion_id
-        ).first()
-        if not existe:
-            rel = Ambito_usuario(
-                user_id=user_id,
-                ambito_id=ambito_id,
-                publicacion_id=publicacion_id,
-                estado="ACTIVO"
-            )
-            db.session.add(rel)
-    except Exception as e:
-        print(f"❌ Error en registrar_ambito_usuario: {e}")
-
-
-
-
-
-
-
-
-
-
-
-
-        
-
-
-
-
-
 def allowed_file(filename):
     ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'mp4', 'avi', 'mov'}
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
@@ -601,62 +152,11 @@ def es_formato_imagen(filepath):
     return any(filepath.lower().endswith(ext) for ext in extensiones_imagen)
 
 
-
-def cargar_id_publicacion_id_imagen_video(id_publicacion,nueva_imagen_id,nuevo_video_id,media_type,size=0):
-    nuevo_ids= Public_imagen_video(
-        publicacion_id=id_publicacion,
-        imagen_id=nueva_imagen_id,
-        video_id=nuevo_video_id,
-        fecha_creacion=datetime.now(),
-        media_type=media_type,
-        size=float(size)
-    )
-    db.session.add(nuevo_ids)
-    db.session.commit()
-    db.session.close()
-    return True
-
-
-
 def generar_slug(texto):
     texto = texto.lower()
     texto = re.sub(r'[^\w\s-]', '', texto)  # quita símbolos raros
     texto = re.sub(r'[\s_]+', '-', texto)   # reemplaza espacios/guiones bajos por guiones
     return texto.strip('-')
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def get_or_create_categoria(valor_original, idioma):
-    slug = normalizar_slug(valor_original)
-    categoria = db.session.query(CategoriaGeneral).filter_by(slug=slug).first()
-    if not categoria:
-        categoria = CategoriaGeneral(slug=slug, descripcion=valor_original.strip())
-        db.session.add(categoria)
-        db.session.flush()
-
-    traduccion = db.session.query(CategoriaTraduccion).filter_by(categoria_id=categoria.id, idioma=idioma).first()
-    if not traduccion:
-        nueva = CategoriaTraduccion(categoria_id=categoria.id, idioma=idioma, valor=valor_original.strip())
-        db.session.add(nueva)
-    db.session.commit()    
-    return categoria.id
-
-
-
-
 
 
 def normalizar_precio(precio):
@@ -703,30 +203,6 @@ def normalizar_precio(precio):
             pass
 
     return "0", None
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # --------- machear_* ----------
@@ -797,7 +273,6 @@ def machear_codigo_postal_id_s(session, codigo_postal_texto, ciudad, pais, exist
     except Exception as e:
         print(f"❌ Error en machear_codigo_postal_id: {e}")
         return None
-
 
 
 # --------- registrar_* ----------
@@ -876,7 +351,6 @@ def registrar_ambito_usuario_s(session, user_id, ambito_id, publicacion_id):
             ))
     except Exception as e:
         print(f"❌ Error en registrar_ambito_usuario: {e}")
-
 
 
 # --------- imágenes ----------
@@ -960,8 +434,7 @@ def authenticated_publication_user():
     user_id = flask_session.get('user_id')
     if type(user_id) is not int:
         return None
-    user = db.session.get(Usuario, user_id)
-    return user if user and user.activo else None
+    return active_user(user_id)
 
 
 @publicaciones.get('/api/publicaciones/mias')
@@ -973,15 +446,17 @@ def my_publications():
         offset = request.args.get('offset', '0')
         if not offset.isdecimal() or len(offset) > 6:
             return jsonify(success=False, error='Página inválida.'), 400
-        rows = Publicacion.query.filter_by(user_id=user.id).order_by(
-            Publicacion.fecha_creacion.desc(), Publicacion.id.desc()).offset(int(offset)).limit(25).all()
+        with get_db_session() as session:
+            rows = session.query(Publicacion.id, Publicacion.titulo, Publicacion.descripcion, Publicacion.imagen,
+                                 Publicacion.precio, Publicacion.moneda, Publicacion.estado).filter_by(
+                user_id=user.id).order_by(Publicacion.fecha_creacion.desc(), Publicacion.id.desc()).offset(
+                int(offset)).limit(25).all()
         return jsonify(success=True, has_more=len(rows)>24, publicaciones=[{
             'id': row.id, 'titulo': row.titulo, 'descripcion': row.descripcion,
             'imagen': row.imagen, 'precio': row.precio, 'moneda': row.moneda,
             'estado': row.estado, 'can_delete': True,
         } for row in rows[:24]])
     except SQLAlchemyError:
-        db.session.rollback()
         current_app.logger.warning('Failed to load owned publications')
         return jsonify(success=False, error='No se pudieron consultar tus publicaciones.'), 503
 
@@ -989,23 +464,23 @@ def my_publications():
 @publicaciones.get('/api/publicaciones/<int:publication_id>')
 def publication_detail(publication_id):
     try:
-        row=db.session.get(Publicacion,publication_id)
-        user=authenticated_publication_user()
-        if not row or (str(row.estado).strip().lower()!='activo' and (not user or row.user_id!=user.id)):
-            return jsonify(success=False,error='Publicación no encontrada.'),404
-        photos=db.session.query(Image.filepath).join(Public_imagen_video,Public_imagen_video.imagen_id==Image.id).filter(
-            Public_imagen_video.publicacion_id==row.id,Public_imagen_video.media_type=='imagen').order_by(Public_imagen_video.id).all()
-        images=list(dict.fromkeys([url for url in [row.imagen,*[photo[0] for photo in photos]] if url]))
-        postal=db.session.get(CodigoPostal,row.codigo_postal_id) if row.codigo_postal_id else None
-        category=db.session.get(AmbitoCategoria,row.categoria_id) if row.categoria_id else None
-        return jsonify(success=True,publicacion={'id':row.id,'titulo':row.titulo,'texto':row.texto,'descripcion':row.descripcion,
-            'precio':row.precio,'moneda':row.moneda,'imagenes':images,'imagen':row.imagen,'ambito':row.ambito,
-            'categoria':(category.valor or category.nombre) if category else None,
-            'codigoPostal':postal.codigoPostal if postal else row.codigoPostal,'ciudad':postal.ciudad if postal else None,
-            'pais':postal.pais if postal else None,'idioma':row.idioma,
-            'fecha':row.fecha_creacion.isoformat() if row.fecha_creacion else None,'afiliado_link':row.afiliado_link})
+        with get_db_session() as session:
+            row=session.get(Publicacion,publication_id)
+            user=authenticated_publication_user()
+            if not row or (str(row.estado).strip().lower()!='activo' and (not user or row.user_id!=user.id)):
+                return jsonify(success=False,error='Publicación no encontrada.'),404
+            photos=session.query(Image.filepath).join(Public_imagen_video,Public_imagen_video.imagen_id==Image.id).filter(
+                Public_imagen_video.publicacion_id==row.id,Public_imagen_video.media_type=='imagen').order_by(Public_imagen_video.id).all()
+            images=list(dict.fromkeys([url for url in [row.imagen,*[photo[0] for photo in photos]] if url]))
+            postal=session.get(CodigoPostal,row.codigo_postal_id) if row.codigo_postal_id else None
+            category=session.get(AmbitoCategoria,row.categoria_id) if row.categoria_id else None
+            return jsonify(success=True,publicacion={'id':row.id,'titulo':row.titulo,'texto':row.texto,'descripcion':row.descripcion,
+                'precio':row.precio,'moneda':row.moneda,'imagenes':images,'imagen':row.imagen,'ambito':row.ambito,
+                'categoria':(category.valor or category.nombre) if category else None,
+                'codigoPostal':postal.codigoPostal if postal else row.codigoPostal,'ciudad':postal.ciudad if postal else None,
+                'pais':postal.pais if postal else None,'idioma':row.idioma,
+                'fecha':row.fecha_creacion.isoformat() if row.fecha_creacion else None,'afiliado_link':row.afiliado_link})
     except SQLAlchemyError:
-        db.session.rollback()
         return jsonify(success=False,error='No se pudo consultar la publicación.'),503
 
 
@@ -1023,7 +498,6 @@ def delete_publication(publication_id):
     except HTTPException as exc:
         return jsonify(success=False, error=exc.description), exc.code
     except SQLAlchemyError:
-        db.session.rollback()
         current_app.logger.warning('Publication deletion rolled back')
         return jsonify(success=False, error='No se pudo eliminar la publicación. No se confirmaron cambios.'), 503
 
@@ -1037,7 +511,6 @@ def promotion_balance():
         from services.publication_promotions import summary
         return jsonify(success=True, **summary(user.id))
     except SQLAlchemyError:
-        db.session.rollback()
         return jsonify(success=False, error='No se pudieron consultar los puntos de promoción.'), 503
 
 
@@ -1057,5 +530,4 @@ def promote_publication(publication_id):
     except HTTPException as exc:
         return jsonify(success=False, error=exc.description), exc.code
     except SQLAlchemyError:
-        db.session.rollback()
         return jsonify(success=False, error='No se confirmó la promoción. Actualizá tu perfil antes de reintentar.'), 503

@@ -1,6 +1,6 @@
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect, Column, Integer, String, ForeignKey
+from sqlalchemy import Column, Integer, String, ForeignKey
 from sqlalchemy.orm import relationship
 
 from model.usuario import Usuario
@@ -36,11 +36,6 @@ class UsuarioRegion(db.Model):
     def __repr__(self):
         return f"UsuarioRegion(id={self.id}, user_id={self.user_id}, idioma={self.idioma}, codigoPostal={self.codigoPostal}, pais={self.pais}, region={self.region}, provincia={self.provincia}, ciudad={self.ciudad})"
 
-    @classmethod
-    def crear_tabla_usuarioRegion(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table(cls.__tablename__):  # Usar el nombre de la tabla de la clase
-            db.create_all()
 
 class MerShema(ma.SQLAlchemyAutoSchema):  # Usar SQLAlchemyAutoSchema para mayor comodidad
     class Meta:

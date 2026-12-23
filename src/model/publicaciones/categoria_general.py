@@ -38,16 +38,3 @@ def normalizar_slug(texto):
     texto = re.sub(r'\s+', '-', texto)
     return texto.strip('-')
 
-def get_or_create_categoria(valor_original, idioma):
-    slug = normalizar_slug(valor_original)
-    categoria = db.session.query(CategoriaGeneral).filter_by(slug=slug).first()
-    if not categoria:
-        categoria = CategoriaGeneral(slug=slug)
-        db.session.add(categoria)
-        db.session.flush()
-
-    traduccion = db.session.query(CategoriaTraduccion).filter_by(categoria_id=categoria.id, idioma=idioma).first()
-    if not traduccion:
-        nueva = CategoriaTraduccion(categoria_id=categoria.id, idioma=idioma, valor=valor_original.strip())
-        db.session.add(nueva)
-    return categoria.id

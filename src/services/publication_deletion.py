@@ -1,7 +1,7 @@
 """Delete one owned publication atomically; never touch buckets or scraper jobs."""
 from sqlalchemy import MetaData, Table, delete, inspect, select, text
 from werkzeug.exceptions import Conflict, NotFound
-from utils.db import db
+from utils.db_session import get_db_session
 
 # Only publication-owned junction rows may be removed. Every other reference
 # (orders, popups, chats, scraper jobs, etc.) blocks deletion conservatively.
@@ -41,7 +41,8 @@ def reference_columns(conn):
 
 
 def delete_owned_publication(publication_id, user_id):
-    with db.engine.begin() as conn:
+    with get_db_session() as db_session:
+        conn = db_session.connection()
         metadata = MetaData()
         publication = Table('publicacion', metadata, autoload_with=conn, resolve_fks=False)
         owner = conn.execute(select(publication.c.id).where(

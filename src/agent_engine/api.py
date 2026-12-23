@@ -1,10 +1,10 @@
 """Phase A authentication, polling read models and protected admin overview."""
 from functools import wraps
 from uuid import UUID
-from flask import Blueprint, current_app, jsonify, request, render_template
+from flask import Blueprint, jsonify, request, render_template
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
-from utils.db import db
+from utils.db_session import database, get_db_session
 from .auth import authenticate, issue_client, revoke_client, rotate_client, public_client, now_utc, require_session_write
 from .contracts import API_VERSION, iso
 from .errors import EngineError
@@ -17,19 +17,24 @@ admin = Blueprint('agent_engine_admin', __name__)
 
 
 def engine():
-    configured = current_app.extensions.get('agent_engine_engine')
-    return configured if configured is not None else db.engine
+    """Which database to use; connections are opened only by get_db_session()."""
+    return database()
 
 
-def endpoint(scope=None, *, admin_only=False, write=False, html=False):
+def endpoint(scope=None, *, admin_only=False, write=False, html=False, release=False):
+    """release: authenticate, return the connection and run without one (the service opens its own)."""
     def decorate(fn):
         @wraps(fn)
         def wrapped(*args, **kwargs):
-            with (engine().begin() if write else engine().connect()) as conn:
+            with get_db_session(engine(), read_only=not write) as db_session:
+                conn = db_session.connection()
                 principal = authenticate(conn, admin_only=admin_only)
                 if scope:
                     principal.require(scope)
-                result = fn(conn, principal, ReadRepository(conn, principal), *args, **kwargs)
+                if not release:
+                    result = fn(conn, principal, ReadRepository(conn, principal), *args, **kwargs)
+            if release:
+                result = fn(None, principal, None, *args, **kwargs)
             if html:
                 return result
             body, status = result if isinstance(result, tuple) else (result, 200)

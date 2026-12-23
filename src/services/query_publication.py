@@ -5,7 +5,7 @@ import math
 import re
 from datetime import datetime, timezone
 from sqlalchemy import select, update
-from services.scraping_quota import operaciones, decode
+from services.scraping_quota import operaciones, decode, mysql_connection
 from services.query_images import raw_product
 from services.query_preparation import PreparationError
 from model.usuario import Usuario
@@ -18,6 +18,7 @@ from model.publicaciones.publicacionCodigoPostal import PublicacionCodigoPostal
 from model.publicaciones.ambito_usuario import Ambito_usuario
 from model.publicaciones.publicacion_imagen_video import Public_imagen_video
 from model.image import Image
+from utils.db_session import get_db_session
 
 CURRENCIES={'EUR','USD','ARS','GBP','AUD','CAD','BRL','MXN','COP'}
 
@@ -33,7 +34,8 @@ def publish_product(quota, operation_id, user_id, body):
         raise PreparationError('Confirmá la moneda real del precio del producto.')
     index=body['product_index']
     # Same transaction commits publication, images, junctions and its replay marker.
-    with quota._engine().begin() as conn:
+    with get_db_session() as db_session:
+        conn = mysql_connection(db_session)
         quota._lock(conn,user_id)
         row=conn.execute(select(operaciones).where(operaciones.c.operacion_id==operation_id,
             operaciones.c.usuario_id==user_id).with_for_update()).mappings().first()

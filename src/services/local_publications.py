@@ -7,26 +7,31 @@ from model.codigoPostal import CodigoPostal
 from model.publicaciones.publicaciones import Publicacion
 from model.publicaciones.publicacionCodigoPostal import PublicacionCodigoPostal
 from services.locations import postal_ids_for_city
-from utils.db import db
+from utils.db_session import get_db_session
 
 
-def publications_for_city(country, city, offset=0, category_id=None, terms=None, category_ids=None, rotate=False, promoted_only=False, viewer_id=None, scope='local'):
+def publications_for_city(*args, **kwargs):
+    with get_db_session() as session:
+        return _publications_for_city(session, *args, **kwargs)
+
+
+def _publications_for_city(session, country, city, offset=0, category_id=None, terms=None, category_ids=None, rotate=False, promoted_only=False, viewer_id=None, scope='local'):
     normalized_country = func.lower(func.trim(CodigoPostal.pais))
-    domestic = db.session.query(CodigoPostal.id).filter(normalized_country == country.strip().lower())
+    domestic = session.query(CodigoPostal.id).filter(normalized_country == country.strip().lower())
     if scope == 'local':
         ids = postal_ids_for_city(country, city)
     else:
-        locations = CodigoPostal.query.filter(CodigoPostal.pais.isnot(None), func.trim(CodigoPostal.pais) != '')
+        locations = session.query(CodigoPostal.id).filter(CodigoPostal.pais.isnot(None), func.trim(CodigoPostal.pais) != '')
         locations = locations.filter(normalized_country == country.strip().lower() if scope == 'pais' else normalized_country != country.strip().lower())
         ids = [row.id for row in locations.all()]
     if not ids:
         return [], False
-    codes = db.session.query(CodigoPostal.codigoPostal).filter(CodigoPostal.id.in_(ids))
-    local_relation = db.session.query(PublicacionCodigoPostal.id).filter(
+    codes = session.query(CodigoPostal.codigoPostal).filter(CodigoPostal.id.in_(ids))
+    local_relation = session.query(PublicacionCodigoPostal.id).filter(
         PublicacionCodigoPostal.publicacion_id == Publicacion.id,
         PublicacionCodigoPostal.codigoPostal_id.in_(ids),
     ).exists()
-    any_relation = db.session.query(PublicacionCodigoPostal.id).filter(
+    any_relation = session.query(PublicacionCodigoPostal.id).filter(
         PublicacionCodigoPostal.publicacion_id == Publicacion.id,
     ).exists()
     # Legacy text is used only when there is no explicit postal association.
@@ -36,14 +41,14 @@ def publications_for_city(country, city, offset=0, category_id=None, terms=None,
     ))
     if scope == 'exterior':
         # A shared domestic association must never leak into foreign results.
-        domestic_relation = db.session.query(PublicacionCodigoPostal.id).filter(
+        domestic_relation = session.query(PublicacionCodigoPostal.id).filter(
             PublicacionCodigoPostal.publicacion_id == Publicacion.id,
             PublicacionCodigoPostal.codigoPostal_id.in_(domestic)).exists()
-        domestic_codes = db.session.query(CodigoPostal.codigoPostal).filter(CodigoPostal.id.in_(domestic))
+        domestic_codes = session.query(CodigoPostal.codigoPostal).filter(CodigoPostal.id.in_(domestic))
         local = and_(local,
                      ~domestic_relation,
                      ~and_(Publicacion.codigo_postal_id.is_(None), ~any_relation, func.coalesce(Publicacion.codigoPostal, '').in_(domestic_codes)))
-    query = Publicacion.query.filter(
+    query = session.query(Publicacion).filter(
         func.lower(func.trim(Publicacion.estado)) == 'activo', local,
     )
     if promoted_only:

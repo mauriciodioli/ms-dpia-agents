@@ -43,18 +43,3 @@ def normalizar_slug(texto):
     texto = re.sub(r'[^a-z0-9\s-]', '', texto)
     texto = re.sub(r'\s+', '-', texto)
     return texto.strip('-')
-
-
-def get_or_create_ambito(valor_original, idioma):
-    slug = normalizar_slug(valor_original)
-    ambito = db.session.query(AmbitoGeneral).filter_by(slug=slug).first()
-    if not ambito:
-        ambito = AmbitoGeneral(slug=slug)
-        db.session.add(ambito)
-        db.session.flush()
-
-    traduccion = db.session.query(AmbitoTraduccion).filter_by(ambito_id=ambito.id, idioma=idioma).first()
-    if not traduccion:
-        nueva = AmbitoTraduccion(ambito_id=ambito.id, idioma=idioma, valor=valor_original.strip())
-        db.session.add(nueva)
-    return ambito.id

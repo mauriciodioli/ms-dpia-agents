@@ -3,7 +3,7 @@ from flask import Blueprint, jsonify, request, session, current_app
 from sqlalchemy.exc import SQLAlchemyError
 from services.dpia_client import CatalogError
 from services.query_preparation import PreparationError, prepare_context, public_summary, build_private_prompt
-from utils.db import db
+from services.active_user import active_user
 from services.scraping_quota import self_topup_allowed
 from services.result_generation import generate, sheet_rows
 
@@ -32,7 +32,6 @@ def prepare():
     except CatalogError:
         return jsonify(success=False, error='No se pudo verificar el catálogo. Reintentá.'), 502
     except SQLAlchemyError:
-        db.session.rollback()
         return jsonify(success=False, error='No se pudo verificar el contexto de la consulta.'), 503
 
 
@@ -184,7 +183,6 @@ def generate_query():
     except CatalogError:
         return jsonify(success=False,error='No se pudo verificar el catálogo.'),502
     except SQLAlchemyError:
-        db.session.rollback()
         return jsonify(success=False,error='No se pudo verificar la consulta.'),503
 
 
@@ -238,7 +236,6 @@ def direct_scraping():
     except CatalogError:
         return jsonify(success=False,error='No se pudo verificar el catálogo.'),502
     except SQLAlchemyError:
-        db.session.rollback()
         return jsonify(success=False,error='No se pudo verificar la consulta.'),503
 
 
@@ -252,9 +249,7 @@ def query_history():
     if not offset.isdecimal() or len(offset)>6:
         return jsonify(success=False,error='Página inválida.'),400
     try:
-        from model.usuario import Usuario
-        user=db.session.get(Usuario,session['user_id'])
-        if not user or not user.activo:return jsonify(success=False,error='Iniciá sesión.'),401
+        if not active_user(session['user_id']):return jsonify(success=False,error='Iniciá sesión.'),401
         return jsonify(success=True,**quota.history(session['user_id'],int(offset)))
     except PreparationError as exc:
         return jsonify(success=False,error=str(exc)),exc.status
@@ -270,10 +265,8 @@ def query_product_images(operation_id):
     if quota is None:return persistence_unavailable()
     try:
         if request.method=='GET':
-            from model.usuario import Usuario
             from services.base44_images import public_stage
-            user=db.session.get(Usuario,session['user_id'])
-            if not user or not user.activo:raise PreparationError('Iniciá sesión.',401)
+            if not active_user(session['user_id']):raise PreparationError('Iniciá sesión.',401)
             value=request.args.get('product_index','')
             if set(request.args)!={'product_index'} or not value.isdigit() or len(value)>8:
                 raise PreparationError('Seleccioná un producto válido.')
@@ -313,10 +306,8 @@ def image_tracking():
     if quota is None:return persistence_unavailable()
     try:
         import time
-        from model.usuario import Usuario
         from services.base44_images import public_stage
-        user=db.session.get(Usuario,session['user_id'])
-        if not user or not user.activo:raise PreparationError('Iniciá sesión.',401)
+        if not active_user(session['user_id']):raise PreparationError('Iniciá sesión.',401)
         tasks=quota.image_tasks(session['user_id'])
         tasks=[dict(operation_id=t['operation_id'],product_index=t['product_index'],product=t['product'],
                     stage=public_stage(t['stage'])) for t in tasks

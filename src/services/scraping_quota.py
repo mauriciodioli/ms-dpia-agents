@@ -10,7 +10,8 @@ from sqlalchemy import Table, Column, MetaData, Integer, String, Text, DateTime,
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.exc import IntegrityError
 from services.query_preparation import PreparationError
-from utils.db import db
+from services.active_user import active_user
+from utils.db_session import get_db_session
 
 metadata = MetaData()
 cupos = Table('pwa_scraping_cupos', metadata,
@@ -26,8 +27,8 @@ HELD = ('reserved', 'dispatching', 'pending', 'consumed')
 POINT_COST = case((operaciones.c.origen == 'promocion', 5), (operaciones.c.origen == 'recarga', 0), else_=1)
 
 def self_topup_allowed(user_id):
-    user=db.session.get(Usuario,user_id)
-    return bool(user and user.activo and privileged_credit_role(user.roll))
+    user=active_user(user_id)
+    return bool(user and privileged_credit_role(user.roll))
 
 def privileged_credit_role(role):
     return str(role or '').strip().casefold() in {'administrador','admin','avanzado','advanced'}
@@ -52,12 +53,15 @@ def fingerprint(prepared):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-class MySQLScrapingQuota:
-    def _engine(self):
-        if db.engine.dialect.name != 'mysql':
-            raise PreparationError('El contador requiere MySQL.', 503)
-        return db.engine
+def mysql_connection(db_session):
+    """La conexión de la sesión del gestor; estas tablas y sus bloqueos solo existen en MySQL."""
+    conn = db_session.connection()
+    if conn.dialect.name != 'mysql':
+        raise PreparationError('El contador requiere MySQL.', 503)
+    return conn
 
+
+class MySQLScrapingQuota:
     def _lock(self, conn, user_id):
         stmt = insert(cupos).values(usuario_id=user_id, ejecuciones_habilitadas=6)
         conn.execute(stmt.on_duplicate_key_update(usuario_id=stmt.inserted.usuario_id))
@@ -67,7 +71,8 @@ class MySQLScrapingQuota:
     def reserve_direct(self, operation_id, user_id, prepared):
         digest = fingerprint(prepared)
         try:
-            with self._engine().begin() as conn:
+            with get_db_session() as db_session:
+                conn = mysql_connection(db_session)
                 total = self._lock(conn, user_id)
                 existing = conn.execute(select(operaciones).where(
                     operaciones.c.operacion_id == operation_id).with_for_update()).mappings().first()
@@ -85,7 +90,8 @@ class MySQLScrapingQuota:
             raise PreparationError('El identificador de operación ya está registrado.', 409) from None
 
     def operation(self, operation_id, user_id):
-        with self._engine().connect() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             row = conn.execute(select(operaciones).where(operaciones.c.operacion_id == operation_id,
                 operaciones.c.usuario_id == user_id)).mappings().first()
             if not row or row['origen'] in ('promocion','recarga'):
@@ -96,7 +102,8 @@ class MySQLScrapingQuota:
                     'prepared': decode(row['contexto_json'])}
 
     def transition(self, operation_id, user_id, state, payload=None):
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             self._lock(conn, user_id)
             row = conn.execute(select(operaciones.c.estado).where(
                 operaciones.c.operacion_id == operation_id, operaciones.c.usuario_id == user_id
@@ -112,7 +119,8 @@ class MySQLScrapingQuota:
             return True
 
     def credits(self, user_id):
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             total = self._lock(conn, user_id)
             counts = dict(conn.execute(select(operaciones.c.estado, func.sum(POINT_COST)).where(
                 operaciones.c.usuario_id == user_id).group_by(operaciones.c.estado)).all())
@@ -133,7 +141,8 @@ class MySQLScrapingQuota:
             raise PreparationError('La recarga autorizada es de 6 puntos.',400)
         digest=hashlib.sha256(json.dumps({'user_id':user_id,'amount':amount,'action':'self_credit'},sort_keys=True).encode()).hexdigest()
         now=datetime.now(timezone.utc).replace(tzinfo=None)
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             user=conn.execute(select(Usuario.activo,Usuario.roll).where(Usuario.id==user_id).with_for_update()).first()
             if not user or not user.activo:
                 raise PreparationError('Iniciá sesión.',401)
@@ -156,13 +165,15 @@ class MySQLScrapingQuota:
             return {'credited_points':amount,'reused':False}
 
     def grant_test(self, user_id):
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             self._lock(conn, user_id)
             conn.execute(update(cupos).where(cupos.c.usuario_id == user_id).values(
                 ejecuciones_habilitadas=cupos.c.ejecuciones_habilitadas+6))
 
     def history(self, user_id, offset=0):
-        with self._engine().connect() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             rows = conn.execute(select(operaciones).where(operaciones.c.usuario_id == user_id, ~operaciones.c.origen.in_(('promocion','recarga')))
                 .order_by(operaciones.c.creado_en.desc(), operaciones.c.operacion_id)
                 .offset(offset).limit(25)).mappings().all()
@@ -181,7 +192,8 @@ class MySQLScrapingQuota:
     def image_stage(self, operation_id, user_id, index, *, token=None, stage=None):
         """Claim once or save a gallery without changing the scraping allowance."""
         import uuid
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             self._lock(conn, user_id)
             row = conn.execute(select(operaciones).where(operaciones.c.operacion_id == operation_id,
                 operaciones.c.usuario_id == user_id).with_for_update()).mappings().first()
@@ -211,7 +223,8 @@ class MySQLScrapingQuota:
 
     def image_tasks(self, user_id=None):
         """Discover durable image jobs in existing JSON, including after a restart."""
-        with self._engine().connect() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             query=select(operaciones).where(operaciones.c.origen=='amazon',
                 operaciones.c.estado=='consumed',
                 operaciones.c.resultado_json.like('%"queue_kind": "base44_images"%'))
@@ -233,7 +246,8 @@ class MySQLScrapingQuota:
         import time
         import uuid
         now=time.time() if now is None else now
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             self._lock(conn,user_id)
             row=conn.execute(select(operaciones).where(operaciones.c.operacion_id==operation_id,
                 operaciones.c.usuario_id==user_id).with_for_update()).mappings().first()
@@ -272,7 +286,8 @@ class MySQLScrapingQuota:
     def novel_generation(self, operation_id, user_id, *, token=None, result=None, error=None):
         """Durable OpenAI claim/result inside the existing reservation, without DDL."""
         import uuid
-        with self._engine().begin() as conn:
+        with get_db_session() as db_session:
+            conn = mysql_connection(db_session)
             self._lock(conn,user_id)
             row=conn.execute(select(operaciones).where(operaciones.c.operacion_id==operation_id,
                 operaciones.c.usuario_id==user_id).with_for_update()).mappings().first()

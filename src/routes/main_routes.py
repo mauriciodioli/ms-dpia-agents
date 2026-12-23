@@ -42,7 +42,6 @@ def local_publications():
     from flask import jsonify, request, current_app, session
     from sqlalchemy.exc import SQLAlchemyError
     from services.local_publications import publications_for_city
-    from utils.db import db
     country = request.args.get('pais', '').strip()
     city = request.args.get('ciudad', '').strip()
     scope = request.args.get('alcance', 'local')
@@ -90,7 +89,6 @@ def local_publications():
         response.headers['Cache-Control'] = 'no-store'
         return response
     except SQLAlchemyError:
-        db.session.rollback()
         current_app.logger.warning('Local publications query failed')
         return jsonify(success=False, error='No se pudieron cargar las publicaciones locales.'), 503
 

@@ -2,6 +2,7 @@
 from uuid import UUID,uuid5,NAMESPACE_URL
 from flask import jsonify
 from sqlalchemy import select
+from utils.db_session import get_db_session
 from .api import api,endpoint,engine,engine_write,arguments,json_body,identifier
 from .auth import active_user,Principal
 from .management import AgentManager
@@ -37,7 +38,8 @@ def delete_pwa():
     try:
         if str(UUID(command['operation_id']))!=command['operation_id']:raise ValueError()
     except (ValueError,TypeError,AttributeError):raise EngineError('invalid_operation_id') from None
-    with engine().begin() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         active_user(conn,body['owner_id'])
         previous=conn.execute(select(m.agent_deletions).where(m.agent_deletions.c.owner_id==body['owner_id'],
             m.agent_deletions.c.operation_id==command['operation_id'])).mappings().first()

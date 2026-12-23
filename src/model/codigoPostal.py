@@ -1,6 +1,5 @@
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect
 
 
 codigoPostal = Blueprint('codigoPostal', __name__)
@@ -23,11 +22,6 @@ class CodigoPostal(db.Model):
     def __repr__(self):
         return f"<CodigoPostal id={self.id}, codigoPostal={self.codigoPostal}, ciudad={self.ciudad}, pais={self.pais}>"
 
-    @classmethod
-    def crear_tabla_si_no_existe(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table(cls.__tablename__):
-            db.create_all()
 
 
 class MerShema(ma.Schema):

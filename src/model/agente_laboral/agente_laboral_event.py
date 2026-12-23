@@ -43,7 +43,6 @@ class AgenteLaboralEventSchema(SQLAlchemyAutoSchema):
 	class Meta:
 		model = AgenteLaboralEvent
 		load_instance = True
-		sqla_session = db.session
 
 
 agente_laboral_event_schema = AgenteLaboralEventSchema()

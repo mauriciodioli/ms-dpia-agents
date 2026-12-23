@@ -1,7 +1,6 @@
 # models/chats/user_activity.py
 
 from datetime import datetime
-from sqlalchemy import inspect
 from utils.db import db
 
 
@@ -47,10 +46,3 @@ class UserActivity(db.Model):
     def __repr__(self):
         return f"<UserActivity user_id={self.user_id} last_seen_at={self.last_seen_at}>"
 
-
-    # ✅ Crear tabla si no existe
-    @classmethod
-    def crear_tabla_user_activity(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table(cls.__tablename__):
-            db.create_all()

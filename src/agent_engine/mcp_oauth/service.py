@@ -4,6 +4,7 @@ from datetime import timedelta
 from urllib.parse import urlencode,urlsplit,parse_qsl,urlunsplit
 from sqlalchemy import select,insert,update
 from cryptography.fernet import InvalidToken
+from utils.db_session import get_db_session
 from ..auth import now_utc
 from ..errors import EngineError
 from ..integrations import IntegrationService
@@ -45,7 +46,8 @@ class OAuthService:
   if row['auth_type']!='oauth':raise EngineError('mcp_oauth_not_configured',409)
   return row
  def state(self,principal,identifier):
-  with self.engine.connect() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    server=self.server(c,principal,identifier,'mcp:read');row=self.row(c,principal.owner_id,identifier)
    status=row['status'] if row and row['resource_url']==server['endpoint_url'] else 'DISCONNECTED'
    if status=='CONNECTING':
@@ -74,14 +76,16 @@ class OAuthService:
  def start(self,principal,identifier,session_binding):
   if principal.kind!='SESSION':raise EngineError('mcp_oauth_browser_session_required',403)
   redirect=self.callback_url();self.secrets.cipher()
-  with self.engine.connect() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    server=self.server(c,principal,identifier);previous=self.row(c,principal.owner_id,identifier)
    previous=dict(previous) if previous else None
   metadata=discover(self.http,server['endpoint_url'],self.configured(server))
   same=previous and previous['resource_url']==server['endpoint_url'] and previous['metadata'].get('issuer')==metadata['issuer']
   client=self.client(metadata,self.configured(server),redirect,previous['client_ciphertext'] if same else None)
   state=secrets.token_urlsafe(32);verifier=secrets.token_urlsafe(48);key=digest(state);now=now_utc()
-  with self.engine.begin() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    current=self.server(c,principal,identifier)
    if current['revision']!=server['revision'] or current['endpoint_url']!=server['endpoint_url']:raise EngineError('revision_conflict',409)
    row=self.row(c,principal.owner_id,identifier,True)
@@ -119,11 +123,14 @@ class OAuthService:
   if 'refresh_token' in tokens and (not isinstance(tokens['refresh_token'],str) or not 1<=len(tokens['refresh_token'])<=16384):raise EngineError('mcp_oauth_invalid_token_response',502)
   return {k:tokens[k] for k in ('access_token','refresh_token','token_type','scope') if k in tokens},expires_at
  def failure(self,owner,identifier,flow,code):
-  with self.engine.begin() as c:c.execute(update(connections).where(connections.c.owner_id==owner,connections.c.server_id==identifier,connections.c.active_flow==flow).values(status='ERROR',tokens_ciphertext=None,error_code=code,updated_at=now_utc()))
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
+   c.execute(update(connections).where(connections.c.owner_id==owner,connections.c.server_id==identifier,connections.c.active_flow==flow).values(status='ERROR',tokens_ciphertext=None,error_code=code,updated_at=now_utc()))
  def callback(self,principal,state,code,binding,error=False,response_issuer=None):
   if principal.kind!='SESSION' or not isinstance(state,str) or not 20<=len(state)<=256:raise EngineError('mcp_oauth_invalid_state',400)
   key=digest(state)
-  with self.engine.begin() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    flow=c.execute(select(flows).where(flows.c.state_hash==key,flows.c.owner_id==principal.owner_id).with_for_update()).mappings().first()
    if not flow or flow['used_at'] or flow['expires_at']<=now_utc() or not secrets.compare_digest(flow['session_hash'],digest(binding)):raise EngineError('mcp_oauth_invalid_state',400)
    server=self.server(c,principal,flow['server_id']);row=self.row(c,principal.owner_id,server['id'],True)
@@ -137,7 +144,8 @@ class OAuthService:
    if error:raise EngineError('mcp_oauth_access_denied',400)
    if not isinstance(code,str) or not 1<=len(code)<=8192:raise EngineError('mcp_oauth_invalid_callback',400)
    tokens,expiry=self.exchange(row['metadata'],self.unseal(row['client_ciphertext']),{'grant_type':'authorization_code','code':code,'code_verifier':payload['verifier'],'redirect_uri':payload['redirect_uri']})
-   with self.engine.begin() as c:
+   with get_db_session(self.engine) as db_session:
+    c = db_session.connection()
     current=self.server(c,principal,server['id']);connection=self.row(c,principal.owner_id,server['id'],True)
     if current['revision']!=row['server_revision'] or connection['active_flow']!=key:raise EngineError('mcp_oauth_invalid_state',400)
     c.execute(update(connections).where(connections.c.owner_id==principal.owner_id,connections.c.server_id==server['id']).values(status='CONNECTED',tokens_ciphertext=self.seal(tokens),expires_at=expiry,error_code=None,updated_at=now_utc()))
@@ -145,7 +153,9 @@ class OAuthService:
   except EngineError as e:self.failure(principal.owner_id,server['id'],key,e.code);raise
  def credential(self,server,owner):
   if type(owner) is not int:raise EngineError('mcp_oauth_owner_required',403)
-  with self.engine.begin() as c:
+  # Independent: the provider rotates the token for real, so it must survive a caller's rollback.
+  with get_db_session(self.engine, independent=True) as db_session:
+   c = db_session.connection()
    current=MCPRepository(c).server(server['id'])
    row=self.row(c,owner,server['id'],True)
    if current['auth_type']!='oauth' or current['endpoint_url']!=server['endpoint_url'] or not row or row['resource_url']!=current['endpoint_url'] or row['status']!='CONNECTED' or not row['tokens_ciphertext']:
@@ -159,17 +169,21 @@ class OAuthService:
   try:
    new,expiry=self.exchange(row['metadata'],self.unseal(row['client_ciphertext']),{'grant_type':'refresh_token','refresh_token':refresh})
    if not new.get('refresh_token'):new['refresh_token']=refresh
-   with self.engine.begin() as c:
+   with get_db_session(self.engine, independent=True) as db_session:
+    c = db_session.connection()
     current=MCPRepository(c).server(server['id']);connection=self.row(c,owner,server['id'],True)
     if not connection or connection['refresh_operation']!=operation or current['endpoint_url']!=row['resource_url']:raise EngineError('mcp_oauth_reconnect_required',409)
     c.execute(update(connections).where(connections.c.owner_id==owner,connections.c.server_id==server['id']).values(status='CONNECTED',tokens_ciphertext=self.seal(new),expires_at=expiry,refresh_operation=None,error_code=None,updated_at=now_utc()))
    return new['access_token']
   except EngineError:
    # Never replay a refresh token when its external exchange may have succeeded.
-   with self.engine.begin() as c:c.execute(update(connections).where(connections.c.owner_id==owner,connections.c.server_id==server['id'],connections.c.refresh_operation==operation).values(status='ERROR',tokens_ciphertext=None,refresh_operation=None,error_code='mcp_oauth_reconnect_required',updated_at=now_utc()))
+   with get_db_session(self.engine, independent=True) as db_session:
+    c = db_session.connection()
+    c.execute(update(connections).where(connections.c.owner_id==owner,connections.c.server_id==server['id'],connections.c.refresh_operation==operation).values(status='ERROR',tokens_ciphertext=None,refresh_operation=None,error_code='mcp_oauth_reconnect_required',updated_at=now_utc()))
    raise EngineError('mcp_oauth_reconnect_required',409) from None
  def disconnect(self,principal,identifier):
-  with self.engine.begin() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    self.server(c,principal,identifier);row=self.row(c,principal.owner_id,identifier,True);row=dict(row) if row else None
    c.execute(update(connections).where(connections.c.owner_id==principal.owner_id,connections.c.server_id==identifier).values(status='DISCONNECTED',tokens_ciphertext=None,client_ciphertext=None,active_flow=None,refresh_operation=None,expires_at=None,error_code=None,updated_at=now_utc()))
    c.execute(update(flows).where(flows.c.owner_id==principal.owner_id,flows.c.server_id==identifier).values(secret_ciphertext=None,used_at=now_utc()))

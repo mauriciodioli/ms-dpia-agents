@@ -25,10 +25,8 @@ deduplicar por idempotency_key y por (publicacion_id, sku), y persistir el
 catálogo completo o nada (rollback integral). Sin esa rama B2B, la
 operación falla cerrada con business_catalog_service_unavailable.
 
-Tampoco se usa utils.db_session.get_db_session() aquí: ese helper es el
-scoped_session Flask y ningún módulo de agent_engine lo usa; el engine
-usa engine()/TaskBox y la persistencia comercial vive en B2B, que sí lo
-usa en su lado. Usarlo en un worker crearía una sesión independiente.
+Toda lectura o escritura propia pasa por utils.db_session.get_db_session();
+la persistencia comercial vive en B2B, que usa el suyo.
 
 Límite: 10 elementos por catálogo. Acota el JSON a un finding RESULT
 (<= 8000 caracteres) y las imágenes a una llamada por elemento dentro del

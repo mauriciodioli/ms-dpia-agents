@@ -1,6 +1,6 @@
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect, Enum
+from sqlalchemy import Enum
 from sqlalchemy.orm import relationship
 
 
@@ -38,14 +38,6 @@ class Estado_publi_usu(db.Model):
                 f"fecha_visto={self.fecha_visto}, fecha_eliminado={self.fecha_eliminado}, "
                 f"fecha_gustado={self.fecha_gustado})")
 
-    @classmethod
-    def crear_tabla_estado_publi_usu(cls):
-        # Get the inspector object for the database engine
-        insp = inspect(db.engine)
-        # Check if the table already exists
-        if not insp.has_table("estado_publi_usu"):
-            # If the table does not exist, create it
-            cls.__table__.create(db.engine)
 
 class EstadoPubliUsuSchema(ma.SQLAlchemyAutoSchema):
     class Meta:

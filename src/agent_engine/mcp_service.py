@@ -6,6 +6,7 @@ from hashlib import sha256
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
+from utils.db_session import get_db_session
 from .auth import active_user, ADMIN_ROLES, now_utc
 from .contracts import iso
 from .errors import EngineError
@@ -141,12 +142,14 @@ class MCPService:
         except (ValueError,TypeError):raise EngineError('integration_encryption_unavailable',503) from None
 
     def listing(self, principal, limit=25, after=None):
-        with self.engine.connect() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn,principal,'mcp:read');rows=MCPRepository(conn).listing(principal,limit,after)
             return dict(items=[public_server(r) for r in rows[:limit]],next_cursor=rows[limit-1]['id'] if len(rows)>limit else None)
 
     def detail(self, principal, identifier):
-        with self.engine.connect() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn,principal,'mcp:read');repo=MCPRepository(conn)
             return dict(server=public_server(repo.server(identifier,principal)),tools=[public_tool(t) for t in repo.tools(identifier)])
 
@@ -166,7 +169,8 @@ class MCPService:
                 raise EngineError('invalid_contract',422)
         # Configuration changes are saved paused; a successful test/discovery precedes activation.
         url=validate_url(body['endpoint_url'])
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn,principal,'mcp:write');repo=MCPRepository(conn)
             previous=repo.server(identifier,principal,lock=True) if identifier else None
             if previous and previous['revision']!=self.revision(body):raise EngineError('revision_conflict',409)
@@ -195,7 +199,8 @@ class MCPService:
     def status(self, principal, identifier, body, *, delete=False):
         if set(body)!=({'expected_revision','confirm'} if delete else {'expected_revision','enabled'}):raise EngineError('invalid_contract')
         if delete and body['confirm'] is not True or not delete and type(body['enabled']) is not bool:raise EngineError('invalid_contract')
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn,principal,'mcp:write');repo=MCPRepository(conn);row=repo.server(identifier,principal,lock=True,deleted=delete)
             if delete and row['deleted_at']:return public_server(row)
             if row['revision']!=self.revision(body):raise EngineError('revision_conflict',409)
@@ -213,7 +218,8 @@ class MCPService:
 
     def probe(self, principal, identifier, body, *, discover=False):
         if set(body)!={'expected_revision'}:raise EngineError('invalid_contract')
-        with self.engine.connect() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn,principal,'mcp:write');row=dict(MCPRepository(conn).server(identifier,principal))
             if row['revision']!=self.revision(body):raise EngineError('revision_conflict',409)
         result=None;error=None
@@ -222,7 +228,8 @@ class MCPService:
             if discover:result=self.validate_discovery(client.discover())
             else:client.rpc('ping')
         except EngineError as exc:error=exc
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn,principal,'mcp:write');repo=MCPRepository(conn);current=repo.server(identifier,principal,lock=True)
             if current['revision']!=row['revision']:raise EngineError('revision_conflict',409)
             values=dict(last_health_status='ERROR' if error else 'HEALTHY',last_error_code=error.code if error else None,last_checked_at=now_utc())
@@ -291,7 +298,8 @@ class MCPService:
             field = 'risk_level'
         else:
             raise EngineError('invalid_contract')
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn, principal, 'mcp:write')
             if field == 'risk_level':
                 access(conn, principal, 'mcp:approve')
@@ -318,7 +326,8 @@ class MCPService:
 
     def update_tool(self, principal, identifier, body):
         if set(body)!={'expected_revision','enabled','risk_level'} or type(body['enabled']) is not bool or body['risk_level'] not in ('LOW','MEDIUM','HIGH','CRITICAL'):raise EngineError('invalid_contract')
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn,principal,'mcp:write');repo=MCPRepository(conn);tool=repo.tool(identifier,principal)
             server=repo.server(tool['server_id'],principal,lock=True)
             if server['revision']!=self.revision(body):raise EngineError('revision_conflict',409)
@@ -332,7 +341,8 @@ class MCPService:
 
     def grant(self, principal, identifier, agent_id, body):
         if set(body)!={'expected_revision','enabled','owner_id','approved'} or type(body['enabled']) is not bool or type(body['approved']) is not bool or type(body['owner_id']) is not int:raise EngineError('invalid_contract')
-        with self.engine.begin() as conn:
+        with get_db_session(self.engine) as db_session:
+            conn = db_session.connection()
             access(conn,principal,'mcp:write');repo=MCPRepository(conn);tool=repo.tool(identifier,principal)
             owner=body['owner_id']
             if owner!=principal.owner_id and not principal.admin:raise EngineError('agent_not_found',404)

@@ -2,6 +2,7 @@
 import json
 from uuid import uuid4
 from sqlalchemy import select,insert,update,inspect
+from utils.db_session import get_db_session
 from ..auth import active_user,ADMIN_ROLES,now_utc
 from ..contracts import iso
 from ..integrations import IntegrationService
@@ -28,13 +29,16 @@ class Service:
   if row is None:raise EngineError('rest_provider_not_found',404)
   return row
  def listing(self,principal):
-  with self.engine.connect() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    access(c,principal,'rest:read')
    if not inspect(c).has_table(providers.name):raise EngineError('rest_storage_not_initialized',503)
    rows=c.execute(select(providers).where(providers.c.owner_id==principal.owner_id).order_by(providers.c.created_at.desc(),providers.c.id).limit(100)).mappings()
    return {'items':[public(r) for r in rows],'adapters':[{'id':a.id,'name':a.name,'base_url':a.base_url,'auth_header':a.header} for a in ADAPTERS.values()]}
  def detail(self,principal,identifier):
-  with self.engine.connect() as c:access(c,principal,'rest:read');return public(self.row(c,principal,identifier))
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
+   access(c,principal,'rest:read');return public(self.row(c,principal,identifier))
  def encrypt(self,key):
   if not isinstance(key,str) or not 1<=len(key)<=8192 or any(ord(x)<33 or ord(x)>126 for x in key):raise EngineError('rest_invalid_credential',422)
   return self.secrets.cipher().encrypt(json.dumps(key).encode()).decode()
@@ -43,7 +47,8 @@ class Service:
   if not isinstance(body,dict) or set(body)-allowed or not {'adapter','name','base_url','timeout_seconds'}<=set(body):raise EngineError('invalid_contract')
   spec=adapter(body['adapter']);url=base_url(body['base_url']);name=body['name'];description=body.get('description','')
   if not isinstance(name,str) or not 1<=len(name.strip())<=150 or not isinstance(description,str) or len(description)>4000 or type(body['timeout_seconds']) is not int or not 1<=body['timeout_seconds']<=120:raise EngineError('invalid_contract')
-  with self.engine.begin() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    access(c,principal,'rest:write');old=self.row(c,principal,identifier,True) if identifier else None
    if old and (type(body.get('expected_revision')) is not int or body['expected_revision']!=old['revision']):raise EngineError('revision_conflict',409)
    if old and old['adapter']!=spec.id:raise EngineError('rest_adapter_change_forbidden',422)
@@ -56,7 +61,8 @@ class Service:
  def mutate(self,principal,identifier,body,disconnect=False):
   expected={'expected_revision'} if disconnect else {'expected_revision','enabled'}
   if not isinstance(body,dict) or set(body)!=expected or type(body.get('expected_revision')) is not int or (not disconnect and type(body.get('enabled')) is not bool):raise EngineError('invalid_contract')
-  with self.engine.begin() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    access(c,principal,'rest:write');row=self.row(c,principal,identifier,True)
    if row['revision']!=body['expected_revision']:raise EngineError('revision_conflict',409)
    values=dict(enabled=False if disconnect else body['enabled'],updated_at=now_utc(),revision=row['revision']+1)
@@ -65,7 +71,8 @@ class Service:
    c.execute(update(providers).where(providers.c.id==identifier,providers.c.owner_id==principal.owner_id).values(**values));return public(self.row(c,principal,identifier))
  def credential(self,principal,identifier,body):
   if not isinstance(body,dict) or set(body)!={'expected_revision','credential'} or type(body['expected_revision']) is not int:raise EngineError('invalid_contract')
-  with self.engine.begin() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    access(c,principal,'rest:write');row=self.row(c,principal,identifier,True)
    if row['revision']!=body['expected_revision']:raise EngineError('revision_conflict',409)
    encrypted=self.encrypt(body['credential'])
@@ -74,10 +81,13 @@ class Service:
  def operations(self,principal,identifier):
   row=self.detail(principal,identifier);return {'items':[{'id':k,**v} for k,v in adapter(row['adapter']).operations.items()]}
  def prepare(self,principal,identifier,body):
-  with self.engine.connect() as c:access(c,principal,'rest:write');row=self.row(c,principal,identifier)
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
+   access(c,principal,'rest:write');row=self.row(c,principal,identifier)
   return adapter(row['adapter']).prepare(body)
  def read(self,principal,identifier,operation='account',probe=False,revision=None):
-  with self.engine.connect() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    access(c,principal,'rest:write' if probe else 'rest:read');row=dict(self.row(c,principal,identifier))
    if probe and revision!=row['revision']:raise EngineError('revision_conflict',409)
    spec=adapter(row['adapter']);op=spec.operations.get(operation)
@@ -95,7 +105,8 @@ class Service:
    if code or status>=500:raise EngineError(code or 'rest_upstream_error',502)
    if status!=200 or not isinstance(data,dict) or not isinstance(data.get('data'),(dict,list)):raise EngineError('rest_invalid_response',502)
   except EngineError as e:error=e
-  with self.engine.begin() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    access(c,principal,'rest:write' if probe else 'rest:read');current=self.row(c,principal,identifier,True)
    if current['revision']!=row['revision']:raise EngineError('revision_conflict',409)
    c.execute(update(providers).where(providers.c.id==identifier,providers.c.owner_id==principal.owner_id).values(health='ERROR' if error else 'HEALTHY',error_code=error.code if error else None,http_status=status,checked_at=now_utc(),revision=row['revision']+1,updated_at=now_utc(),**({'enabled':False} if error else {})))
@@ -114,7 +125,8 @@ class Service:
   from ..heygen_resources import resources
   import re
   if not isinstance(language,str) or not re.fullmatch(r'[A-Za-z]{2,20}(?:-[A-Za-z0-9]{2,8})?',language):raise EngineError('invalid_contract',422)
-  with self.engine.connect() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    if configured_task:
     principal.require('agents:read')
     from ..shared_video_provider import resolve
@@ -132,7 +144,8 @@ class Service:
    if not isinstance(data,dict) or secret in json.dumps(data):raise EngineError('VIDEO_CATALOG_INVALID',502)
    return data
   result=resources(request,language,avatar_id,voice_id)
-  with self.engine.connect() as c:
+  with get_db_session(self.engine) as db_session:
+   c = db_session.connection()
    if configured_task:
     current=resolve(c,principal.owner_id)
    else:

@@ -12,6 +12,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import insert, select
 
 from model.publicaciones.publicaciones import Publicacion
+from utils.db_session import get_db_session
 from . import models as m
 from .api import admin, engine
 from .auth import Principal, active_user, now_utc
@@ -135,7 +136,8 @@ def register_script_adjustment():
     if not input_valid(params) or not uuid_string(data['idempotency_key']):
         raise EngineError('invalid_request', 400)
     now = now_utc()
-    with engine().begin() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         owner = authorize_subject(conn, data, now, lock_owner=True)
         schedule_id = str(uuid5(NAMESPACE_URL, f"bot421-script-adjust:{owner}:{data['idempotency_key']}"))
         fingerprint = request_hash(data)
@@ -188,7 +190,8 @@ def script_adjustment_status():
     data = verified_body()
     if set(data) != SUBJECT | {'schedule_id'} or not uuid_string(data['schedule_id']):
         raise EngineError('invalid_request', 400)
-    with engine().connect() as conn:
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
         owner = authorize_subject(conn, data, now_utc())
         schedule = conn.execute(select(m.schedules).where(
             m.schedules.c.owner_id == owner, m.schedules.c.id == data['schedule_id'])).mappings().first()

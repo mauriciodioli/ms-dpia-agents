@@ -8,6 +8,7 @@ import re
 from urllib.parse import urlsplit, parse_qs
 from uuid import UUID, uuid4
 from sqlalchemy import select, insert, func
+from utils.db_session import get_db_session
 from . import models as m
 from .contracts import RESULT, validate, iso
 from .errors import EngineError
@@ -122,7 +123,8 @@ class ProviderHandlers:
 
     def prepare(self, context, provider):
         context.heartbeat()
-        with context.box.engine.begin() as conn:
+        with get_db_session(context.box.engine) as db_session:
+            conn = db_session.connection()
             job, task = context.box._owned(conn, context.lease)
             # authorized() already enforces integration-enabled/provider-access
             # checks for this tool (including the openai/codex mutual-exclusion
@@ -151,7 +153,8 @@ class ProviderHandlers:
 
     def record_usage(self, context, provider, reference, *, input_tokens=None, output_tokens=None,
                       verified=True, evidence_source='PROVIDER_RESPONSE'):
-        with context.box.engine.begin() as conn:
+        with get_db_session(context.box.engine) as db_session:
+            conn = db_session.connection()
             context.box._owned(conn, context.lease)
             conn.execute(insert(m.usage).values(id=str(uuid4()), owner_id=context.lease.owner_id,
                 job_id=context.lease.job_id, provider_id=provider, provider_record_id=reference,
@@ -256,7 +259,8 @@ class ProviderHandlers:
         if type(token_bound) is not int:raise EngineError('analysis_input_limit',409)
         input_bytes=min(24000,token_bound-len(analysis_instructions.encode('utf-8'))-2048)
         if input_bytes<512:raise EngineError('analysis_input_limit',409)
-        with context.box.engine.begin() as conn:
+        with get_db_session(context.box.engine) as db_session:
+            conn = db_session.connection()
             job, task = context.box._owned(conn, context.lease)
             from .business_workflows import of as business_workflow
             _, workflow_module, workflow = business_workflow(job['configuration_snapshot'])
@@ -271,7 +275,8 @@ class ProviderHandlers:
             else:
                 inputs, compaction = compact(instructions['request_instructions'], context.previous_outputs,max_bytes=input_bytes)
         from sqlalchemy import update
-        with context.box.engine.begin() as conn:
+        with get_db_session(context.box.engine) as db_session:
+            conn = db_session.connection()
             _, task = context.box._owned(conn, context.lease)
             conn.execute(update(m.tasks).where(m.tasks.c.id==task['id'],m.tasks.c.owner_id==context.lease.owner_id)
                 .values(input_snapshot={**task['input_snapshot'],'analysis_compaction':compaction}))

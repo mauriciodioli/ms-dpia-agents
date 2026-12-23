@@ -1,6 +1,5 @@
 # src/model/chats/contacto.py
 from datetime import datetime
-from sqlalchemy import inspect
 from utils.db import db, ma
 from model.codigoPostal import CodigoPostal
 from model.publicaciones.publicaciones import Publicacion
@@ -62,11 +61,6 @@ class Contacto(db.Model):
     def __repr__(self):
         return f"<Contacto id={self.id} user={self.user_id} tipo={self.tipo} valor={self.valor}>"
 
-    @classmethod
-    def crear_tabla_contacto(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table(cls.__tablename__):
-            db.create_all()
 
 
 # ===== Schema =====

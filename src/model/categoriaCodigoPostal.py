@@ -1,6 +1,6 @@
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect, Column, Integer, String
+from sqlalchemy import Column, Integer, String
 
 
 
@@ -25,12 +25,6 @@ class CategoriaCodigoPostal(db.Model):
     def __repr__(self):
         return f"CategoriaCodigoPostal(id={self.id}, categoria_id={self.categoria_id}, codigo_postal_id={self.codigo_postal_id}, estado={self.estado})"
 
-    @classmethod
-    def crear_tabla_categoriaCodigoPostal(self):
-        # Verificar si la tabla existe antes de crearla
-        insp = inspect(db.engine) 
-        if not insp.has_table("categoriaCodigoPostal"):
-            db.create_all()
 
 
 

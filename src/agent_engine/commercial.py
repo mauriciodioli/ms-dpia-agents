@@ -12,6 +12,7 @@ from uuid import UUID
 import requests
 from flask import current_app, has_app_context
 from sqlalchemy import select
+from utils.db_session import get_db_session
 from .errors import EngineError
 
 TOOL = 'dpia.commercial.search'
@@ -71,7 +72,8 @@ class CommercialHandler:
         generation_timeout=min(ai['config']['timeout_seconds'],90)
         scraping_timeout=min(scraper['config']['timeout_seconds'],180)
         timeout=generation_timeout+scraping_timeout+45
-        with context.box.engine.begin() as conn:
+        with get_db_session(context.box.engine) as db_session:
+            conn = db_session.connection()
             job, task = context.box._owned(conn, context.lease)
             objective = job['request_snapshot'].get('objective')
             if objective and parameters['request']['user_message'].strip() != objective.strip():
@@ -141,7 +143,8 @@ class CommercialHandler:
         # Persist raw commercial JSON and metadata in the existing task snapshot,
         # not in the public result. Manager evaluates the canonical evidence.
         from sqlalchemy import update
-        with context.box.engine.begin() as conn:
+        with get_db_session(context.box.engine) as db_session:
+            conn = db_session.connection()
             _, task = context.box._owned(conn, context.lease)
             conn.execute(update(m.tasks).where(m.tasks.c.id==task['id'],m.tasks.c.owner_id==context.lease.owner_id)
                 .values(input_snapshot={**task['input_snapshot'],'commercial':{

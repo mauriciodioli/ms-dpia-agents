@@ -13,6 +13,7 @@ from uuid import uuid4
 from flask import current_app
 from jsonschema import Draft202012Validator
 from sqlalchemy import select, update, insert, func
+from utils.db_session import get_db_session
 from . import models as m
 from .codex_transport import codex_bridge_enabled
 from .errors import EngineError
@@ -148,7 +149,8 @@ def reasoner(service, row, secret, reasoning_provider='openai.responses'):
 
 
 def pending_jobs(box, limit=5):
-    with box.engine.connect() as conn:
+    with get_db_session(box.engine) as db_session:
+        conn = db_session.connection()
         rows=conn.execute(select(m.jobs.c.id,m.jobs.c.owner_id).where(m.jobs.c.state=='RUNNING',
             m.jobs.c.configuration_snapshot['manager_pending']['task_id'].as_string().is_not(None)).limit(limit)).all()
     for job_id,owner in rows: resume(box,owner,job_id)
@@ -156,7 +158,8 @@ def pending_jobs(box, limit=5):
 
 def fail(box, owner, job_id, code, diagnostics=None):
     from .dispatcher import Dispatcher
-    with box.engine.begin() as conn:
+    with get_db_session(box.engine) as db_session:
+        conn = db_session.connection()
         job=box._job(conn,owner,job_id)
         if job and job['state']=='RUNNING':
             snapshot = dict(job['configuration_snapshot'])
@@ -195,7 +198,8 @@ def resume(box, owner, job_id):
     service=IntegrationService(box.engine,current_app.config)
     send=False
     try:
-        with box.engine.begin() as conn:
+        with get_db_session(box.engine) as db_session:
+            conn = db_session.connection()
             job=box._job(conn,owner,job_id)
             if not job or job['state']!='RUNNING' or not job['configuration_snapshot'].get('manager_pending'):return
             if job['deadline_at']<=box.now():raise EngineError('JOB_DEADLINE_EXCEEDED',409)
@@ -266,7 +270,8 @@ def resume(box, owner, job_id):
                 any(type(usage.get(k)) is not int or usage[k]<0 for k in ('input_tokens','output_tokens'))):
                 raise EngineError('MANAGER_REASONING_USAGE_UNCONFIRMED',502)
             safe_text=texts[0] if len(texts)==1 and isinstance(texts[0],str) and len(texts[0].encode())<=65536 and (not secret or secret not in texts[0]) else ''
-            with box.engine.begin() as conn:
+            with get_db_session(box.engine) as db_session:
+                conn = db_session.connection()
                 job=box._job(conn,owner,job_id)
                 if not job or job['state']!='RUNNING':return
                 latest=job['configuration_snapshot'].get('manager_pending',{})
@@ -300,7 +305,8 @@ def resume(box, owner, job_id):
 def apply(box,owner,job_id):
     from .execution_manager import ExecutionManager
     from .adaptive_steps import references,real_reference
-    with box.engine.begin() as conn:
+    with get_db_session(box.engine) as db_session:
+        conn = db_session.connection()
         job=box._job(conn,owner,job_id)
         if not job or job['state']!='RUNNING':return
         pending=job['configuration_snapshot'].get('manager_pending',{})

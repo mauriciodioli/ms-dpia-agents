@@ -7,9 +7,10 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from sqlalchemy import create_engine, MetaData, Table
+from sqlalchemy import MetaData, Table
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from services.task_name_backfill import migrate_v1_names
+from utils.db_session import get_db_session, other_database
 
 
 def main():
@@ -21,23 +22,15 @@ def main():
     url = os.environ.get(args.url_env)
     if not url:
         parser.error('Set the database URL environment variable explicitly; no connection attempted.')
-    engine = create_engine(url)
+    engine = other_database(url)
     try:
-        with engine.connect() as conn:
-            transaction = conn.begin()
-            try:
-                metadata = MetaData()
-                tasks = Table('agente_tareas', metadata, autoload_with=conn, resolve_fks=False)
-                agents = Table('agentes', metadata, autoload_with=conn, resolve_fks=False)
-                changes = migrate_v1_names(conn, tasks, agents)
-                print(json.dumps({'mode':'apply' if args.apply else 'preview', 'changes':changes}, ensure_ascii=False, indent=2))
-                if args.apply:
-                    transaction.commit()
-                else:
-                    transaction.rollback()
-            except Exception:
-                transaction.rollback()
-                raise
+        with get_db_session(engine, read_only=not args.apply) as db_session:
+            conn = db_session.connection()
+            metadata = MetaData()
+            tasks = Table('agente_tareas', metadata, autoload_with=conn, resolve_fks=False)
+            agents = Table('agentes', metadata, autoload_with=conn, resolve_fks=False)
+            changes = migrate_v1_names(conn, tasks, agents)
+            print(json.dumps({'mode':'apply' if args.apply else 'preview', 'changes':changes}, ensure_ascii=False, indent=2))
     finally:
         engine.dispose()
 

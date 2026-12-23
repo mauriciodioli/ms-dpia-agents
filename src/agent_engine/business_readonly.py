@@ -14,7 +14,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from flask import current_app
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import text
+from utils.db_session import get_db_session, other_database
 
 EXTENSION = 'agent_engine_business_readonly_engine'
 WINDOW = timedelta(minutes=10)
@@ -62,13 +63,7 @@ def engine():
     if not url:
         from .api import engine as agents_engine
         return agents_engine()
-    built = create_engine(url, pool_pre_ping=True, pool_recycle=280, pool_size=2, max_overflow=1)
-    if built.dialect.name == 'mysql':
-        @event.listens_for(built, 'connect')
-        def _read_only(dbapi_connection, _):
-            cursor = dbapi_connection.cursor()
-            cursor.execute('SET SESSION TRANSACTION READ ONLY')
-            cursor.close()
+    built = other_database(url, read_only=True)
     current_app.extensions[EXTENSION] = built
     return built
 
@@ -112,15 +107,12 @@ def _qualified(sql):
 
 def snapshot(eng, pub):
     data = {}
-    with eng.connect() as conn:
-        if conn.dialect.name == 'mysql':
-            # Applies to the transaction that the SELECTs below open; rolled back after.
-            conn.execute(text('SET TRANSACTION READ ONLY'))
-        try:
-            for key, sql in QUERIES.items():
-                data[key] = [dict(row) for row in conn.execute(text(_guard(_qualified(sql))), {'p': pub}).mappings()]
-        finally:
-            conn.rollback()
+    # SELECT only (_guard) and never committed. With the shared engine it joins the caller's
+    # transaction, so its characteristics cannot be changed here.
+    with get_db_session(eng, read_only=True) as db_session:
+        conn = db_session.connection()
+        for key, sql in QUERIES.items():
+            data[key] = [dict(row) for row in conn.execute(text(_guard(_qualified(sql))), {'p': pub}).mappings()]
     for row in data['operaciones']:
         if isinstance(row['resultado'], str):
             try:

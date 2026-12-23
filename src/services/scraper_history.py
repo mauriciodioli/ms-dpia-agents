@@ -6,8 +6,7 @@ No credential, arbitrary URL or client-supplied product row is forwarded.
 import re
 from urllib.parse import quote, urlsplit
 import requests
-from model.usuario import Usuario
-from utils.db import db
+from services.active_user import active_user
 from services.dpia_client import DPIAClient
 from services.query_execution import COUNTRY_KEYS, normalize_products, safe_product_url
 from services.query_images import validate_filters
@@ -20,8 +19,8 @@ class ScraperHistory:
         key=config.get('SCRAPEADOR_SERVICE_KEY','')
         if not key:raise PreparationError('Falta la credencial de la API DPIA.',503)
         self.headers={'Authorization':'Bearer '+key}
-        user=db.session.get(Usuario,user_id)
-        if not user or not user.activo:raise PreparationError('Iniciá sesión.',401)
+        user=active_user(user_id)
+        if not user:raise PreparationError('Iniciá sesión.',401)
         auth=self.call('GET','/auth/check',params={'permiso':'scraper:read'})
         token=auth.get('token') or {}
         if not isinstance(token,dict):raise PreparationError('No se pudo verificar al titular de la conexión.',403)

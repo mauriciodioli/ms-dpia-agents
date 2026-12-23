@@ -2,7 +2,6 @@
 
 from flask import Blueprint
 from utils.db import db, ma
-from sqlalchemy import inspect
 from datetime import datetime
 
 
@@ -55,14 +54,6 @@ class Usuario(db.Model):
     def __repr__(self):
         return f"<Usuario {self.correo_electronico} ({self.roll})>"
 
-    @classmethod
-    def crear_tabla_usuarios(cls):
-        insp = inspect(db.engine)
-        if not insp.has_table("usuarios"):
-            db.create_all()
-            print("✅ Tabla 'usuarios' creada")
-        else:
-            print("ℹ️ Tabla 'usuarios' ya existe")
 
 
 # ===== SCHEMA CORREGIDO =====
@@ -70,7 +61,6 @@ class UsuarioSchema(ma.SQLAlchemyAutoSchema):
     class Meta:
         model = Usuario
         load_instance = True
-        sqla_session = db.session
         # ✅ ESPECIFICAR EXPLÍCITAMENTE los campos que quieres mostrar
         # NO incluir password, token, refresh_token (son sensibles)
         fields = (
