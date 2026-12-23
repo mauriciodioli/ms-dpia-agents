@@ -121,8 +121,8 @@ AGENTS_OPENAI_MODELS = tuple(filter(None, (x.strip() for x in os.getenv(
 
 # Dedicated server-to-server PWA provisioning credential; never exposed to the browser.
 PWA_ACTIVATION_SECRET = os.environ.get('PWA_ACTIVATION_SECRET', '')
-# DPIA Business uses its own credential, limited to customer quote drafts. Same value in both services (32+ characters).
-BUSINESS_AGENTS_SECRET = os.environ.get('BUSINESS_AGENTS_SECRET', '').strip()
+# The key DPIA Business already shares through this same .env; here it only opens customer quote drafts.
+DPIA_BUSINESS_HMAC_SECRET = os.environ.get('DPIA_BUSINESS_HMAC_SECRET', '')
 
 # Disabled until an administrator supplies the trusted B2B service URL.
 B2B_INTERNAL_URL = os.environ.get('B2B_INTERNAL_URL', '')

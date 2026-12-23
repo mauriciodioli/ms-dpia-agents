@@ -50,7 +50,7 @@ def services():
         conn.execute(insert(integrations).values(id='codex', enabled=True, revision=1, diagnostic={},
             config=dict(model='gpt-6.2-sol', timeout_seconds=30, max_output_tokens=2000), updated_at=now))
     app = Flask(__name__)
-    app.config.update(PWA_ACTIVATION_SECRET=SECRET, BUSINESS_AGENTS_SECRET=BUSINESS, DPIA_CODEX_ENABLED=True)
+    app.config.update(PWA_ACTIVATION_SECRET=SECRET, DPIA_BUSINESS_HMAC_SECRET=BUSINESS, DPIA_CODEX_ENABLED=True)
     app.extensions['agent_engine_engine'] = engine
     init_app(app)
     with app.app_context():  # As the Dispatcher command runs.
@@ -135,7 +135,7 @@ def test_business_channel_has_its_own_key_and_only_quotes(services):
     assert post(client, lookup(draft_id), **channel).json == {'estado': 'en_curso'}
     _, state, _, _ = run(engine, DRAFT)
     assert state == 'COMPLETED' and post(client, lookup(draft_id), **channel).json['estado'] == 'listo'
-    client.application.config['BUSINESS_AGENTS_SECRET'] = ''
+    client.application.config['DPIA_BUSINESS_HMAC_SECRET'] = ''
     assert post(client, body, secret='', path=QUOTES_PATH).status_code == 401
 
 

@@ -42,10 +42,10 @@ def _quote_draft(body):
 
 @api.post('/internal/business-quotes')
 def business_quotes():
-    """DPIA Business: only customer quote drafts, with its own credential."""
-    if len(current_app.config.get('BUSINESS_AGENTS_SECRET', '')) < 32:
+    """DPIA Business: only customer quote drafts, with the key Business already has."""
+    if len(current_app.config.get('DPIA_BUSINESS_HMAC_SECRET', '')) < 32:
         raise EngineError('invalid_service_credentials', 401)
-    verify_hmac(QUOTES_PATH, 'BUSINESS_AGENTS_SECRET')
+    verify_hmac(QUOTES_PATH, 'DPIA_BUSINESS_HMAC_SECRET')
     arguments()
     body = json_body()
     if body.get('operation') not in ('quote_draft', 'quote_draft_status'):
