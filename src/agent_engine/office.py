@@ -45,6 +45,7 @@ TOOLS = {
     'dpia.amazon.search': ('Scraping de productos', 'Busca productos en Amazon, con precios y enlaces.', 'scraping'),
     'openai.analysis': ('Análisis con IA', 'Compara, resume y ordena los resultados de los pasos anteriores.', 'busqueda'),
     'dpia.script.adjust': ('Ajuste de guion', 'Adapta un guion a la duración pedida. Lo solicita Bot421.', None),
+    'dpia.quote.draft': ('Borrador de presupuesto', 'Elige productos y cantidades del catálogo para un cliente. Lo solicita DPIA B2B.', None),
     'dpia.business.image': ('Generación de imagen', 'Crea las imágenes de un negocio.', 'imagen'),
     'dpia.video.script': ('Guion del video', 'Escribe el guion según la configuración.', 'video'),
     'dpia.video.produce': ('Producción del video', 'Produce el video con HeyGen a partir del guion.', 'video'),
@@ -408,7 +409,8 @@ def room_tools(session, owner_id, reasoner):
     from .provider_access import available
     scraper, planner = available(session, 'dpia-scraper'), available(session, reasoner)
     enabled = {'dpia.amazon.search': scraper, 'openai.analysis': planner, 'dpia.video.script': planner,
-               'dpia.business.image': available(session, 'codex'), 'dpia.script.adjust': available(session, 'codex')}
+               'dpia.business.image': available(session, 'codex'), 'dpia.script.adjust': available(session, 'codex'),
+               'dpia.quote.draft': available(session, 'codex')}
     names = {}
     for row in MCPRepository(session.connection()).catalog(owner_id):
         names[tool_id(row['id'])] = row['tool_name']

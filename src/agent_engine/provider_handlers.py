@@ -191,6 +191,29 @@ class ProviderHandlers:
         return dict(schema_version='agents.result.v1', summary=text.strip(),
                     findings=[], sources=[], warnings=[])
 
+    def draft_quote(self, context, parameters):
+        from . import quote_draft
+        from .codex_transport import CodexBridgeHTTP
+        if not quote_draft.input_valid(parameters):
+            raise EngineError('invalid_direct_operation_input', 422)
+        row, _, budget, _, provider = self.prepare(context, 'codex')
+        if provider != 'codex' or budget <= 0:
+            raise EngineError('provider_not_authorized', 403)
+        prompt = quote_draft.PROMPT + json.dumps(parameters, ensure_ascii=False)
+        context.mark_submitting(row['revision'])
+        parsed = CodexBridgeHTTP(self.service.config).request(prompt=prompt, objective='Quote draft',
+            model=row['config']['model'], timeout=row['config']['timeout_seconds'], text_only=True)['output']
+        reference = 'codex_' + uuid4().hex[:24]
+        context.mark_submitted(reference)
+        draft = quote_draft.clean(parsed, parameters)
+        self.record_usage(context, 'openai.codex', reference,
+            input_tokens=max(len(prompt.encode()) // 4, 1),
+            output_tokens=max(len(json.dumps(parsed, ensure_ascii=False).encode()) // 4, 1),
+            verified=False, evidence_source='CODEX_ESTIMATED')
+        if draft is None:
+            raise EngineError('provider_invalid_response', 502)
+        return quote_draft.output(draft)
+
     def scraper(self, context, parameters):
         row, secret, _, _, _ = self.prepare(context, 'dpia-scraper')
         country = COUNTRIES[parameters['country']]
@@ -327,6 +350,8 @@ def provider_handlers(engine, config, *, http=None):
     registry.register('openai.analysis', Handler(implementations.analysis, RESULT))
     from .script_adjustment import TOOL
     registry.register(TOOL, Handler(implementations.adjust_script, RESULT))
+    from .quote_draft import TOOL as QUOTE
+    registry.register(QUOTE, Handler(implementations.draft_quote, RESULT))
     from .mcp_runtime import MCPHandler
     registry.mcp_handler=Handler(MCPHandler(engine,config),RESULT,requires_provider_grant=False)
     return registry

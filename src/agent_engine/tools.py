@@ -38,8 +38,8 @@ class ToolRegistry:
         from .contracts import AGENT_CREATE
         validate(AGENT_CREATE, definition)
         allowed = set(definition['capabilities'])
-        from .script_adjustment import TOOL as ADJUST
-        if ADJUST in allowed or not allowed.issubset(self._tools):
+        from .direct_operations import by_tool
+        if any(map(by_tool, allowed)) or not allowed.issubset(self._tools):
             raise EngineError('unknown_capability')
         for tool_id, parameters in definition.get('tool_parameters', {}).items():
             self.validate_step({'tool': tool_id, 'parameters': parameters}, allowed)
@@ -119,6 +119,9 @@ def default_registry(*, conn=None, engine=None, owner=None) -> ToolRegistry:
                       'properties': {'script': {'type': 'string', 'minLength': 1, 'maxLength': 20000},
                                      'duration_seconds': {'enum': [15, 30, 60]},
                                      'language': {'enum': ['es', 'en', 'it']}}}))
+    from .quote_draft import INPUT, TOOL as QUOTE
+    registry.register(ToolSpec(id=QUOTE, provider='openai.codex', capability='analysis',
+        implementation_status='IMPLEMENTED', contract_reference='B2B customer quote draft', input_schema=INPUT))
     from .image_worker import TOOL as IMAGE
     registry.register(ToolSpec(id=IMAGE, provider='openai.codex', capability='image',
         implementation_status='IMPLEMENTED', contract_reference='Codex business gallery',

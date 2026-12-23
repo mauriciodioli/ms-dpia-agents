@@ -100,12 +100,12 @@ class ExecutionManager:
             if isinstance(summary, str) and summary.strip():
                 return 'ACCEPT', 'BUSINESS_DRAFT_PREPARED'
             return 'REJECT', 'BUSINESS_CONTENT_INVALID'
-        from .script_adjustment import TOOL, output_valid
-        if task['tool_id'] == TOOL:
-            params = task['input_snapshot']['parameters']
-            if not following and output_valid(output.get('summary'), params['duration_seconds']):
-                return 'ACCEPT', 'SCRIPT_ADJUSTED'
-            return 'REJECT', 'SCRIPT_ADJUSTMENT_INVALID'
+        from .direct_operations import by_tool
+        direct = by_tool(task['tool_id'])
+        if direct:
+            if not following and direct.result_valid(output, task['input_snapshot']['parameters']):
+                return 'ACCEPT', direct.ACCEPTED
+            return 'REJECT', direct.REJECTED
         from .video_plan import SCRIPT,PRODUCE
         if task['tool_id']==SCRIPT:
             from .video_worker import prior_script
@@ -323,7 +323,7 @@ class ExecutionManager:
         return {**body, 'pipeline': steps, 'instructions': body.get('instructions', objective)}
 
     def prepare(self, agent, body, job_id=None, *, automatic=False, reasoning_provider=None,
-                script_adjustment=None, business_images=None, business_publication=None,
+                direct=None, business_images=None, business_publication=None,
                 business_catalog_images=None, business_catalog_persist=None):
         if business_catalog_persist is not None:
             from .catalog import plan_business_catalog
@@ -336,8 +336,8 @@ class ExecutionManager:
             return Planner.plan_business_publication(body, business_publication)
         if business_images is not None:
             return Planner.plan_business_images(body, business_images)
-        if script_adjustment is not None:
-            return Planner.plan_script_adjustment(body, script_adjustment['parameters'])
+        if direct is not None:
+            return Planner.plan_direct(body, *direct)
         if body.get('skill') is True:
             from .skills import resolve
             self.resolved_skill = resolve(body, self.conn, agent['owner_id'])

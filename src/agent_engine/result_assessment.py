@@ -15,6 +15,7 @@ LABELS = {'SATISFIED':'Objetivo satisfecho', 'PARTIAL':'Resultado parcial',
 REASONS = {'BUSINESS_CONTENT_PREPARED':'El borrador cumple el formato de preparación comercial y queda pendiente de revisión.',
            'BUSINESS_DRAFT_PREPARED':'El borrador comercial está disponible para revisión.',
            'SCRIPT_ADJUSTED':'Se completó la transformación de texto solicitada.',
+           'QUOTE_DRAFT_PREPARED':'El borrador solo usa productos del catálogo; el comerciante lo revisa en DPIA B2B.',
            'VIDEO_COMPLETED':'El proveedor completó el video solicitado; el contenido conserva su estado de verificación.','STRUCTURED_JOB_OBJECTIVE_SATISFIED':'Los resultados satisfacen los criterios laborales solicitados.',
            'STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED':'Los resultados satisfacen los criterios comerciales solicitados.',
            'PARTIAL_JOB_RESULTS':'Hay resultados útiles, pero no cumplen todos los requisitos solicitados.',
@@ -44,7 +45,7 @@ def classification(job, payload):
     explanation = semantic.get('reason') if reason.startswith('MANAGER_SEMANTIC_') else None
     if reason == 'PARTIAL_JOB_RESULTS': category = 'PARTIAL'
     elif reason == 'SEARCH_NO_MATCH': category = 'NO_MATCH'
-    elif reason in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','VIDEO_COMPLETED','SCRIPT_ADJUSTED') or reason in CHECKED:
+    elif reason in ('STRUCTURED_JOB_OBJECTIVE_SATISFIED','STRUCTURED_COMMERCIAL_OBJECTIVE_SATISFIED','VIDEO_COMPLETED','SCRIPT_ADJUSTED','QUOTE_DRAFT_PREPARED') or reason in CHECKED:
         category = 'SATISFIED'
     elif reason == 'MANAGER_SEMANTIC_REJECT':
         category = 'INSUFFICIENT_EVIDENCE' if semantic.get('missing_information') else 'DIVERGENT'

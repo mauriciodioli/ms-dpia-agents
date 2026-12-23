@@ -172,15 +172,16 @@ class TaskBox:
             if check_integration:
                 require_enabled(conn, 'openai.codex')
             return self.registry.tools[IMAGE]
-        from .script_adjustment import OPERATION, TOOL as ADJUST, authorize_subject, enabled
-        if task['tool_id'] == ADJUST:
+        from .direct_operations import by_tool
+        direct = by_tool(task['tool_id'])
+        if direct:
             schedule = conn.execute(select(m.schedules.c.definition).where(
                 m.schedules.c.owner_id == job['owner_id'], m.schedules.c.agent_id == job['agent_id'],
                 m.schedules.c.id == job['schedule_id'])).scalar()
-            if (not enabled() or not schedule or schedule.get('operation') != OPERATION
-                    or authorize_subject(conn, schedule['subject'], self.now()) != job['owner_id']
+            if (not direct.enabled() or not schedule or schedule.get('operation') != direct.OPERATION
+                    or direct.authorize_subject(conn, schedule['subject'], self.now()) != job['owner_id']
                     or job['configuration_snapshot'].get('reasoning_provider') != 'openai.codex'
-                    or job['configuration_snapshot'].get('capabilities') != [ADJUST]
+                    or job['configuration_snapshot'].get('capabilities') != [direct.TOOL]
                     or task['input_snapshot'].get('parameters') != schedule['parameters']):
                 raise EngineError('tool_not_authorized', 403)
             from .provider_access import revoked
@@ -189,7 +190,7 @@ class TaskBox:
                 raise EngineError('provider_access_revoked', 403)
             if check_integration:
                 require_enabled(conn, 'openai.codex')
-            return self.registry.tools[ADJUST]
+            return self.registry.tools[direct.TOOL]
         from .video_plan import TOOLS,SCRIPT,authorize
         if task['tool_id'] in TOOLS:
             if task['tool_id'] not in job['configuration_snapshot'].get('capabilities',[]):raise EngineError('tool_authorization_revoked',403)

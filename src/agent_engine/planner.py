@@ -84,11 +84,10 @@ class Planner:
                                     for index in range(len(VIEWS))]}
 
     @staticmethod
-    def plan_script_adjustment(body, parameters):
-        from .script_adjustment import TOOL, input_valid
-        if not input_valid(parameters):
-            raise EngineError('invalid_script_adjustment_input', 422)
-        return {**body, 'pipeline': [{'tool': TOOL, 'parameters': parameters}]}
+    def plan_direct(body, operation, parameters):
+        if not operation.input_valid(parameters):
+            raise EngineError('invalid_direct_operation_input', 422)
+        return {**body, 'pipeline': [{'tool': operation.TOOL, 'parameters': parameters}]}
 
     def plan(self, objective, agent, limits, job_id=None):
         if not isinstance(objective, str) or not 1 <= len(objective.strip()) <= 4000:

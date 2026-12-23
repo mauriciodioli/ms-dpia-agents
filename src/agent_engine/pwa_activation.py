@@ -39,6 +39,11 @@ def activate_pwa():
     if body.get('operation') in ('start_business', 'business_progress', 'continue_business'):
         from .business_progress import business_progress
         return business_progress(body), 200
+    if body.get('operation') in ('quote_draft', 'quote_draft_status'):
+        from . import quote_draft
+        run = quote_draft.register if body['operation'] == 'quote_draft' else quote_draft.status
+        with engine().begin() as conn:
+            return run(conn, body), 200
     if body.get('operation') == 'billing_policy':
         if set(body) != {'operation','owner_id'} or type(body['owner_id']) is not int or body['owner_id'] < 1:
             raise EngineError('invalid_contract')
