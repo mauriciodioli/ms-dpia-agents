@@ -47,11 +47,17 @@ class MonitorRegression(unittest.TestCase):
                 row[column.name] = {'JSON': {}, 'BOOLEAN': False, 'INTEGER': 0}.get(str(column.type), 'x')
         return row
 
-    def run_schedule_monitors(self, operations, timing):
-        """Call schedule_monitors as the dispatcher does after a dependency job is REVIEWING."""
+    def run_schedule_monitors(self, operations, timing, grant=True):
+        """Call schedule_monitors as the dispatcher does after a dependency job is REVIEWING.
+
+        Operation 30 needs the owner's grant, which carries its own timetable; 26 and 27 use the automatic timing.
+        """
         now = datetime(2026, 12, 27, 8, 0, tzinfo=timezone.utc).replace(tzinfo=None)
+        owner_grant = {'scope': {'operation': 30, 'recurring': True, 'timing': timing}} if grant else None
         with patch('agent_engine.business_progress._project', return_value={'operations': operations}), \
-                patch('agent_engine.business_progress._recurring_timing', return_value=timing):
+                patch('agent_engine.business_progress._recurring_timing', return_value=timing), \
+                patch('agent_engine.business_progress._explicit_authorization', return_value=owner_grant), \
+                patch('agent_engine.business_progress._authorized_timing', return_value=timing if grant else None):
             with self.engine.begin() as conn:
                 dispatcher = Dispatcher(conn, now=now)
                 schedule_monitors(dispatcher, {'owner_id': 99, 'schedule_id': self.root, 'agent_id': 'ag'})
@@ -67,6 +73,10 @@ class MonitorRegression(unittest.TestCase):
     def test_all_monitors_are_scheduled_when_their_dependencies_exist(self):
         self.run_schedule_monitors({'3': {'text': 'x'}, '7': {'text': 'x'}, '16': {'text': 'x'}}, TIMING)
         self.assertEqual(self.monitors(), [26, 27, 30])
+
+    def test_operation_30_is_not_scheduled_from_another_tasks_timetable_without_a_grant(self):
+        self.run_schedule_monitors({'3': {'text': 'x'}, '7': {'text': 'x'}, '16': {'text': 'x'}}, TIMING, grant=False)
+        self.assertEqual(self.monitors(), [26, 27])
 
     def test_only_monitors_whose_dependency_exists_are_scheduled(self):
         self.run_schedule_monitors({'3': {'text': 'x'}}, TIMING)
