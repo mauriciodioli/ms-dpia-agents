@@ -20,6 +20,7 @@ from agent_engine.errors import EngineError
 LIMITS = {'max_tool_calls': 12, 'max_output_tokens': 4000, 'max_duration_seconds': 300, 'max_corrections': 0}
 TIMING = {'timezone': 'UTC', 'frequency': 'DAILY', 'weekdays': [1, 2, 3, 4, 5, 6, 7], 'execution_time': '09:00',
           'delivery_time': '09:00', 'dst_policy': 'REJECT_AMBIGUOUS_OR_NONEXISTENT'}
+GRANT = {'business_id': 'b', 'operation': 30, 'scope': {'operation': 30, 'recurring': True, 'timing': TIMING}}
 
 
 class MonitorContinuation(unittest.TestCase):
@@ -64,8 +65,8 @@ class MonitorContinuation(unittest.TestCase):
 
     def continue_30(self, root, timing=TIMING, operations=None, authorized=True):
         """Run the continuation exactly as business_progress does. Authorization is granted by patch: PR-A is not merged."""
-        with patch('agent_engine.business_progress._recurring_timing', return_value=timing), \
-                patch('agent_engine.business_progress._explicit_authorization', return_value=authorized):
+        with patch('agent_engine.business_progress._authorized_timing', return_value=timing), \
+                patch('agent_engine.business_progress._explicit_authorization', return_value=(GRANT if authorized else None)):
             with self.engine.begin() as conn:
                 schedule = conn.execute(_business_reference(99, root).with_for_update()).mappings().first()
                 entry = dict(operations or self.projection(root)['30'])
@@ -73,9 +74,9 @@ class MonitorContinuation(unittest.TestCase):
 
     def projection(self, root, operations=None, authorized=True):
         ops = operations if operations is not None else {'3': {'text': 'Competidores analizados'}}
-        with patch('agent_engine.business_progress._explicit_authorization', return_value=authorized), \
+        with patch('agent_engine.business_progress._explicit_authorization', return_value=(GRANT if authorized else None)), \
                 self.engine.connect() as conn:
-            _project_monitor(conn, ops, {'id': root, 'owner_id': 99})
+            _project_monitor(conn, ops, {'id': root, 'owner_id': 99, 'agent_id': 'ag'})
         return ops
 
     def test_business_plan_exposes_operation_30_waiting_for_operation_3(self):
@@ -107,7 +108,7 @@ class MonitorContinuation(unittest.TestCase):
         entry = self.projection(self.root, authorized=False)['30']
         self.assertEqual(entry['waiting_for'], [])
         self.assertEqual(entry['state'], 'PENDING')
-        self.assertEqual(entry['authorization'], {'state': 'REQUIRED', 'recurring': True,
+        self.assertEqual(entry['authorization'], {'state': 'REQUIRED', 'recurring': True, 'revision': 1,
                          'scope': {'business_id': self.root, 'operation': 30}})
         self.assertFalse(entry['can_continue'])
 
@@ -118,12 +119,12 @@ class MonitorContinuation(unittest.TestCase):
         self.assertEqual(self.monitors(self.root), [])
 
     def test_authorization_never_extends_to_another_business(self):
-        def only_first_business(conn, owner, business_id, operation):
-            return business_id == self.root and operation == 30
+        def only_first_business(conn, schedule, operation):
+            return GRANT if schedule['id'] == self.root and operation == 30 else None
         self.continue_30(self.root)
         with patch('agent_engine.business_progress._explicit_authorization', side_effect=only_first_business):
             with self.assertRaises(EngineError) as raised:
-                with patch('agent_engine.business_progress._recurring_timing', return_value=TIMING):
+                with patch('agent_engine.business_progress._authorized_timing', return_value=TIMING):
                     with self.engine.begin() as conn:
                         schedule = self.root_row(conn, self.other_root)
                         _continue_monitor(conn, schedule, self.projection(self.other_root)['30'], 30)
@@ -181,7 +182,7 @@ class MonitorContinuation(unittest.TestCase):
 
     def test_missing_operation_3_blocks_continuation(self):
         entry = self.projection(self.root, {})['30']
-        with patch('agent_engine.business_progress._recurring_timing', return_value=TIMING):
+        with patch('agent_engine.business_progress._authorized_timing', return_value=TIMING):
             with self.engine.begin() as conn:
                 schedule = self.root_row(conn, self.root)
                 with self.assertRaises(EngineError) as raised:
@@ -191,8 +192,8 @@ class MonitorContinuation(unittest.TestCase):
 
     def test_missing_authorized_recurring_configuration_is_rejected(self):
         entry = self.projection(self.root)['30']
-        with patch('agent_engine.business_progress._recurring_timing', return_value=None), \
-                patch('agent_engine.business_progress._explicit_authorization', return_value=True):
+        with patch('agent_engine.business_progress._authorized_timing', return_value=None), \
+                patch('agent_engine.business_progress._explicit_authorization', return_value=GRANT):
             with self.engine.begin() as conn:
                 schedule = self.root_row(conn, self.root)
                 with self.assertRaises(EngineError) as raised:

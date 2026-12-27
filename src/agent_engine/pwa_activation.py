@@ -40,6 +40,9 @@ def activate_pwa():
     if body.get('operation') in ('start_business', 'business_progress', 'continue_business'):
         from .business_progress import business_progress
         return business_progress(body), 200
+    if body.get('operation') == 'authorize_business_operation':
+        from .business_progress import authorize_business_operation
+        return authorize_business_operation(body), 200
     if body.get('operation') in ('quote_draft', 'quote_draft_status'):
         from . import quote_draft
         run = quote_draft.register if body['operation'] == 'quote_draft' else quote_draft.status

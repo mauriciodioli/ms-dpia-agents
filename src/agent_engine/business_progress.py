@@ -559,13 +559,17 @@ def keeps_frozen_budget(previous, publication_id):
     return bool(previous.get('payload')) and not previous.get('verified') and previous.get('publication_id') == publication_id
 
 
-def _explicit_authorization(conn, owner, business_id, operation):
-    """Owner authorization for one operation of one business (PR-A adds the record).
+def _explicit_authorization(conn, schedule, operation):
+    """Owner grant for this business and operation, or None (fail closed). Read-only.
 
-    Returns None until that record exists. Fail closed: no authorization is implied by
-    activation, by another business, or by another operation.
+    The grant carries the timetable the owner approved. Activation, other businesses and
+    other operations never imply one.
     """
-    return None
+    from .operation_authorization import operation_authorization
+    grant = operation_authorization(conn, schedule['owner_id'], schedule['agent_id'], schedule['id'], operation)
+    if not grant or not grant['scope'].get('recurring'):
+        return None
+    return grant
 
 
 def _project_monitor(conn, operations, schedule):
@@ -578,9 +582,12 @@ def _project_monitor(conn, operations, schedule):
         dependencies = (MONITORS[operation][0],)
         missing = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
         registered = bool(entry.get('schedule_id')) and entry.get('schedule_id') != schedule['id']
-        authorized = bool(_explicit_authorization(conn, schedule['owner_id'], schedule['id'], operation))
+        grant = _explicit_authorization(conn, schedule, operation)
+        authorized = bool(grant)
+        revision = conn.execute(select(m.agents.c.revision).where(m.agents.c.id == schedule['agent_id'])).scalar()
         entry.update(continuation_supported=True, dependencies=list(dependencies), waiting_for=missing,
                      authorization={'state': 'VALID' if authorized else 'REQUIRED', 'recurring': True,
+                                    'revision': revision,
                                     'scope': {'business_id': schedule['id'], 'operation': operation}},
                      can_continue=not missing and not registered and authorized)
         if not entry.get('state'):
@@ -592,7 +599,7 @@ def _continue_monitor(conn, schedule, entry, operation):
         return  # Already scheduled: repeated or concurrent requests leave the timetable as it is.
     if entry.get('waiting_for'):
         raise EngineError('business_dependencies_pending', 409)
-    if not _explicit_authorization(conn, schedule['owner_id'], schedule['id'], operation):
+    if not _explicit_authorization(conn, schedule, operation):
         # Recurring execution always needs explicit owner authorization for this business and operation.
         raise EngineError('business_authorization_required', 409)
     from .pause_control import require_unpaused
@@ -601,7 +608,7 @@ def _continue_monitor(conn, schedule, entry, operation):
     principal = dispatcher._scheduled_author(schedule)
     agent = locked_agent(conn, principal, schedule['agent_id'])
     require_unpaused(conn, agent)
-    timing = _recurring_timing(conn, schedule['owner_id'], agent, now)
+    timing = _authorized_timing(conn, schedule['owner_id'], agent, _explicit_authorization(conn, schedule, operation), now)
     if timing is None:
         raise EngineError('business_monitor_not_authorized', 409)
     objective = MONITORS[operation][1] + '\nNegocio: ' + schedule['definition']['request']['objective']
@@ -806,8 +813,53 @@ def valid_publication_context(context):
                     for key, limit in limits.items()))
 
 
+AUTHORIZE_FIELDS = {'operation', 'owner_id', 'schedule_id', 'operation_id', 'authorization_id', 'expected_revision'}
+
+
+def _owner_timetable(agent):
+    """Default recurrence the owner accepts in the wizard. Built here, never supplied by the browser."""
+    return {'timezone': agent['timezone'] or 'UTC', 'frequency': 'DAILY', 'weekdays': [1, 2, 3, 4, 5, 6, 7],
+            'execution_time': '09:00', 'delivery_time': '09:30', 'dst_policy': 'REJECT_AMBIGUOUS_OR_NONEXISTENT'}
+
+
+def authorize_business_operation(body):
+    """Owner authorizes one recurring operation of one business. Reuses the operation_authorization grant."""
+    from .operation_authorization import grant
+    owner = body.get('owner_id')
+    operation = body.get('operation_id')
+    if set(body) != AUTHORIZE_FIELDS or type(owner) is not int or owner < 1:
+        raise EngineError('invalid_contract')
+    if type(operation) is not int or operation not in CONTINUABLE_MONITORS:
+        raise EngineError('business_operation_continuation_unavailable', 409)
+    if type(body['expected_revision']) is not int or body['expected_revision'] < 1:
+        raise EngineError('invalid_contract')
+    try:
+        if str(UUID(body['schedule_id'])) != body['schedule_id'] or str(UUID(body['authorization_id'])) != body['authorization_id']:
+            raise ValueError()
+    except (TypeError, ValueError, AttributeError):
+        raise EngineError('invalid_contract') from None
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
+        active_user(conn, owner)
+        schedule = conn.execute(_business_reference(owner, body['schedule_id'])).mappings().first()
+        if schedule is None:
+            raise EngineError('schedule_not_found', 404)
+        agent = conn.execute(select(m.agents).where(m.agents.c.id == schedule['agent_id'],
+            m.agents.c.owner_id == owner)).mappings().first()
+        if agent is None:
+            raise EngineError('schedule_not_found', 404)
+        principal = Principal(owner, 'PWA_SERVICE', ACTOR, SCOPES, True, frozenset())
+        grant(conn, principal, agent['id'], {'business_id': schedule['id'], 'operation': operation,
+            'operation_id': body['authorization_id'], 'expected_revision': body['expected_revision'],
+            'scope': {'operation': operation, 'recurring': True, 'timing': _owner_timetable(agent)}})
+        schedule = conn.execute(_business_reference(owner, body['schedule_id'])).mappings().one()
+        return {'owner_id': owner, 'business': _project(conn, schedule)}
+
+
 def business_progress(body):
     owner = body.get('owner_id')
+    if body.get('operation') == 'authorize_business_operation':
+        return authorize_business_operation(body)
     start = body.get('operation') == 'start_business'
     resume = body.get('operation') == 'continue_business'
     if resume and 'schedule_id' not in body:
@@ -881,20 +933,35 @@ def business_progress(body):
         return {'owner_id': owner, 'business': _project(conn, schedule)}
 
 
-def _recurring_timing(conn, owner, agent, now):
-    """Timetable of the authorized recurring task, or None when Agents may not schedule monitors."""
+def _recurring_budget_available(conn, owner, agent, now):
+    """True when points are configured, activation allows execution, and at least one point remains."""
     from .point_ledger import policy
     from services.agent_point_status import point_status
     source = policy(conn, agent)
     if not source or not source['presupuesto_puntos_periodo']:
-        return None
+        return False
     activation = conn.execute(select(m.agent_events.c.details).where(m.agent_events.c.owner_id == owner,
         m.agent_events.c.agent_id == agent['id'], m.agent_events.c.action == 'PWA_ACTIVATED').limit(1)).scalar()
     if activation and activation.get('execution_enabled') is False:
-        return None
+        return False
     balance = point_status(conn, owner, agent['id'], source['presupuesto_puntos_periodo'],
                           source['periodo_presupuesto'], source['zona_horaria'], now)
-    if balance['effective_remaining'] < 1:
+    return balance['effective_remaining'] >= 1
+
+
+def _authorized_timing(conn, owner, agent, grant, now):
+    """Timetable the owner approved in this business grant, or None. Never borrowed from another task."""
+    if grant is None or not _recurring_budget_available(conn, owner, agent, now):
+        return None
+    timing = grant['scope'].get('timing')
+    if not isinstance(timing, dict):
+        return None
+    return {key: value for key, value in timing.items() if key in SCHEDULE_CREATE['properties']}
+
+
+def _recurring_timing(conn, owner, agent, now):
+    """Automatic timetable from an enabled task, or None. Still used by the automatic monitors (26, 27)."""
+    if not _recurring_budget_available(conn, owner, agent, now):
         return None
     candidates = conn.execute(select(m.schedules).where(m.schedules.c.owner_id == owner,
         m.schedules.c.agent_id == agent['id'], m.schedules.c.enabled.is_(True),
@@ -924,11 +991,15 @@ def schedule_monitors(dispatcher, job):
     agent = locked_agent(conn, principal, job['agent_id'])
     from .pause_control import require_unpaused
     require_unpaused(conn, agent)
-    timing = _recurring_timing(conn, owner, agent, dispatcher.now)
-    if timing is None:
-        return
+    automatic = _recurring_timing(conn, owner, agent, dispatcher.now)
     for operation, (dependency, objective) in MONITORS.items():
         if str(dependency) not in operations:
+            continue
+        if operation in CONTINUABLE_MONITORS:
+            timing = _authorized_timing(conn, owner, agent, _explicit_authorization(conn, root, operation), dispatcher.now)
+        else:
+            timing = automatic
+        if timing is None:
             continue
         request = {**root['definition']['request'],
                    'objective': objective + '\nNegocio: ' + root['definition']['request']['objective']}

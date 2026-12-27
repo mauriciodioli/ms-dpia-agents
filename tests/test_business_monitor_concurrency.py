@@ -23,6 +23,7 @@ URL = os.environ.get('PR1_TEST_DATABASE_URL')
 LIMITS = {'max_tool_calls': 12, 'max_output_tokens': 4000, 'max_duration_seconds': 300, 'max_corrections': 0}
 TIMING = {'timezone': 'UTC', 'frequency': 'DAILY', 'weekdays': [1, 2, 3, 4, 5, 6, 7], 'execution_time': '09:00',
           'delivery_time': '09:00', 'dst_policy': 'REJECT_AMBIGUOUS_OR_NONEXISTENT'}
+GRANT = {'business_id': 'b', 'operation': 30, 'scope': {'operation': 30, 'recurring': True, 'timing': TIMING}}
 THREADS = 6
 
 
@@ -86,8 +87,8 @@ class ConcurrentContinuation(unittest.TestCase):
 
         # Authorization is granted by patch: the PR-A record is not merged yet.
         with patch.object(business_progress, '_project_monitor', with_operation_3_result), \
-                patch.object(business_progress, '_recurring_timing', return_value=TIMING), \
-                patch.object(business_progress, '_explicit_authorization', return_value=True):
+                patch.object(business_progress, '_authorized_timing', return_value=TIMING), \
+                patch.object(business_progress, '_explicit_authorization', return_value=GRANT):
             workers = [threading.Thread(target=request) for _ in range(count)]
             for worker in workers:
                 worker.start()
@@ -107,8 +108,8 @@ class ConcurrentContinuation(unittest.TestCase):
     def test_a_retry_after_concurrent_requests_succeeds_without_duplicates(self):
         outcomes = self.run_concurrently(THREADS)
         for _ in range(len(outcomes) - outcomes.count('ok')):
-            with self.app.app_context(), patch.object(business_progress, '_recurring_timing', return_value=TIMING), \
-                    patch.object(business_progress, '_explicit_authorization', return_value=True):
+            with self.app.app_context(), patch.object(business_progress, '_authorized_timing', return_value=TIMING), \
+                    patch.object(business_progress, '_explicit_authorization', return_value=GRANT):
                 continue_business({'operation': 'continue_business', 'owner_id': 99,
                                    'schedule_id': self.root, 'operation_id': 30})
         self.assertEqual(self.monitor_count(), 1)
