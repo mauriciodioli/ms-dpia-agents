@@ -66,10 +66,10 @@ class ConcurrentContinuation(unittest.TestCase):
     def run_concurrently(self, count):
         original = business_progress._project_monitor
 
-        def with_operation_3_result(operations, schedule):
+        def with_operation_3_result(conn, operations, schedule):
             # Operation 3 is a report section whose evidence is outside this test; mark it accepted.
             operations.setdefault('3', {})['text'] = 'Competidores analizados'
-            return original(operations, schedule)
+            return original(conn, operations, schedule)
 
         barrier = threading.Barrier(count)
         outcomes = []
@@ -84,8 +84,10 @@ class ConcurrentContinuation(unittest.TestCase):
             except Exception as error:  # recorded and asserted below, never ignored
                 outcomes.append(f'{type(error).__name__}: {str(error)[:200]}')
 
+        # Authorization is granted by patch: the PR-A record is not merged yet.
         with patch.object(business_progress, '_project_monitor', with_operation_3_result), \
-                patch.object(business_progress, '_recurring_timing', return_value=TIMING):
+                patch.object(business_progress, '_recurring_timing', return_value=TIMING), \
+                patch.object(business_progress, '_explicit_authorization', return_value=True):
             workers = [threading.Thread(target=request) for _ in range(count)]
             for worker in workers:
                 worker.start()
@@ -105,7 +107,8 @@ class ConcurrentContinuation(unittest.TestCase):
     def test_a_retry_after_concurrent_requests_succeeds_without_duplicates(self):
         outcomes = self.run_concurrently(THREADS)
         for _ in range(len(outcomes) - outcomes.count('ok')):
-            with self.app.app_context(), patch.object(business_progress, '_recurring_timing', return_value=TIMING):
+            with self.app.app_context(), patch.object(business_progress, '_recurring_timing', return_value=TIMING), \
+                    patch.object(business_progress, '_explicit_authorization', return_value=True):
                 continue_business({'operation': 'continue_business', 'owner_id': 99,
                                    'schedule_id': self.root, 'operation_id': 30})
         self.assertEqual(self.monitor_count(), 1)

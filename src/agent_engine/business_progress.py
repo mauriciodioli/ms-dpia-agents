@@ -509,7 +509,7 @@ def _project(conn, schedule):
                          **tool_call_budget(required, limits['max_tool_calls']))
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
-    _project_monitor(operations, schedule)
+    _project_monitor(conn, operations, schedule)
     operations['36'] = {'state': 'PENDING_INTEGRATION', 'dependencies': [CONTENT, PUBLICATION],
         'waiting_for': [operation for operation in (CONTENT, PUBLICATION)
                         if not _dependency_ready(operations.get(str(operation), {}), operation)],
@@ -559,15 +559,30 @@ def keeps_frozen_budget(previous, publication_id):
     return bool(previous.get('payload')) and not previous.get('verified') and previous.get('publication_id') == publication_id
 
 
-def _project_monitor(operations, schedule):
-    """Monitors in CONTINUABLE_MONITORS: continuation creates their timetable only once."""
+def _explicit_authorization(conn, owner, business_id, operation):
+    """Owner authorization for one operation of one business (PR-A adds the record).
+
+    Returns None until that record exists. Fail closed: no authorization is implied by
+    activation, by another business, or by another operation.
+    """
+    return None
+
+
+def _project_monitor(conn, operations, schedule):
+    """Monitors in CONTINUABLE_MONITORS: continuation creates their timetable only once.
+
+    Read-only: it reads authorization, never grants or writes it.
+    """
     for operation in CONTINUABLE_MONITORS:
         entry = operations.setdefault(str(operation), {})
         dependencies = (MONITORS[operation][0],)
         missing = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
         registered = bool(entry.get('schedule_id')) and entry.get('schedule_id') != schedule['id']
+        authorized = bool(_explicit_authorization(conn, schedule['owner_id'], schedule['id'], operation))
         entry.update(continuation_supported=True, dependencies=list(dependencies), waiting_for=missing,
-                     can_continue=not missing and not registered)
+                     authorization={'state': 'VALID' if authorized else 'REQUIRED', 'recurring': True,
+                                    'scope': {'business_id': schedule['id'], 'operation': operation}},
+                     can_continue=not missing and not registered and authorized)
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
 
@@ -577,6 +592,9 @@ def _continue_monitor(conn, schedule, entry, operation):
         return  # Already scheduled: repeated or concurrent requests leave the timetable as it is.
     if entry.get('waiting_for'):
         raise EngineError('business_dependencies_pending', 409)
+    if not _explicit_authorization(conn, schedule['owner_id'], schedule['id'], operation):
+        # Recurring execution always needs explicit owner authorization for this business and operation.
+        raise EngineError('business_authorization_required', 409)
     from .pause_control import require_unpaused
     now = now_utc()
     dispatcher = Dispatcher(conn, now=now)
