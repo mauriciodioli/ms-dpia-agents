@@ -64,6 +64,8 @@ MONITORS = {
     27: (16, 'Monitoreá cambios de costos, precios y disponibilidad con fuentes vigentes.'),
     30: (3, 'Compará competidores, precios y promociones con fuentes vigentes.'),
 }
+# Monitors that B2B may continue one at a time. 26 and 27 stay automatic-only.
+CONTINUABLE_MONITORS = (30,)
 TAG = re.compile(r'^\[op-(\d{2})\]\s+(.+)$', re.MULTILINE)
 
 
@@ -507,6 +509,7 @@ def _project(conn, schedule):
                          **tool_call_budget(required, limits['max_tool_calls']))
         if not entry.get('state'):
             entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
+    _project_monitor(operations, schedule)
     operations['36'] = {'state': 'PENDING_INTEGRATION', 'dependencies': [CONTENT, PUBLICATION],
         'waiting_for': [operation for operation in (CONTENT, PUBLICATION)
                         if not _dependency_ready(operations.get(str(operation), {}), operation)],
@@ -556,8 +559,49 @@ def keeps_frozen_budget(previous, publication_id):
     return bool(previous.get('payload')) and not previous.get('verified') and previous.get('publication_id') == publication_id
 
 
+def _project_monitor(operations, schedule):
+    """Monitors in CONTINUABLE_MONITORS: continuation creates their timetable only once."""
+    for operation in CONTINUABLE_MONITORS:
+        entry = operations.setdefault(str(operation), {})
+        dependencies = (MONITORS[operation][0],)
+        missing = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
+        registered = bool(entry.get('schedule_id')) and entry.get('schedule_id') != schedule['id']
+        entry.update(continuation_supported=True, dependencies=list(dependencies), waiting_for=missing,
+                     can_continue=not missing and not registered)
+        if not entry.get('state'):
+            entry['state'] = 'WAITING_DEPENDENCY' if missing else 'PENDING'
+
+
+def _continue_monitor(conn, schedule, entry, operation):
+    if entry.get('schedule_id') not in (None, schedule['id']):
+        return  # Already scheduled: repeated or concurrent requests leave the timetable as it is.
+    if entry.get('waiting_for'):
+        raise EngineError('business_dependencies_pending', 409)
+    from .pause_control import require_unpaused
+    now = now_utc()
+    dispatcher = Dispatcher(conn, now=now)
+    principal = dispatcher._scheduled_author(schedule)
+    agent = locked_agent(conn, principal, schedule['agent_id'])
+    require_unpaused(conn, agent)
+    timing = _recurring_timing(conn, schedule['owner_id'], agent, now)
+    if timing is None:
+        raise EngineError('business_monitor_not_authorized', 409)
+    objective = MONITORS[operation][1] + '\nNegocio: ' + schedule['definition']['request']['objective']
+    if len(objective) > 4000:
+        raise EngineError('invalid_objective')
+    request = {**schedule['definition']['request'], 'objective': objective}
+    saved, created = dispatcher.create_schedule(principal, agent['id'], {**timing, 'request': request},
+                                               f'business-monitor:{schedule["id"]}:{operation}')
+    if created:
+        definition = {**saved['definition'], 'business_monitor': {'parent': schedule['id'], 'operation': operation}}
+        conn.execute(update(m.schedules).where(m.schedules.c.owner_id == schedule['owner_id'],
+            m.schedules.c.id == saved['id']).values(definition=definition))
+
+
 def _continue_operation(conn, schedule, plan, operation, publication_context=None):
     entry = plan['operations'][str(operation)]
+    if operation in CONTINUABLE_MONITORS:
+        return _continue_monitor(conn, schedule, entry, operation)
     catalog_stage = entry.get('catalog_stage') if operation == 11 else None
     if (operation == 11 and catalog_stage == 'done'
             or operation == RELATIONSHIPS and entry.get('relationships_persisted')):
@@ -754,7 +798,7 @@ def business_progress(body):
     fields = {'operation', 'owner_id'}
     if resume and 'operation_id' in body:
         fields.add('operation_id')
-        if type(operation) is not int or operation not in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS):
+        if type(operation) is not int or operation not in (CONTENT, IMAGES, PUBLICATION, *FOLLOWUPS, *CONTINUABLE_MONITORS):
             raise EngineError('business_operation_continuation_unavailable', 409)
     publication_context = body.get('publication_context')
     if 'publication_context' in body:
@@ -819,6 +863,35 @@ def business_progress(body):
         return {'owner_id': owner, 'business': _project(conn, schedule)}
 
 
+def _recurring_timing(conn, owner, agent, now):
+    """Timetable of the authorized recurring task, or None when Agents may not schedule monitors."""
+    from .point_ledger import policy
+    from services.agent_point_status import point_status
+    source = policy(conn, agent)
+    if not source or not source['presupuesto_puntos_periodo']:
+        return None
+    activation = conn.execute(select(m.agent_events.c.details).where(m.agent_events.c.owner_id == owner,
+        m.agent_events.c.agent_id == agent['id'], m.agent_events.c.action == 'PWA_ACTIVATED').limit(1)).scalar()
+    if activation and activation.get('execution_enabled') is False:
+        return None
+    balance = point_status(conn, owner, agent['id'], source['presupuesto_puntos_periodo'],
+                          source['periodo_presupuesto'], source['zona_horaria'], now)
+    if balance['effective_remaining'] < 1:
+        return None
+    candidates = conn.execute(select(m.schedules).where(m.schedules.c.owner_id == owner,
+        m.schedules.c.agent_id == agent['id'], m.schedules.c.enabled.is_(True),
+        m.schedules.c.legacy_task_id.is_not(None),
+        m.schedules.c.definition['frequency'].as_string().in_(('DAILY', 'WEEKLY')))
+        .order_by(m.schedules.c.created_at.desc()).limit(1)).mappings().first()
+    if not candidates:
+        return None
+    from .configured_task_repository import ConfiguredTaskRepository
+    configured = ConfiguredTaskRepository(conn).rows(agent, candidates['legacy_task_id'])
+    if not configured or not configured[0]['habilitada'] or (configured[0]['parametros'] or {}).get('_deleted_at'):
+        return None
+    return {key: value for key, value in candidates['definition'].items() if key in SCHEDULE_CREATE['properties']}
+
+
 def schedule_monitors(dispatcher, job):
     """Reuse an existing authorized recurring timetable after its dependency exists."""
     conn = dispatcher.conn
@@ -832,33 +905,10 @@ def schedule_monitors(dispatcher, job):
     principal = dispatcher._scheduled_author(root)
     agent = locked_agent(conn, principal, job['agent_id'])
     from .pause_control import require_unpaused
-    from .point_ledger import policy
-    from services.agent_point_status import point_status
     require_unpaused(conn, agent)
-    source = policy(conn, agent)
-    if not source or not source['presupuesto_puntos_periodo']:
+    timing = _recurring_timing(conn, owner, agent, dispatcher.now)
+    if timing is None:
         return
-    activation = conn.execute(select(m.agent_events.c.details).where(m.agent_events.c.owner_id == owner,
-        m.agent_events.c.agent_id == agent['id'], m.agent_events.c.action == 'PWA_ACTIVATED').limit(1)).scalar()
-    if activation and activation.get('execution_enabled') is False:
-        return
-    balance = point_status(conn, owner, agent['id'], source['presupuesto_puntos_periodo'],
-                          source['periodo_presupuesto'], source['zona_horaria'], dispatcher.now)
-    if balance['effective_remaining'] < 1:
-        return
-    candidates = conn.execute(select(m.schedules).where(m.schedules.c.owner_id == owner,
-        m.schedules.c.agent_id == agent['id'], m.schedules.c.enabled.is_(True),
-        m.schedules.c.legacy_task_id.is_not(None),
-        m.schedules.c.definition['frequency'].as_string().in_(('DAILY', 'WEEKLY')))
-        .order_by(m.schedules.c.created_at.desc()).limit(1)).mappings().first()
-    if not candidates:
-        return
-    from .configured_task_repository import ConfiguredTaskRepository
-    configured = ConfiguredTaskRepository(conn).rows(agent, candidates['legacy_task_id'])
-    if not configured or not configured[0]['habilitada'] or (configured[0]['parametros'] or {}).get('_deleted_at'):
-        return
-    timing = {key: value for key, value in candidates['definition'].items()
-              if key in SCHEDULE_CREATE['properties']}
     for operation, (dependency, objective) in MONITORS.items():
         if str(dependency) not in operations:
             continue
