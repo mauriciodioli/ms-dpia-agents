@@ -582,9 +582,12 @@ def _project_monitor(conn, operations, schedule):
         dependencies = (MONITORS[operation][0],)
         missing = [key for key in dependencies if not _dependency_ready(operations.get(str(key), {}), key)]
         registered = bool(entry.get('schedule_id')) and entry.get('schedule_id') != schedule['id']
-        authorized = bool(_explicit_authorization(conn, schedule, operation))
+        grant = _explicit_authorization(conn, schedule, operation)
+        authorized = bool(grant)
+        revision = conn.execute(select(m.agents.c.revision).where(m.agents.c.id == schedule['agent_id'])).scalar()
         entry.update(continuation_supported=True, dependencies=list(dependencies), waiting_for=missing,
                      authorization={'state': 'VALID' if authorized else 'REQUIRED', 'recurring': True,
+                                    'revision': revision,
                                     'scope': {'business_id': schedule['id'], 'operation': operation}},
                      can_continue=not missing and not registered and authorized)
         if not entry.get('state'):
@@ -810,8 +813,53 @@ def valid_publication_context(context):
                     for key, limit in limits.items()))
 
 
+AUTHORIZE_FIELDS = {'operation', 'owner_id', 'schedule_id', 'operation_id', 'authorization_id', 'expected_revision'}
+
+
+def _owner_timetable(agent):
+    """Default recurrence the owner accepts in the wizard. Built here, never supplied by the browser."""
+    return {'timezone': agent['timezone'] or 'UTC', 'frequency': 'DAILY', 'weekdays': [1, 2, 3, 4, 5, 6, 7],
+            'execution_time': '09:00', 'delivery_time': '09:30', 'dst_policy': 'REJECT_AMBIGUOUS_OR_NONEXISTENT'}
+
+
+def authorize_business_operation(body):
+    """Owner authorizes one recurring operation of one business. Reuses the operation_authorization grant."""
+    from .operation_authorization import grant
+    owner = body.get('owner_id')
+    operation = body.get('operation_id')
+    if set(body) != AUTHORIZE_FIELDS or type(owner) is not int or owner < 1:
+        raise EngineError('invalid_contract')
+    if type(operation) is not int or operation not in CONTINUABLE_MONITORS:
+        raise EngineError('business_operation_continuation_unavailable', 409)
+    if type(body['expected_revision']) is not int or body['expected_revision'] < 1:
+        raise EngineError('invalid_contract')
+    try:
+        if str(UUID(body['schedule_id'])) != body['schedule_id'] or str(UUID(body['authorization_id'])) != body['authorization_id']:
+            raise ValueError()
+    except (TypeError, ValueError, AttributeError):
+        raise EngineError('invalid_contract') from None
+    with get_db_session(engine()) as db_session:
+        conn = db_session.connection()
+        active_user(conn, owner)
+        schedule = conn.execute(_business_reference(owner, body['schedule_id'])).mappings().first()
+        if schedule is None:
+            raise EngineError('schedule_not_found', 404)
+        agent = conn.execute(select(m.agents).where(m.agents.c.id == schedule['agent_id'],
+            m.agents.c.owner_id == owner)).mappings().first()
+        if agent is None:
+            raise EngineError('schedule_not_found', 404)
+        principal = Principal(owner, 'PWA_SERVICE', ACTOR, SCOPES, True, frozenset())
+        grant(conn, principal, agent['id'], {'business_id': schedule['id'], 'operation': operation,
+            'operation_id': body['authorization_id'], 'expected_revision': body['expected_revision'],
+            'scope': {'operation': operation, 'recurring': True, 'timing': _owner_timetable(agent)}})
+        schedule = conn.execute(_business_reference(owner, body['schedule_id'])).mappings().one()
+        return {'owner_id': owner, 'business': _project(conn, schedule)}
+
+
 def business_progress(body):
     owner = body.get('owner_id')
+    if body.get('operation') == 'authorize_business_operation':
+        return authorize_business_operation(body)
     start = body.get('operation') == 'start_business'
     resume = body.get('operation') == 'continue_business'
     if resume and 'schedule_id' not in body:

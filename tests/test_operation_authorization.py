@@ -4,6 +4,7 @@ Disposable SQLite database. Exercises the real grant/revoke/validity functions a
 audit table; no schema change.
 """
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from sqlalchemy import create_engine, func, select
@@ -205,3 +206,126 @@ class OperationAuthorization(unittest.TestCase):
         self.assertEqual(scope_fingerprint({'a': 1, 'b': 2}), scope_fingerprint({'b': 2, 'a': 1}))
         self.assertNotEqual(scope_fingerprint({'a': 1}), scope_fingerprint({'a': 2}))
 
+
+
+class AuthorizeBusinessOperationRequest(unittest.TestCase):
+    """The owner action validates the browser request before any database work."""
+
+    def body(self, **changes):
+        from agent_engine.business_progress import AUTHORIZE_FIELDS
+        base = {'operation': 'authorize_business_operation', 'owner_id': 99, 'schedule_id': str(uuid4()),
+                'operation_id': 30, 'authorization_id': str(uuid4()), 'expected_revision': 1}
+        base.update(changes)
+        return {key: value for key, value in base.items() if key in AUTHORIZE_FIELDS | {'operation'}}
+
+    def test_only_the_declared_fields_are_accepted(self):
+        from agent_engine.business_progress import authorize_business_operation
+        with self.assertRaises(EngineError) as raised:
+            authorize_business_operation({**self.body(), 'timing': {'frequency': 'DAILY'}})
+        self.assertEqual(raised.exception.code, 'invalid_contract')
+
+    def test_only_continuable_monitors_can_be_authorized_here(self):
+        from agent_engine.business_progress import authorize_business_operation
+        with self.assertRaises(EngineError) as raised:
+            authorize_business_operation(self.body(operation_id=26))
+        self.assertEqual(raised.exception.code, 'business_operation_continuation_unavailable')
+
+    def test_ids_and_revision_are_checked(self):
+        from agent_engine.business_progress import authorize_business_operation
+        for changes in ({'schedule_id': 'not-a-uuid'}, {'authorization_id': 'x'}, {'expected_revision': 0},
+                        {'owner_id': 'self'}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(EngineError) as raised:
+                    authorize_business_operation(self.body(**changes))
+                self.assertEqual(raised.exception.code, 'invalid_contract')
+
+    def test_the_timetable_is_built_by_the_server_from_the_agent_timezone(self):
+        from agent_engine.business_progress import _owner_timetable
+        timing = _owner_timetable({'timezone': 'Europe/Rome'})
+        self.assertEqual((timing['frequency'], timing['execution_time'], timing['timezone']),
+                         ('DAILY', '09:00', 'Europe/Rome'))
+        self.assertEqual(_owner_timetable({'timezone': None})['timezone'], 'UTC')
+
+
+class AuthorizationLifecycle(unittest.TestCase):
+    """Record -> authorize -> continue, on one database, through the owner action and the continuation."""
+
+    def setUp(self):
+        from contextlib import contextmanager
+        from agent_engine import business_progress
+        self.engine = create_engine('sqlite://')
+        self.addCleanup(self.engine.dispose)
+        m.metadata.create_all(self.engine)
+        self.root = str(uuid4())
+        self.agent_rows()
+        with self.engine.begin() as conn:
+            conn.execute(m.schedules.insert().values(id=self.root, owner_id=99, agent_id='ag', timezone='UTC',
+                definition={'author': {'kind': 'PWA_SERVICE', 'actor_id': 'business-creation'},
+                            'request': {'skill': True, 'skill_id': 'business-creation', 'objective': 'Empanadas',
+                                        'limits': LIMITS}},
+                enabled=False, revision=1, created_at=now_utc()))
+
+        @contextmanager
+        def session(_engine):
+            class Db:
+                def connection(inner):
+                    return conn_holder['conn']
+            with self.engine.begin() as conn:
+                conn_holder['conn'] = conn
+                yield Db()
+        conn_holder = {}
+        patches = [patch.object(business_progress, 'get_db_session', session),
+                   patch.object(business_progress, 'engine', lambda: self.engine),
+                   patch.object(business_progress, 'active_user', lambda conn, owner: None),
+                   patch.object(business_progress, '_project', lambda conn, schedule: {'root': schedule['id']}),
+                   patch.object(business_progress, '_recurring_budget_available', lambda *args: True)]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        self.bp = business_progress
+
+    def agent_rows(self):
+        columns = {column.name for column in m.agents.columns}
+        row = {'id': 'ag', 'owner_id': 99, 'limits': LIMITS}
+        defaults = {'name': 'a', 'instructions': 'x', 'timezone': 'Europe/Rome', 'capabilities': [], 'state': 'ACTIVE',
+                    'revision': 1, 'created_at': now_utc(), 'updated_at': now_utc()}
+        row.update({key: value for key, value in defaults.items() if key in columns})
+        for column in m.agents.columns:
+            if column.name not in row and not column.nullable and column.server_default is None:
+                row[column.name] = {'JSON': {}, 'BOOLEAN': False, 'INTEGER': 0}.get(str(column.type), 'x')
+        with self.engine.begin() as conn:
+            conn.execute(m.agents.insert().values(**row))
+
+    def revision(self):
+        with self.engine.connect() as conn:
+            return conn.execute(select(m.agents.c.revision).where(m.agents.c.id == 'ag')).scalar()
+
+    def test_owner_authorizes_then_the_monitor_is_scheduled_once(self):
+        authorization = str(uuid4())
+        result = self.bp.authorize_business_operation({
+            'operation': 'authorize_business_operation', 'owner_id': 99, 'schedule_id': self.root,
+            'operation_id': 30, 'authorization_id': authorization, 'expected_revision': self.revision()})
+        self.assertEqual(result['owner_id'], 99)
+        with self.engine.connect() as conn:
+            schedule = conn.execute(select(m.schedules).where(m.schedules.c.id == self.root)).mappings().one()
+            grant = self.bp._explicit_authorization(conn, schedule, 30)
+            self.assertIsNotNone(grant)
+            self.assertEqual(grant['scope']['timing']['timezone'], 'Europe/Rome')
+            self.assertIsNone(self.bp._explicit_authorization(conn, schedule, 26))
+        entry = {'waiting_for': [], 'schedule_id': None}
+        with self.engine.begin() as conn:
+            schedule = conn.execute(select(m.schedules).where(m.schedules.c.id == self.root)).mappings().one()
+            self.bp._continue_monitor(conn, schedule, entry, 30)
+            schedule_after_first = conn.execute(select(m.schedules).where(
+                m.schedules.c.definition['business_monitor']['parent'].as_string() == self.root)).mappings().all()
+        self.assertEqual(len(schedule_after_first), 1)
+
+    def test_a_stale_revision_is_refused_and_nothing_is_granted(self):
+        with self.assertRaises(EngineError) as raised:
+            self.bp.authorize_business_operation({
+                'operation': 'authorize_business_operation', 'owner_id': 99, 'schedule_id': self.root,
+                'operation_id': 30, 'authorization_id': str(uuid4()), 'expected_revision': self.revision() + 5})
+        self.assertEqual(raised.exception.code, 'revision_conflict')
+        with self.engine.connect() as conn:
+            schedule = conn.execute(select(m.schedules).where(m.schedules.c.id == self.root)).mappings().one()
+            self.assertIsNone(self.bp._explicit_authorization(conn, schedule, 30))

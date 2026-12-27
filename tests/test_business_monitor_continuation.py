@@ -76,7 +76,7 @@ class MonitorContinuation(unittest.TestCase):
         ops = operations if operations is not None else {'3': {'text': 'Competidores analizados'}}
         with patch('agent_engine.business_progress._explicit_authorization', return_value=(GRANT if authorized else None)), \
                 self.engine.connect() as conn:
-            _project_monitor(conn, ops, {'id': root, 'owner_id': 99})
+            _project_monitor(conn, ops, {'id': root, 'owner_id': 99, 'agent_id': 'ag'})
         return ops
 
     def test_business_plan_exposes_operation_30_waiting_for_operation_3(self):
@@ -108,7 +108,7 @@ class MonitorContinuation(unittest.TestCase):
         entry = self.projection(self.root, authorized=False)['30']
         self.assertEqual(entry['waiting_for'], [])
         self.assertEqual(entry['state'], 'PENDING')
-        self.assertEqual(entry['authorization'], {'state': 'REQUIRED', 'recurring': True,
+        self.assertEqual(entry['authorization'], {'state': 'REQUIRED', 'recurring': True, 'revision': 1,
                          'scope': {'business_id': self.root, 'operation': 30}})
         self.assertFalse(entry['can_continue'])
 
